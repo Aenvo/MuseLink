@@ -4,6 +4,10 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
+## [Unreleased]
+
+- **Legacy writes** Requests missing `content` preserve the original file and return an error.
+
 ## [v0.3.3] - 2026-11-28
 
 ### Improvements & Added

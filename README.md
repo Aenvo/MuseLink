@@ -117,6 +117,8 @@
 - **连接与令牌管理**：把专用令牌填进 Muse 的安全卡片。需要停止访问时，可以暂停连接或撤销令牌；轮换后需要在安全卡片里更新令牌。若运行 Muse app 的设备（如 Mac、手机或平板）与目标电脑登录同一 Tailscale 账号且不希望暴露公网，可在「连接」页切换为 **Tailscale Serve（仅 Tailnet 内网）**（主控端不用装 MuseLink）；Tailscale Funnel 支持 `443`（默认）、`8443`、`10000` 端口，Tailscale Serve 支持自定义 HTTPS 端口（`1–65535`），方便与同机其他 Tailscale 服务共存（若所选端口已手动配置同目标 `tailscale serve`，Funnel 模式会拒绝自动升级为公网并提示切换；Serve 模式同样拒绝接管已开启公网 Funnel 的入口）。Cloudflare 命名隧道需要账户下的可用域名，切换提供方或端口导致连接地址变化时需更新 Muse 中的连接地址。
 - **文件大小限制与大文件读取**：新版 `/agent/v1/read` 整文件 JSON 读取上限为 **10 MiB**；同时支持 `offset`/`limit` 分片读取（对文件总大小**无硬上限**，JSON 单片默认 2 MiB、上限 4 MiB，配合 `if_match` / `ETag` 防止中途变更）以及 `raw=1` 原始二进制直传（无 Base64 膨胀，单次上限 32 MiB，超过 4 MiB 推荐按 4 MiB 分片，兼顾速度与隧道稳定性）。单文件写入上限为 **10 MiB**，旧版 `/api/read` 保持 **2 MiB** 以兼容 v0.3 协议。
 
+旧版 `/api/write` 客户端须显式传入字符串 `content`。创建或写入空文件请传 `"content": ""`。
+
 ## 从源码构建
 
 ### Windows

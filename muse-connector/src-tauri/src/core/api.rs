@@ -2020,7 +2020,6 @@ fn write_sync(s: ApiState, parts: axum::http::request::Parts, body_json: Value) 
         );
     }
     let content = match body_json.get("content") {
-        None if !s.agent => "",
         Some(Value::String(value)) => value,
         _ => {
             return respond(
@@ -3229,6 +3228,40 @@ mod tests {
             .issue_agent_token(|key| e.state.audit().protect_secret(key))
             .unwrap();
         (fixture, access.agent_token().unwrap())
+    }
+
+    #[tokio::test]
+    async fn explicit_content_is_required_on_both_write_routes() {
+        for agent in [false, true] {
+            let e = setup(false, default_opts());
+            let (root, key, alias, route) = if agent {
+                let (root, key) = setup_agent_file_grant(&e);
+                (root, key, "fixture", "/agent/v1/write")
+            } else {
+                (e.root.clone(), e.token.clone(), "r", "/api/write")
+            };
+            for encoding in ["text", "base64"] {
+                let file = root.join("keep");
+                std::fs::write(&file, b"keep").unwrap();
+                for path in ["keep", "absent"] {
+                    let body = json!({"root":alias,"path":path,"encoding":encoding});
+                    assert_eq!(
+                        call(&e.app, "POST", route, Some(&key), &body.to_string())
+                            .await
+                            .0,
+                        400
+                    );
+                }
+                assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+                assert!(!root.join("absent").exists());
+                let body = json!({"root":alias,"path":"keep","encoding":encoding,"content":""});
+                let (code, response, _) =
+                    call(&e.app, "POST", route, Some(&key), &body.to_string()).await;
+                assert_eq!(code, 200);
+                assert_eq!(response["bytes"], 0);
+                assert_eq!(std::fs::metadata(file).unwrap().len(), 0);
+            }
+        }
     }
 
     #[tokio::test]
