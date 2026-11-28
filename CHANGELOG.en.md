@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+- **Unix credentials** Token files and their private directory use owner-only permissions, including migrated installations.
+
 - **Command permissions** Saving access revokes affected approvals, sessions and running jobs while other projects keep running.
 
 - **Legacy writes** Requests missing `content` preserve the original file and return an error.

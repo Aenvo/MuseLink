@@ -479,6 +479,8 @@ impl RuntimeProfile {
         .map_err(|_| "保存桌面状态失败".into())
     }
     pub fn initialize_development(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        token::prepare_home(&self.home).map_err(|_| "无法保护凭证目录权限".to_string())?;
         if !self.is_development() {
             return Ok(());
         }

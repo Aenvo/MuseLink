@@ -121,6 +121,8 @@ Legacy `/api/write` clients must send a string `content`. Send `"content": ""` t
 
 Tightening file access stops affected commands and their children and revokes their approvals and sessions. Previous writes remain on disk. Other projects continue running.
 
+On Linux and macOS, token files use `0600` and their private directory uses `0700`. Migration preserves the token value.
+
 ## Build from source
 
 ### Windows

@@ -1,7 +1,11 @@
 //! 令牌：43 字符 base64url（32 随机字节），首字符避开 '-'。
 //! 与 Python 版同一文件（~/.muse-bridge/token），格式与轮换行为兼容。
 
+use std::io::{self, Read};
 use std::path::Path;
+
+#[cfg(unix)]
+mod private;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -19,16 +23,42 @@ pub fn generate() -> String {
 }
 
 pub fn load(path: &Path) -> std::io::Result<String> {
-    let value = std::fs::read_to_string(path)?.trim().to_string();
+    load_limited(path, u64::MAX)
+}
+
+pub(crate) fn load_limited(path: &Path, limit: u64) -> io::Result<String> {
+    #[cfg(unix)]
+    let file = private::open(path)?;
+    #[cfg(not(unix))]
+    let file = std::fs::File::open(path)?;
+    let mut text = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(io::Error::other("invalid credential length"));
+    }
+    let value = text.trim().to_string();
     if value.is_empty() {
         return Err(std::io::Error::other("令牌文件为空"));
     }
     Ok(value)
 }
 
+#[cfg(unix)]
+pub(crate) fn prepare_home(path: &Path) -> io::Result<()> {
+    private::directory(path, true).map(drop)
+}
+
 /// 轮换：新令牌只写本机文件，绝不通过任何响应返回。
 pub fn save(path: &Path, token: &str) -> std::io::Result<()> {
-    super::storage::atomic_write(path, token.as_bytes())
+    #[cfg(unix)]
+    {
+        private::save(path, token.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        super::storage::atomic_write(path, token.as_bytes())
+    }
 }
 
 /// 界面只用文件时间判断试读确认是否过期，无需读取或派生令牌内容。

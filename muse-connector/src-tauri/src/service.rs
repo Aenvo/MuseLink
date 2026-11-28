@@ -144,7 +144,12 @@ impl ServiceController {
             Ok((state, explicit)) => (state, None, explicit),
             Err(error) => (DesktopState::default(), Some(error), false),
         };
-        if desktop_error.is_none() && !legacy_api_explicit && initialized && !access.agent_enabled()
+        if initialization.is_none()
+            && access_error.is_none()
+            && desktop_error.is_none()
+            && !legacy_api_explicit
+            && initialized
+            && !access.agent_enabled()
         {
             // 方案 A 自动迁移：尚无显式偏好且已存在旧版 config.json + token、
             // 未启用新版 Agent 的存量用户自动保持旧版 /api 开启，且不提前写盘。
