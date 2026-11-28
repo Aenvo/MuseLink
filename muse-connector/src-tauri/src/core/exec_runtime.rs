@@ -136,6 +136,7 @@ struct PendingApproval {
 }
 
 struct JobRecord {
+    workspace_key: PathBuf,
     id: String,
     status: ExecJobStatus,
     sandboxed: bool,
@@ -195,6 +196,8 @@ impl JobRecord {
 }
 
 struct SessionEntry {
+    root: String,
+    cwd: String,
     display_path: String,
     expires_at: Instant,
     expires_at_ms: u64,
@@ -283,6 +286,7 @@ fn bump_state(tx: &tokio::sync::watch::Sender<u64>) {
 }
 
 pub(crate) struct ExecRuntime {
+    access: Arc<AccessRuntime>,
     temp_root: PathBuf,
     enabled: RwLock<bool>,
     state: Mutex<State>,
@@ -309,9 +313,47 @@ impl AuditSink for Audit {
     }
 }
 
+fn authorized_workspace(
+    access: &AccessRuntime,
+    root: &str,
+    cwd: &str,
+) -> Result<(PathBuf, bool), ExecSubmitError> {
+    // 1) 校验工作目录归属已授权范围（至少具备 Read 权限且不能位于 protected 凭证目录内）
+    let resolved = access
+        .resolve_agent_file(Operation::Read, root, cwd)
+        .map_err(|err| match err {
+            ERR_NOT_AUTHORIZED
+            | ERR_PROTECTED
+            | super::access::ERR_REPARSE
+            | super::path_guard::ERR_UNKNOWN_ROOT => ExecSubmitError::Forbidden(err),
+            _ => ExecSubmitError::Invalid(err),
+        })?;
+    if !resolved.path.is_dir() {
+        return Err(ExecSubmitError::Invalid("cwd is not an existing directory"));
+    }
+    // 严禁将整块盘符根目录作为执行工作区（避免写受限沙箱扩到整块磁盘）
+    if super::access::is_drive_root(&resolved.path) {
+        return Err(ExecSubmitError::Forbidden(
+            "cannot execute directly on a drive root; specify a project subfolder in cwd",
+        ));
+    }
+
+    // 检查目标工作目录是否落在敏感写保护目录内（仍可触发 Tier 3 单次确认）
+    let sensitive_workspace = access.is_write_protected_path(&resolved.path);
+    // 若非敏感目录，还必须拥有该目录的写权限或显式授权（防止只读授权被执行绕过）
+    if let Err(error) = access.resolve_agent_file(Operation::Write, root, cwd)
+        && !(sensitive_workspace && error == ERR_PROTECTED)
+    {
+        return Err(ExecSubmitError::Forbidden(ERR_NOT_AUTHORIZED));
+    }
+
+    Ok((resolved.path, sensitive_workspace))
+}
+
 impl ExecRuntime {
-    pub(crate) fn new(home: &Path, initial_enabled: bool) -> Arc<Self> {
+    pub(crate) fn new(home: &Path, initial_enabled: bool, access: Arc<AccessRuntime>) -> Arc<Self> {
         Arc::new(Self {
+            access,
             temp_root: home.join("exec-tmp"),
             enabled: RwLock::new(initial_enabled),
             state: Mutex::new(State::default()),
@@ -422,6 +464,71 @@ impl ExecRuntime {
         self.notify(ApprovalEvent::Updated);
     }
 
+    pub(crate) fn reconcile_access(&self) {
+        let valid = |root: &str, cwd: &str, key: &Path| {
+            authorized_workspace(&self.access, root, cwd)
+                .is_ok_and(|(path, _)| normalize_workspace_key(&path) == key)
+        };
+        let mut state = self.state.lock().unwrap();
+        let had_approvals = !state.approvals.is_empty();
+        let count = state.sessions.len();
+        state
+            .sessions
+            .retain(|key, session| valid(&session.root, &session.cwd, key));
+        let sessions_changed = count != state.sessions.len();
+        let mut revoked = Vec::new();
+        for job in state
+            .jobs
+            .values_mut()
+            .filter(|job| !job.status.is_terminal())
+        {
+            if valid(&job.root, &job.cwd_rel, &job.workspace_key) {
+                continue;
+            }
+            job.cancel_flag.store(true, Ordering::Release);
+            job.status = if job.status == ExecJobStatus::AwaitingApproval {
+                ExecJobStatus::Denied
+            } else {
+                ExecJobStatus::Cancelled
+            };
+            job.error = Some("file access changed".into());
+            job.updated_at = Instant::now();
+            job.approval_expires = None;
+            revoked.push((
+                job.approval_id.take(),
+                job.root.clone(),
+                job.cwd_rel.clone(),
+                job.id.clone(),
+            ));
+            signal_done(&job.done_signal);
+            bump_state(&job.state_tx);
+        }
+        for (id, _, _, _) in &revoked {
+            if let Some(id) = id {
+                state.approvals.remove(id);
+            }
+        }
+        let drained = had_approvals && state.approvals.is_empty();
+        drop(state);
+        if sessions_changed || !revoked.is_empty() {
+            self.notify(if drained {
+                ApprovalEvent::Drained
+            } else {
+                ApprovalEvent::Updated
+            });
+        }
+        for (_, root, cwd, id) in revoked {
+            self.audit_exec(
+                "desktop",
+                "/agent/v1/exec",
+                &root,
+                &cwd,
+                &format!("{id}: file access changed"),
+                403,
+            );
+        }
+    }
+
     pub(crate) fn abort_all(&self, reason: &str) {
         let mut state = self.state.lock().unwrap();
         let had_approvals = !state.approvals.is_empty();
@@ -454,7 +561,7 @@ impl ExecRuntime {
     pub(crate) fn submit(
         self: &Arc<Self>,
         request: ExecRequest,
-        access: &AccessRuntime,
+        guard: std::sync::RwLockReadGuard<'_, ()>,
         client: &str,
     ) -> Result<(u16, ExecJobView), ExecSubmitError> {
         if !self.is_enabled() {
@@ -462,39 +569,10 @@ impl ExecRuntime {
         }
         let validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
 
-        // 1) 校验工作目录归属已授权范围（至少具备 Read 权限且不能位于 protected 凭证目录内）
-        let resolved = access
-            .resolve_agent_file(Operation::Read, &validated.root, &validated.cwd_rel)
-            .map_err(|err| match err {
-                ERR_NOT_AUTHORIZED
-                | ERR_PROTECTED
-                | super::access::ERR_REPARSE
-                | super::path_guard::ERR_UNKNOWN_ROOT => ExecSubmitError::Forbidden(err),
-                _ => ExecSubmitError::Invalid(err),
-            })?;
-        if !resolved.path.is_dir() {
-            return Err(ExecSubmitError::Invalid("cwd is not an existing directory"));
-        }
-        // 严禁将整块盘符根目录作为执行工作区（避免写受限沙箱扩到整块磁盘）
-        if super::access::is_drive_root(&resolved.path) {
-            return Err(ExecSubmitError::Forbidden(
-                "cannot execute directly on a drive root; specify a project subfolder in cwd",
-            ));
-        }
-
-        // 检查目标工作目录是否落在敏感写保护目录内（仍可触发 Tier 3 单次确认）
-        let sensitive_workspace = access.is_write_protected_path(&resolved.path);
-        // 若非敏感目录，还必须拥有该目录的写权限或显式授权（防止只读授权被执行绕过）
-        if !sensitive_workspace
-            && access
-                .resolve_agent_file(Operation::Write, &validated.root, &validated.cwd_rel)
-                .is_err()
-        {
-            return Err(ExecSubmitError::Forbidden(ERR_NOT_AUTHORIZED));
-        }
-
+        let (workspace_dir, sensitive_workspace) =
+            authorized_workspace(&self.access, &validated.root, &validated.cwd_rel)?;
         let verdict = evaluate(&validated, sensitive_workspace);
-        let workspace_key = normalize_workspace_key(&resolved.path);
+        let workspace_key = normalize_workspace_key(&workspace_dir);
         let now = Instant::now();
 
         let job_id = format!("job_{}", &token::generate()[..20]);
@@ -527,7 +605,7 @@ impl ExecRuntime {
             let approval_id = format!("apr_{}", &token::generate()[..20]);
             let expires_at = now + APPROVAL_TTL;
             let expires_at_ms = epoch_ms_after(APPROVAL_TTL);
-            let workspace_display = display_clean_path(&resolved.path);
+            let workspace_display = display_clean_path(&workspace_dir);
             let view = ApprovalView {
                 id: approval_id.clone(),
                 job_id: job_id.clone(),
@@ -546,6 +624,7 @@ impl ExecRuntime {
                 expires_at_ms,
             };
             let record = JobRecord {
+                workspace_key: workspace_key.clone(),
                 id: job_id.clone(),
                 status: ExecJobStatus::AwaitingApproval,
                 sandboxed: !validated.unsandboxed,
@@ -579,7 +658,7 @@ impl ExecRuntime {
                         workspace_key,
                         expires_at,
                         validated,
-                        workspace_dir: resolved.path,
+                        workspace_dir,
                     },
                 );
             }
@@ -600,6 +679,7 @@ impl ExecRuntime {
 
         // 自动放行（Tier 1 或命中本会话已允许项目）
         let record = JobRecord {
+            workspace_key: workspace_key.clone(),
             id: job_id.clone(),
             status: ExecJobStatus::Running,
             sandboxed: !validated.unsandboxed,
@@ -628,7 +708,7 @@ impl ExecRuntime {
         self.spawn_worker(
             job_id.clone(),
             validated,
-            resolved.path,
+            workspace_dir,
             cancel_flag,
             done_signal.clone(),
             client.to_owned(),
@@ -639,6 +719,7 @@ impl ExecRuntime {
             },
         );
 
+        drop(guard);
         // 短等待：快命令在 wait_ms 内完成可直接 200 返回结果，避免二次轮询
         if wait_ms > 0 {
             let (lock, cv) = &*done_signal;
@@ -658,6 +739,8 @@ impl ExecRuntime {
         decision: ApprovalDecision,
     ) -> Result<bool, String> {
         let now = Instant::now();
+        let _guard = self.access.legacy_requests.read().unwrap();
+        self.reconcile_access();
         let (pending, remaining_approvals) = {
             let mut state = self.state.lock().unwrap();
             state.prune_locked(now);
@@ -677,16 +760,6 @@ impl ExecRuntime {
                     (Some((pending, None)), remaining)
                 }
                 ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession => {
-                    if decision == ApprovalDecision::AllowSession && pending.view.allow_session {
-                        state.sessions.insert(
-                            pending.workspace_key.clone(),
-                            SessionEntry {
-                                display_path: pending.view.workspace_path.clone(),
-                                expires_at: now + SESSION_TTL,
-                                expires_at_ms: epoch_ms_after(SESSION_TTL),
-                            },
-                        );
-                    }
                     if state.running_count() >= MAX_CONCURRENT_RUNNING {
                         if let Some(job) = state.jobs.get_mut(&pending.view.job_id) {
                             job.status = ExecJobStatus::Failed;
@@ -696,6 +769,18 @@ impl ExecRuntime {
                             bump_state(&job.state_tx);
                         }
                         return Err("当前运行中的命令数量已达上限，请稍后重试".into());
+                    }
+                    if decision == ApprovalDecision::AllowSession && pending.view.allow_session {
+                        state.sessions.insert(
+                            pending.workspace_key.clone(),
+                            SessionEntry {
+                                root: pending.view.root.clone(),
+                                cwd: pending.view.cwd.clone(),
+                                display_path: pending.view.workspace_path.clone(),
+                                expires_at: now + SESSION_TTL,
+                                expires_at_ms: epoch_ms_after(SESSION_TTL),
+                            },
+                        );
                     }
                     let worker_ctx = state.jobs.get_mut(&pending.view.job_id).map(|job| {
                         job.status = ExecJobStatus::Running;
@@ -840,6 +925,7 @@ impl ExecRuntime {
             let started = Instant::now();
             let job_temp = runtime.temp_root.join(&job_id);
             let outcome = run_process(
+                &runtime.access,
                 &validated,
                 &workspace_dir,
                 &job_temp,
@@ -952,6 +1038,7 @@ struct ProcessOutcome {
 
 #[cfg(windows)]
 fn run_process(
+    access: &AccessRuntime,
     req: &ValidatedExec,
     workspace_dir: &Path,
     job_temp: &Path,
@@ -1045,6 +1132,13 @@ fn run_process(
         });
     }
 
+    // Policy commits take the write side. Hold the read side through native process launch.
+    let launch = access.legacy_requests.read().unwrap();
+    if !authorized_workspace(access, &req.root, &req.cwd_rel)
+        .is_ok_and(|(path, _)| path == workspace_dir)
+    {
+        return Err("file access changed".into());
+    }
     let write_workspace = !super::exec_policy::is_read_only_direct(req);
     let mut proc = match spawn(
         &SpawnConfig {
@@ -1076,6 +1170,7 @@ fn run_process(
         Err(e) => return Err(format!("failed to launch sandboxed command: {e}")),
     };
 
+    drop(launch);
     let (mut stdout_file, mut stderr_file) = proc
         .take_pipes()
         .ok_or_else(|| "failed to capture command output pipes".to_string())?;
@@ -1131,6 +1226,7 @@ fn run_process(
 
 #[cfg(not(windows))]
 fn run_process(
+    _access: &AccessRuntime,
     _req: &ValidatedExec,
     _workspace_dir: &Path,
     _job_temp: &Path,

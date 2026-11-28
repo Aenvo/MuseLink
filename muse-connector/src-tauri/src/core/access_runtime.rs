@@ -412,7 +412,17 @@ impl AccessRuntime {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn save(&self, policy: AccessPolicy, legacy_read_only: bool) -> Result<(), String> {
+        self.save_and_reconcile(policy, legacy_read_only, || {})
+    }
+
+    pub(crate) fn save_and_reconcile(
+        &self,
+        policy: AccessPolicy,
+        legacy_read_only: bool,
+        reconcile: impl FnOnce(),
+    ) -> Result<(), String> {
         let lifecycle = self.index_lifecycle.lock().unwrap();
         let _requests = self.legacy_requests.write().unwrap();
         let mut access = self.active.write().unwrap();
@@ -436,6 +446,7 @@ impl AccessRuntime {
         access.preserve_legacy_read_only = preserve_legacy_read_only;
         access.blocked = false;
         drop(access);
+        reconcile();
         drop(_requests);
         if search_changed {
             lifecycle.prewarm_cancel.store(true, Ordering::Release);

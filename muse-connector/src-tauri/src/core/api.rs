@@ -1431,9 +1431,6 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
     let Ok(exec_req) = serde_json::from_value::<ExecRequest>(body) else {
         return post_failure(&state, &parts, 400, "invalid exec request", true).await;
     };
-    let Some(access) = state.inner.access.get().cloned() else {
-        return post_failure(&state, &parts, 403, "command execution unavailable", true).await;
-    };
     let Some(exec) = state.inner.exec.get().cloned() else {
         return post_failure(&state, &parts, 403, "exec_disabled", true).await;
     };
@@ -1443,7 +1440,10 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
         if let Some(response) = reject_changed_credential(&state, &parts) {
             return response;
         }
-        match exec.submit(exec_req, &access, &client) {
+        let Some(guard) = _guard else {
+            return json_resp(403, &json!({"error":"command execution unavailable"}));
+        };
+        match exec.submit(exec_req, guard, &client) {
             Ok((code, view)) => {
                 let mut response = json_resp(code, &view);
                 response.headers_mut().insert(

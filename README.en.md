@@ -119,6 +119,8 @@ File indexing starts in the background after you first save permissions. Manage 
 
 Legacy `/api/write` clients must send a string `content`. Send `"content": ""` to create or write an empty file.
 
+Tightening file access stops affected commands and their children and revokes their approvals and sessions. Previous writes remain on disk. Other projects continue running.
+
 ## Build from source
 
 ### Windows
