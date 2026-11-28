@@ -21,6 +21,10 @@ if (-not $ValidateSync -and ([string]::IsNullOrWhiteSpace($Tag) -or [string]::Is
     throw 'Provide both -Tag and -OutputPath to generate release notes, or pass -ValidateSync for CI validation.'
 }
 
+$documentRef = if ($env:MUSELINK_RELEASE_COMMIT) {
+    if ($env:MUSELINK_RELEASE_COMMIT -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid release source commit.' }
+    $env:MUSELINK_RELEASE_COMMIT
+} elseif ($Tag) { $Tag } else { 'main' }
 $version = $null
 if (-not [string]::IsNullOrWhiteSpace($Tag)) {
     if ($Tag -notmatch '^v\d+\.\d+\.\d+') {
@@ -68,9 +72,9 @@ function Get-LocaleMetadata {
         [Parameter(Mandatory)][string]$Repository
     )
 
-    $changelogUrl = "https://github.com/$Repository/blob/main/$FileName"
+    $changelogUrl = "https://github.com/$Repository/blob/$documentRef/$FileName"
     $readmeUrl = if (-not [string]::IsNullOrWhiteSpace($ReadmeFileName)) {
-        "https://github.com/$Repository/blob/main/$ReadmeFileName"
+        "https://github.com/$Repository/blob/$documentRef/$ReadmeFileName"
     } else {
         "https://github.com/$Repository"
     }
@@ -80,7 +84,7 @@ function Get-LocaleMetadata {
             return @{
                 Heading     = '简体中文'
                 Subheading  = '本版本更新（{0}）'
-                Footer      = "完整变更见 [$FileName]($changelogUrl)，使用说明见 [中文使用指南](https://github.com/$Repository#使用指南)。"
+                Footer      = "完整变更见 [$FileName]($changelogUrl)，使用说明见 [中文使用指南](https://github.com/$Repository/blob/$documentRef/README.md#使用指南)。"
                 MacosNotice = $null # Already included in the top Chinese download/platform header.
             }
         }
@@ -462,6 +466,9 @@ if (-not [string]::IsNullOrWhiteSpace($GeneratedNotesPath) -and (Test-Path -Lite
     }
 } elseif ($FetchGitHubNotes -and -not [string]::IsNullOrWhiteSpace($Tag)) {
     $ghArgs = @('api', '--method', 'POST', "repos/$Repository/releases/generate-notes", '-f', "tag_name=$Tag", '--jq', '.body')
+    if ($env:MUSELINK_RELEASE_COMMIT) {
+        $ghArgs += @('-f', "target_commitish=$env:MUSELINK_RELEASE_COMMIT")
+    }
     if (-not [string]::IsNullOrWhiteSpace($PreviousTag)) {
         $ghArgs += @('-f', "previous_tag_name=$PreviousTag")
     }
@@ -580,7 +587,7 @@ foreach ($entry in $changelogs) {
     $sectionBody = if ($entry.Versions.Contains($version) -and -not [string]::IsNullOrWhiteSpace($entry.Versions[$version])) {
         $entry.Versions[$version]
     } else {
-        "- See [$($entry.FileName)](https://github.com/$Repository/blob/main/$($entry.FileName))."
+        "- See [$($entry.FileName)](https://github.com/$Repository/blob/$documentRef/$($entry.FileName))."
     }
 
     $subheading = [string]::Format($meta.Subheading, $Tag)

@@ -129,6 +129,8 @@ MuseLink can use a matching manual Serve or Funnel mapping. Pausing stops the lo
 
 ## Build from source
 
+For a manual Release workflow run, enter an existing version tag. All platform builds, update manifests and release notes use its commit. Version mismatches stop the run before packaging.
+
 ### Windows
 
 You'll need Windows, WebView2, Node.js 22.12 or later, pnpm, the Rust MSVC toolchain, and Visual Studio C++ Build Tools. Run these commands from the repository root to start development.

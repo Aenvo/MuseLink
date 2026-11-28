@@ -12,10 +12,54 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  source:
+    name: Verify release tag and package versions
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      predicate: ${{ steps.resolve.outputs.predicate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve immutable release source
+        id: resolve
+        shell: pwsh
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+          PUSH_SHA: ${{ github.event_name == 'push' && github.event.after || '' }}
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:DISPATCH_TAG } else { $env:GITHUB_REF_NAME }
+          $source = & ./muse-connector/scripts/resolve-release-source.ps1 -Tag $tag -EventCommit $env:PUSH_SHA
+          git checkout --detach $source.Commit
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $source.Commit) { throw 'Wrong release checkout.' }
+          & ./muse-connector/scripts/generate-release-notes.ps1 -ValidateSync -Tag $source.Tag
+          if ($LASTEXITCODE -ne 0) { throw 'Changelog verification failed.' }
+          "tag=$($source.Tag)", "version=$($source.Version)", "commit=$($source.Commit)" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # The workflow ref identifies the builder. Its dispatch SHA can differ from the source.
+            $predicate = @{
+              buildDefinition = @{
+                buildType = "https://actions.github.io/buildtypes/workflow/v1"
+                externalParameters = @{ workflow = @{ ref = $env:GITHUB_REF; repository = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"; path = '.github/workflows/release.yml' }; inputs = @{ tag = $source.Tag } }
+                resolvedDependencies = @(@{ uri = "git+$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY@refs/tags/$($source.Tag)"; digest = @{ gitCommit = $source.Commit } })
+              }
+              runDetails = @{
+                builder = @{ id = "$env:GITHUB_SERVER_URL/$env:GITHUB_WORKFLOW_REF" }
+                metadata = @{ invocationId = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT" }
+              }
+            } | ConvertTo-Json -Depth 8 -Compress
+            "predicate=$predicate" >> $env:GITHUB_OUTPUT
+          }
+
   build-windows:
+    needs: source
     name: Build & sign Windows (x64)
     permissions:
       contents: read
@@ -27,28 +71,14 @@ jobs:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
       MUSE_CONNECTOR_REQUIRE_SYMLINK_TESTS: "1"
-    outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
-      - name: Resolve release tag
-        id: meta
-        shell: pwsh
-        run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          if ($tag -notmatch '^v\d+\.\d+\.\d+') {
-            throw "Invalid release tag: $tag"
-          }
-          $version = $tag.TrimStart('v')
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Validate multilingual changelogs for release tag
-        shell: pwsh
-        run: ./muse-connector/scripts/generate-release-notes.ps1 -ValidateSync -Tag "${{ steps.meta.outputs.tag }}"
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+      - name: Verify checked-out source
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ needs.source.outputs.commit }}"
 
       - name: Verify updater signing secret
         shell: pwsh
@@ -107,7 +137,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
+          $version = "${{ needs.source.outputs.version }}"
           $work = Join-Path $env:RUNNER_TEMP "muselink-win-$version"
           $portableDir = Join-Path $work "MuseLink-$version-windows-x64-portable"
           $outDir = Join-Path $work "out"
@@ -134,9 +164,12 @@ jobs:
       - name: Attest Windows artifacts
         uses: actions/attest@v4
         with:
+          predicate-type: ${{ needs.source.outputs.predicate && 'https://slsa.dev/provenance/v1' || '' }}
+          predicate: ${{ needs.source.outputs.predicate }}
           subject-path: ${{ steps.win_pack.outputs.out_dir }}/*
 
   build-linux:
+    needs: source
     name: Build & sign Linux (x64 AppImage & deb)
     permissions:
       contents: read
@@ -152,19 +185,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
-      - name: Resolve release tag
-        id: meta
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+      - name: Verify checked-out source
         shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="${{ github.ref_name }}"
-          fi
-          version="${tag#v}"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: test "$(git rev-parse HEAD)" = "${{ needs.source.outputs.commit }}"
 
       - name: Verify updater signing secret
         shell: bash
@@ -222,7 +247,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ steps.meta.outputs.version }}"
+          version="${{ needs.source.outputs.version }}"
           out_dir="${RUNNER_TEMP}/muselink-linux-${version}"
           mkdir -p "$out_dir"
           appimage=$(find muse-connector/src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | head -n 1)
@@ -251,9 +276,12 @@ jobs:
       - name: Attest Linux artifacts
         uses: actions/attest@v4
         with:
+          predicate-type: ${{ needs.source.outputs.predicate && 'https://slsa.dev/provenance/v1' || '' }}
+          predicate: ${{ needs.source.outputs.predicate }}
           subject-path: ${{ steps.linux_pack.outputs.out_dir }}/*
 
   build-macos:
+    needs: source
     name: Build macOS (Universal dmg & app.zip)
     permissions:
       contents: read
@@ -267,19 +295,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
-      - name: Resolve release tag
-        id: meta
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+      - name: Verify checked-out source
         shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="${{ github.ref_name }}"
-          fi
-          version="${tag#v}"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: test "$(git rev-parse HEAD)" = "${{ needs.source.outputs.commit }}"
 
       - name: Add Apple Silicon and Intel Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -318,7 +338,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ steps.meta.outputs.version }}"
+          version="${{ needs.source.outputs.version }}"
           out_dir="${RUNNER_TEMP}/muselink-macos-${version}"
           dmg_stage="${RUNNER_TEMP}/muselink-macos-dmg-stage-${version}"
           rm -rf "$out_dir" "$dmg_stage"
@@ -347,16 +367,25 @@ jobs:
       - name: Attest macOS artifacts
         uses: actions/attest@v4
         with:
+          predicate-type: ${{ needs.source.outputs.predicate && 'https://slsa.dev/provenance/v1' || '' }}
+          predicate: ${{ needs.source.outputs.predicate }}
           subject-path: ${{ steps.macos_pack.outputs.out_dir }}/*
 
   publish-draft:
     name: Assemble manifest & create draft Release
-    needs: [build-windows, build-linux, build-macos]
+    needs: [source, build-windows, build-linux, build-macos]
+    permissions:
+      contents: write
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+      - name: Verify checked-out source
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ needs.source.outputs.commit }}"
 
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
@@ -379,8 +408,8 @@ jobs:
       - name: Generate updater manifest and SHA256SUMS
         shell: pwsh
         run: |
-          $tag = "${{ needs.build-windows.outputs.tag }}"
-          $version = "${{ needs.build-windows.outputs.version }}"
+          $tag = "${{ needs.source.outputs.tag }}"
+          $version = "${{ needs.source.outputs.version }}"
           $winDir = Join-Path $env:RUNNER_TEMP "release-inputs/win"
           $linuxDir = Join-Path $env:RUNNER_TEMP "release-inputs/linux"
           $macosDir = Join-Path $env:RUNNER_TEMP "release-inputs/macos"
@@ -404,10 +433,18 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          MUSELINK_RELEASE_COMMIT: ${{ needs.source.outputs.commit }}
         run: |
-          $tag = "${{ needs.build-windows.outputs.tag }}"
-          $version = "${{ needs.build-windows.outputs.version }}"
+          $tag = "${{ needs.source.outputs.tag }}"
+          $version = "${{ needs.source.outputs.version }}"
           $assetsDir = Join-Path $env:RUNNER_TEMP "release-final-$version"
+          function Assert-RemoteTag {
+            git fetch --quiet --no-tags origin "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0 -or (git rev-parse --verify 'FETCH_HEAD^{commit}') -cne "${{ needs.source.outputs.commit }}") {
+              throw "Remote tag $tag no longer matches this build."
+            }
+          }
+          Assert-RemoteTag
           $releaseNotesPath = Join-Path $env:RUNNER_TEMP "release-notes-$version.md"
           & ./muse-connector/scripts/generate-release-notes.ps1 `
             -Tag $tag `
@@ -415,7 +452,13 @@ jobs:
             -Repository "${{ github.repository }}" `
             -FetchGitHubNotes
           $assets = Get-ChildItem -LiteralPath $assetsDir -File | ForEach-Object { $_.FullName }
-          gh release create $tag --draft --title "MuseLink $tag" --notes-file $releaseNotesPath @assets
+          # Older release-note generators linked to main. Pin those links for historical tags too.
+          $repoUrl = "https://github.com/$env:GITHUB_REPOSITORY"
+          $pinned = "$repoUrl/blob/${{ needs.source.outputs.commit }}"
+          $body = [IO.File]::ReadAllText($releaseNotesPath).Replace("$repoUrl/blob/main/", "$pinned/").Replace("$repoUrl#使用指南", "$pinned/README.md#使用指南")
+          [IO.File]::WriteAllText($releaseNotesPath, $body)
+          Assert-RemoteTag
+          gh release create $tag --verify-tag --draft --title "MuseLink $tag" --notes-file $releaseNotesPath @assets
           if ($LASTEXITCODE -ne 0) {
             throw "gh release create failed with exit code $LASTEXITCODE."
           }

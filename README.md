@@ -129,6 +129,8 @@ Linux、macOS 的令牌文件权限为 `0600`，专用目录为 `0700`。升级�
 
 ## 从源码构建
 
+手动运行 Release 工作流时，填写已有版本标签。三平台构建、更新清单和发布正文使用该标签对应的提交；版本不一致时工作流会提前停止。
+
 ### Windows
 
 准备 Windows、WebView2、Node.js 22.12 或更新版本、pnpm、Rust MSVC 工具链与 Visual Studio C++ Build Tools。在仓库根目录运行下面的命令启动开发环境。

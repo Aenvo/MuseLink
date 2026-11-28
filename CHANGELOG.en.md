@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+- **Release source verification** Manual and tag-triggered releases build assets, updater manifests and notes from one verified commit.
+
 - **Startup update check** Frequent status updates preserve the scheduled check, and manual checks share an active request.
 
 - **Manual forwarding** Pausing or quitting preserves existing manual Serve and Funnel mappings.
