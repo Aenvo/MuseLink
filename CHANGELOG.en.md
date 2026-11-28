@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+- **Startup update check** Frequent status updates preserve the scheduled check, and manual checks share an active request.
+
 - **Manual forwarding** Pausing or quitting preserves existing manual Serve and Funnel mappings.
 
 - **Unix credentials** Token files and their private directory use owner-only permissions, including migrated installations.

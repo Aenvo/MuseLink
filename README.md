@@ -90,6 +90,8 @@
 >    ```
 > （如更偏好完全本地编译，也可参考下方 [从源码构建 → macOS](#macos)；Linux 同样支持 [从源码构建 → Linux](#linux)。）
 
+启动后会自动检查一次更新；仍可随时在「关于」手动检查。
+
 ## 使用指南
 
 默认连接方式需要安装 [Tailscale](https://tailscale.com/download) 并登录。

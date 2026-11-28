@@ -45,6 +45,7 @@ export function useUpdater(snapshot: Snapshot | null) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
   const autoChecked = useRef(false);
+  const inFlight = useRef<{ manual: boolean } | null>(null);
   const phaseRef = useRef<UpdatePhase>("idle");
   phaseRef.current = phase;
 
@@ -60,12 +61,17 @@ export function useUpdater(snapshot: Snapshot | null) {
     }).catch(() => undefined);
     return () => {
       disposed = true;
+      inFlight.current = null;
       void subscription.then(stop => stop?.());
     };
   }, []);
 
   const checkForUpdates = useCallback(async (manual: boolean) => {
     if (!isTauri()) return;
+    if (inFlight.current) {
+      if (manual) inFlight.current.manual = true;
+      return;
+    }
     if (
       phaseRef.current === "checking"
       || phaseRef.current === "downloading"
@@ -74,44 +80,54 @@ export function useUpdater(snapshot: Snapshot | null) {
     ) {
       return;
     }
+    const request = { manual };
+    inFlight.current = request;
+    autoChecked.current = true;
     setPhase("checking");
     if (manual) setErrorMessage(null);
     try {
       const checked = await invoke<UpdateCheckResult>("check_updates");
+      if (inFlight.current !== request) return;
       setResult(checked);
       if (checked.available && checked.version) {
         setPhase("available");
         setErrorMessage(null);
-        if (manual) setDismissedVersion(null);
+        if (request.manual) setDismissedVersion(null);
       } else {
         setPhase("up-to-date");
         setErrorMessage(null);
-        if (manual) toast.success(t("当前已是最新版本"));
+        if (request.manual) toast.success(t("当前已是最新版本"));
       }
     } catch (error) {
+      if (inFlight.current !== request) return;
       const message = diagnostic(String(error));
-      if (manual) {
+      if (request.manual) {
         setPhase("error");
         setErrorMessage(message);
       } else {
         // 启动静默检查失败时不打扰用户
         setPhase("idle");
       }
+    } finally {
+      if (inFlight.current === request) inFlight.current = null;
     }
   }, [diagnostic, t]);
 
+  const latestCheck = useRef(checkForUpdates);
+  useEffect(() => { latestCheck.current = checkForUpdates; }, [checkForUpdates]);
+  const eligible = isTauri() && Boolean(snapshot && (
+    snapshot.profile === "production" || snapshot.in_app_update_supported
+  ));
   useEffect(() => {
-    if (!isTauri() || !snapshot || autoChecked.current) return;
-    if (snapshot.profile !== "production" && !snapshot.in_app_update_supported) return;
-    autoChecked.current = true;
+    if (!eligible || autoChecked.current) return;
     const timer = window.setTimeout(() => {
-      void checkForUpdates(false);
+      if (!autoChecked.current) void latestCheck.current(false);
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [snapshot, checkForUpdates]);
+  }, [eligible]);
 
   const installUpdate = useCallback(async () => {
-    if (!isTauri()) return false;
+    if (!isTauri() || inFlight.current) return false;
     if (
       phaseRef.current === "downloading"
       || phaseRef.current === "verifying"
@@ -120,6 +136,7 @@ export function useUpdater(snapshot: Snapshot | null) {
       return false;
     }
     setErrorMessage(null);
+    phaseRef.current = "downloading";
     setProgress({ stage: "downloading", downloaded: 0, total: null });
     setPhase("downloading");
     try {

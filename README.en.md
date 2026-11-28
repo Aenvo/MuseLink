@@ -90,6 +90,8 @@ Use `SHA256SUMS.txt` from the same release to verify your download. The MuseLink
 >    ```
 > (You can also build locally from source — see [Build from source → Linux](#linux) / [macOS](#macos) below.)
 
+MuseLink checks for updates once on startup. You can also check manually in About.
+
 ## Quick start
 
 For the default connection method, install [Tailscale](https://tailscale.com/download) and sign in.
