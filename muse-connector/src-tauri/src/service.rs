@@ -809,9 +809,10 @@ impl ServiceController {
         let provider = self.desktop_state().provider;
         let observed = match observed {
             Ok(o)
-                if runtime.tunnel.is_owned()
-                    && o.online
-                    && (o.configured || !provider.kind.is_tailscale()) =>
+                if runtime.tunnel.is_borrowed()
+                    || runtime.tunnel.is_owned()
+                        && o.online
+                        && (o.configured || !provider.kind.is_tailscale()) =>
             {
                 Ok(o)
             }
@@ -867,6 +868,7 @@ impl ServiceController {
             "正在停止连接".into(),
             runtime.actual_port,
         );
+        let borrowed = runtime.tunnel.is_borrowed();
         let result = runtime.tunnel.stop().await;
         self.stop_api(runtime).await;
         self.publish(
@@ -881,7 +883,14 @@ impl ServiceController {
                 .as_ref()
                 .err()
                 .map(|e| format!("文件服务已停止，隧道清理失败：{e}"))
-                .unwrap_or_else(|| "连接已暂停".into()),
+                .unwrap_or_else(|| {
+                    if borrowed {
+                        "连接已暂停。你手动配置的 Tailscale 映射已保留。"
+                    } else {
+                        "连接已暂停"
+                    }
+                    .into()
+                }),
             runtime.actual_port,
         );
         result

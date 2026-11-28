@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+- **Manual forwarding** Pausing or quitting preserves existing manual Serve and Funnel mappings.
+
 - **Unix credentials** Token files and their private directory use owner-only permissions, including migrated installations.
 
 - **Command permissions** Saving access revokes affected approvals, sessions and running jobs while other projects keep running.

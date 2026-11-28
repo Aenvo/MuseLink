@@ -15,7 +15,7 @@ import { ConfirmAction, Notice, type Confirmation } from "@/components/feedback"
 import ApprovalDialog from "@/components/approval-dialog";
 import ChangelogDialog from "@/components/changelog-dialog";
 import UpdateNotice from "@/components/update-notice";
-import { useBridge, type BridgeModel } from "@/lib/use-bridge";
+import { useBridge, type BridgeModel, type TunnelStatus } from "@/lib/use-bridge";
 import { useUpdater } from "@/lib/use-updater";
 import { detectBrowserLanguage, LanguageProvider } from "@/lib/i18n";
 import { connectionPresentation } from "@/lib/connection-presentation";
@@ -200,6 +200,12 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     });
   };
   const paused = !s?.desktop.desired_enabled;
+  const toggleConnection = async () => {
+    const result = await bridge.run<TunnelStatus>(
+      paused ? "startConnection" : "pauseConnection", "toggle_connection", { enable: paused },
+    );
+    if (!paused && result.ok) toast.success(diagnostic(result.data.note));
+  };
   const connectionBusy = busy === "startConnection" || busy === "pauseConnection";
   const transitional = connectionBusy || s?.status.health === "Starting" || s?.status.health === "Stopping";
   const stopping = busy === "pauseConnection" || s?.status.health === "Stopping";
@@ -212,7 +218,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
         <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("Muse连接器")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : `v${s.version}`}</Badge> : null}</div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1" role="status" aria-atomic="true"><StatusBadge tone={presentation.tone} pending={presentation.pending}>{presentation.label}</StatusBadge>{connectionDirty ? <span className="text-caption text-muted-foreground">{t("连接草稿未应用")}</span> : null}</div>
       </div>
-      {showConnectionControl ? <Button disabled={!s || transitional || (paused && (!!s.setup_error || !!busy || (s.profile === "production" && !providerToolAvailable(s))))} onClick={() => void bridge.run(paused ? "startConnection" : "pauseConnection", "toggle_connection", { enable: paused }, paused ? undefined : t("本应用连接已暂停"))}>
+      {showConnectionControl ? <Button disabled={!s || transitional || (paused && (!!s.setup_error || !!busy || (s.profile === "production" && !providerToolAvailable(s))))} onClick={() => void toggleConnection()}>
         {transitional ? <Spinner data-icon="inline-start" aria-hidden="true" role="presentation" /> : paused ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}{transitional ? stopping ? t("正在暂停…") : t("正在开启…") : paused ? t("开启连接") : t("暂停连接")}
       </Button> : null}
     </header>

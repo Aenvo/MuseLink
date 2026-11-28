@@ -184,16 +184,26 @@ pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, Str
 struct Owner {
     port: u16,
     provider: ProviderKind,
-    #[serde(default = "crate::profile::default_tailscale_https_port")]
     https_port: u16,
+    mapping: Option<Value>,
+}
+
+#[derive(Debug, PartialEq)]
+enum TunnelUse {
+    Idle,
+    ManagedChild,
+    Borrowed,
+    Created(Value),
 }
 
 pub struct TunnelManager {
+    #[cfg(test)]
+    test_cli: Option<Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>>,
     profile: RuntimeProfile,
     child: Option<Child>,
     #[cfg(windows)]
     child_job: Option<crate::core::job::ChildJob>,
-    owned: bool,
+    usage: TunnelUse,
     port: u16,
     current: ProviderSettings,
 }
@@ -204,25 +214,52 @@ impl TunnelManager {
             child: None,
             #[cfg(windows)]
             child_job: None,
-            owned: false,
+            #[cfg(test)]
+            test_cli: None,
+            usage: TunnelUse::Idle,
             port: 0,
             current: ProviderSettings::default(),
         }
     }
     fn owner_path(&self) -> PathBuf {
-        self.profile.home.join("tunnel-owner.json")
+        self.profile.home.join("tunnel-owner-v2.json")
     }
-    fn remember(&self, settings: &ProviderSettings, port: u16) -> Result<(), String> {
+    fn remember(
+        &self,
+        settings: &ProviderSettings,
+        port: u16,
+        mapping: Option<Value>,
+    ) -> Result<(), String> {
         crate::core::storage::atomic_write(
             &self.owner_path(),
             &serde_json::to_vec(&Owner {
                 port,
+                mapping,
                 provider: settings.kind.clone(),
                 https_port: settings.effective_https_port(),
             })
             .map_err(|e| e.to_string())?,
         )
         .map_err(|_| "不能保存隧道归属，已拒绝修改入口".into())
+    }
+    async fn tailscale_cli(&self, args: &[&str]) -> Result<String, String> {
+        #[cfg(test)]
+        if let Some(cli) = &self.test_cli {
+            return cli(args);
+        }
+        let exe = discover_executable(&exe_file_name("tailscale"))
+            .ok_or("未检测到 Tailscale，请先安装并登录")?;
+        run_cli(&exe, args).await
+    }
+    async fn mapping_status(&self, mode: &str) -> Result<Value, String> {
+        let raw = self.tailscale_cli(&[mode, "status", "--json"]).await?;
+        serde_json::from_str(&raw).map_err(|_| "无法解析 Tailscale 配置，未改变入口".into())
+    }
+    fn forget_owner(&self) -> Result<(), String> {
+        match std::fs::remove_file(self.owner_path()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.map_err(|_| "入口已停止，但归属记录清理失败".into()),
+        }
     }
     pub async fn start(
         &mut self,
@@ -232,53 +269,42 @@ impl TunnelManager {
         if self.profile.is_development() {
             self.current = settings.clone();
             self.port = port;
-            self.owned = true;
+            self.usage = TunnelUse::ManagedChild;
             return self.observe().await;
         }
         validate_provider(settings)?;
+        let mut created_here = false;
         match settings.kind {
-            ProviderKind::Tailscale => {
+            ProviderKind::Tailscale | ProviderKind::TailscaleServe => {
                 let https_port = settings.effective_https_port();
-                let https_flag = format!("--https={https_port}");
-                let exe = discover_executable(&exe_file_name("tailscale"))
-                    .ok_or("未检测到 Tailscale，请先安装并登录")?;
-                let raw = run_cli(&exe, &["funnel", "status", "--json"]).await?;
-                let cfg: Value = serde_json::from_str(&raw)
-                    .map_err(|_| "无法解析 Tailscale 配置，未改变入口")?;
-                ensure_exclusive_mapping(&cfg, port, https_port)?;
-                if has_serve_only_mapping(&cfg, port, https_port) {
-                    return Err(format!(
-                        "检测到 HTTPS 端口 {https_port} 已配置 Tailscale Serve（仅内网），已拒绝自动开启公网 Funnel；如需仅 Tailnet 内网访问，请在连接页切换为 Tailscale Serve"
-                    ));
-                }
-                self.remember(settings, port)?;
-                // 先记归属再执行：超时/崩溃后可以识别本次未完成操作。
+                let funnel = settings.kind == ProviderKind::Tailscale;
+                let mode = if funnel { "funnel" } else { "serve" };
+                let cfg = self.mapping_status(mode).await?;
+                let existing = matching_mapping(&cfg, port, https_port, funnel)?;
                 self.current = settings.clone();
                 self.port = port;
-                self.owned = true;
-                run_cli(&exe, &["funnel", "--bg", &https_flag, &port.to_string()]).await?;
-            }
-            ProviderKind::TailscaleServe => {
-                let https_port = settings.effective_https_port();
-                let https_flag = format!("--https={https_port}");
-                let exe = discover_executable(&exe_file_name("tailscale"))
-                    .ok_or("未检测到 Tailscale，请先安装并登录")?;
-                let raw = run_cli(&exe, &["serve", "status", "--json"]).await?;
-                let cfg: Value = serde_json::from_str(&raw)
-                    .map_err(|_| "无法解析 Tailscale 配置，未改变入口")?;
-                ensure_exclusive_mapping(&cfg, port, https_port)?;
-                if has_funnel_enabled_on_port(&cfg, https_port) {
-                    return Err(format!(
-                        "HTTPS 端口 {https_port} 当前已开启公网 Tailscale Funnel，已拒绝按仅内网模式接管；请先关闭 Funnel 或切换至 Tailscale Funnel 模式"
-                    ));
-                }
-                self.remember(settings, port)?;
-                // 先记归属再执行：超时/崩溃后可以识别本次未完成操作。
-                self.current = settings.clone();
-                self.port = port;
-                self.owned = true;
-                if !has_serve_only_mapping(&cfg, port, https_port) {
-                    run_cli(&exe, &["serve", "--bg", &https_flag, &port.to_string()]).await?;
+                if let Some(mapping) = existing {
+                    if self.usage != TunnelUse::Created(mapping) {
+                        if matches!(self.usage, TunnelUse::Created(_)) {
+                            self.forget_owner()?;
+                        }
+                        self.usage = TunnelUse::Borrowed;
+                    }
+                } else {
+                    self.usage = TunnelUse::Idle;
+                    self.remember(settings, port, None)?;
+                    let flag = format!("--https={https_port}");
+                    self.tailscale_cli(&[mode, "--bg", &flag, &port.to_string()])
+                        .await?;
+                    let after = self.mapping_status(mode).await?;
+                    let mapping = matching_mapping(&after, port, https_port, funnel)?
+                        .ok_or("无法确认新建隧道映射，已保留现场配置")?;
+                    created_here = true;
+                    self.usage = TunnelUse::Created(mapping.clone());
+                    if let Err(error) = self.remember(settings, port, Some(mapping)) {
+                        self.stop().await?;
+                        return Err(error);
+                    }
                 }
             }
             ProviderKind::CloudflareNamed => {
@@ -306,14 +332,18 @@ impl TunnelManager {
                 self.child = Some(child);
                 self.current = settings.clone();
                 self.port = port;
-                self.owned = true;
+                self.usage = TunnelUse::ManagedChild;
             }
         }
-        self.observe().await
+        let observed = self.observe().await;
+        if observed.is_err() && created_here {
+            self.stop().await?;
+        }
+        observed
     }
     pub async fn stop(&mut self) -> Result<(), String> {
         if self.profile.is_development() {
-            self.owned = false;
+            self.usage = TunnelUse::Idle;
             return Ok(());
         }
         if let Some(mut child) = self.child.take() {
@@ -330,46 +360,42 @@ impl TunnelManager {
         {
             self.child_job.take();
         }
-        if self.owned && self.current.kind.is_tailscale() {
+        if let TunnelUse::Created(expected) = &self.usage {
             let https_port = self.current.effective_https_port();
-            let https_flag = format!("--https={https_port}");
-            let exe = discover_executable(&exe_file_name("tailscale"))
-                .ok_or("Tailscale 工具不可用，无法清理入口")?;
-            match self.current.kind {
-                ProviderKind::Tailscale => {
-                    let raw = run_cli(&exe, &["funnel", "status", "--json"]).await?;
-                    let cfg: Value =
-                        serde_json::from_str(&raw).map_err(|_| "无法确认隧道归属，未撤销入口")?;
-                    ensure_exclusive_mapping(&cfg, self.port, https_port)?;
-                    if has_mapping(&cfg, self.port, https_port) {
-                        run_cli(&exe, &["funnel", &https_flag, "off"]).await?;
-                    }
-                }
-                ProviderKind::TailscaleServe => {
-                    let raw = run_cli(&exe, &["serve", "status", "--json"]).await?;
-                    let cfg: Value =
-                        serde_json::from_str(&raw).map_err(|_| "无法确认隧道归属，未撤销入口")?;
-                    ensure_exclusive_mapping(&cfg, self.port, https_port)?;
-                    if has_serve_only_mapping(&cfg, self.port, https_port)
-                        && !has_funnel_enabled_on_port(&cfg, https_port)
-                    {
-                        run_cli(&exe, &["serve", &https_flag, "off"]).await?;
-                    }
-                }
-                ProviderKind::CloudflareNamed => {}
+            let funnel = self.current.kind == ProviderKind::Tailscale;
+            let mode = if funnel { "funnel" } else { "serve" };
+            let cfg = self.mapping_status(mode).await?;
+            if matching_mapping(&cfg, self.port, https_port, funnel)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(expected)
+            {
+                self.tailscale_cli(&[mode, &format!("--https={https_port}"), "off"])
+                    .await?;
             }
+            self.forget_owner()?;
         }
-        let was_owned = self.owned;
-        self.owned = false;
-        if was_owned && self.owner_path().exists() {
-            std::fs::remove_file(self.owner_path())
-                .map_err(|_| "入口已停止，但归属记录清理失败")?;
-        }
+        self.usage = TunnelUse::Idle;
         Ok(())
     }
     pub async fn observe(&mut self) -> Result<TunnelObservation, String> {
         if self.profile.is_development() {
-            return Ok(TunnelObservation::simulated(self.owned));
+            return Ok(TunnelObservation::simulated(self.usage != TunnelUse::Idle));
+        }
+        #[cfg(test)]
+        if self.test_cli.is_some() && self.current.kind.is_tailscale() {
+            let funnel = self.current.kind == ProviderKind::Tailscale;
+            let cfg = self
+                .mapping_status(if funnel { "funnel" } else { "serve" })
+                .await?;
+            return Ok(evaluate_tailscale_status(
+                &cfg,
+                true,
+                self.port,
+                self.current.effective_https_port(),
+                funnel,
+            ));
         }
         let https_port = self.current.effective_https_port();
         match self.current.kind {
@@ -406,22 +432,76 @@ impl TunnelManager {
             && owner.port == port
             && owner.https_port == settings.effective_https_port()
         {
-            self.owned = true;
-            self.port = port;
-            self.current = settings.clone();
+            if let Some(mapping) = owner.mapping {
+                self.usage = TunnelUse::Created(mapping);
+            }
         }
     }
     pub fn is_owned(&self) -> bool {
-        self.owned
+        matches!(self.usage, TunnelUse::Created(_) | TunnelUse::ManagedChild)
+    }
+    pub fn is_borrowed(&self) -> bool {
+        self.usage == TunnelUse::Borrowed
     }
     pub(crate) fn live_tailscale_target(&self, port: u16) -> Option<(ProviderKind, u16)> {
-        (self.owned && self.current.kind.is_tailscale() && self.port == port).then(|| {
-            (
-                self.current.kind.clone(),
-                self.current.effective_https_port(),
-            )
-        })
+        (self.usage != TunnelUse::Idle && self.current.kind.is_tailscale() && self.port == port)
+            .then(|| {
+                (
+                    self.current.kind.clone(),
+                    self.current.effective_https_port(),
+                )
+            })
     }
+}
+
+// Keep the whole selected listener, including host names and handler options. Other
+// ports may change independently and must never give us authority to remove one.
+fn matching_mapping(
+    cfg: &Value,
+    port: u16,
+    https_port: u16,
+    funnel: bool,
+) -> Result<Option<Value>, String> {
+    ensure_exclusive_mapping(cfg, port, https_port)?;
+    let select = |key: &str| -> serde_json::Map<String, Value> {
+        cfg[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(host, _)| host_matches_https_port(host, https_port))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    let web = select("Web");
+    let allow = select("AllowFunnel");
+    let tcp = &cfg["TCP"][https_port.to_string()];
+    if tcp.is_null() && web.is_empty() && allow.is_empty() {
+        return Ok(None);
+    }
+    if web.len() == 1
+        && allow.keys().all(|host| web.contains_key(host))
+        && (if funnel {
+            has_mapping(cfg, port, https_port)
+        } else {
+            has_serve_only_mapping(cfg, port, https_port)
+                && !has_funnel_enabled_on_port(cfg, https_port)
+        })
+    {
+        return Ok(Some(
+            serde_json::json!({"TCP":tcp, "Web":web, "AllowFunnel":allow}),
+        ));
+    }
+    if funnel && has_serve_only_mapping(cfg, port, https_port) {
+        return Err(format!(
+            "检测到 HTTPS 端口 {https_port} 已配置 Tailscale Serve（仅内网），已拒绝自动开启公网 Funnel；如需仅 Tailnet 内网访问，请在连接页切换为 Tailscale Serve"
+        ));
+    }
+    if !funnel && has_funnel_enabled_on_port(cfg, https_port) {
+        return Err(format!(
+            "HTTPS 端口 {https_port} 当前已开启公网 Tailscale Funnel，已拒绝按仅内网模式接管；请先关闭 Funnel 或切换至 Tailscale Funnel 模式"
+        ));
+    }
+    Err(format!("HTTPS 端口 {https_port} 路由结构未知，未改变转发"))
 }
 
 pub(crate) async fn observe_tailscale_target(
@@ -646,7 +726,11 @@ pub(crate) fn ensure_exclusive_mapping(
     {
         return Err("Tailscale 配置结构未知，未改变转发".into());
     }
-    if object.get("Web").is_some_and(|v| !v.is_object()) {
+    if ["Web", "TCP", "AllowFunnel"].iter().any(|key| {
+        object
+            .get(*key)
+            .is_some_and(|v| !v.is_null() && !v.is_object())
+    }) {
         return Err("Tailscale 路由结构无效".into());
     }
     if let Some(web) = cfg["Web"].as_object() {
@@ -692,6 +776,78 @@ mod tests {
             assert_eq!(platform_exe_name("cloudflared.exe"), "cloudflared");
         }
     }
+    #[tokio::test]
+    async fn only_confirmed_created_mappings_are_removed() {
+        use std::sync::{Arc, Mutex};
+        for funnel in [false, true] {
+            let settings = ProviderSettings {
+                kind: if funnel {
+                    ProviderKind::Tailscale
+                } else {
+                    ProviderKind::TailscaleServe
+                },
+                https_port: 8443,
+                ..Default::default()
+            };
+            let profile = RuntimeProfile {
+                kind: crate::profile::ProfileKind::Production,
+                onboarding_qa: false,
+                home: std::env::temp_dir().join(crate::core::token::generate()),
+            };
+            std::fs::create_dir(&profile.home).unwrap();
+            std::fs::write(
+                profile.home.join("tunnel-owner.json"),
+                serde_json::to_vec(
+                    &json!({"provider":settings.kind,"port":18790,"https_port":8443}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let manual = json!({"Web":{"test:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},
+                "TCP":{"8443":{"HTTPS":true}},"AllowFunnel":{"test:8443":funnel}});
+            let cfg = Arc::new(Mutex::new(manual.clone()));
+            let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+            let manager = || {
+                let mut m = TunnelManager::new(profile.clone());
+                let (cfg, writes, manual) = (cfg.clone(), writes.clone(), manual.clone());
+                m.test_cli = Some(Box::new(move |args| {
+                    let mut cfg = cfg.lock().unwrap();
+                    if args[1] == "status" {
+                        return Ok(cfg.to_string());
+                    }
+                    writes.lock().unwrap().push(args.join(" "));
+                    *cfg = if args.contains(&"off") {
+                        json!({})
+                    } else {
+                        manual.clone()
+                    };
+                    Ok(String::new())
+                }));
+                m.adopt_pending_owner(&settings, 18790);
+                m
+            };
+            let mut m = manager();
+            m.start(&settings, 18790).await.unwrap();
+            assert!(m.is_borrowed());
+            m.stop().await.unwrap();
+            assert!(writes.lock().unwrap().is_empty());
+            *cfg.lock().unwrap() = json!({});
+            m.start(&settings, 18790).await.unwrap();
+            assert!(m.is_owned());
+            drop(m);
+            let mut recovered = manager();
+            recovered.stop().await.unwrap();
+            assert_eq!(writes.lock().unwrap().len(), 2);
+            assert!(writes.lock().unwrap()[1].ends_with("--https=8443 off"));
+            recovered.start(&settings, 18790).await.unwrap();
+            cfg.lock().unwrap()["Web"]["test:8443"]["Handlers"]["/other"] =
+                json!({"Proxy":"http://127.0.0.1:3333"});
+            recovered.stop().await.unwrap();
+            assert_eq!(writes.lock().unwrap().len(), 3);
+            std::fs::remove_dir_all(profile.home).unwrap();
+        }
+    }
+
     #[test]
     fn mapping_checks_target_and_rejects_foreign_handlers() {
         assert!(ensure_exclusive_mapping(&json!(null), 18790, 443).is_err());

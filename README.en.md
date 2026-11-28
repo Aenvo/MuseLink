@@ -123,6 +123,8 @@ Tightening file access stops affected commands and their children and revokes th
 
 On Linux and macOS, token files use `0600` and their private directory uses `0700`. Migration preserves the token value.
 
+MuseLink can use a matching manual Serve or Funnel mapping. Pausing stops the local API and preserves that mapping. Legacy ownership records do not authorize automatic cleanup.
+
 ## Build from source
 
 ### Windows
