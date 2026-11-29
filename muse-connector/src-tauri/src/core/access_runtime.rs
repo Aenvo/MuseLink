@@ -127,7 +127,14 @@ impl AccessRuntime {
         let settings_path = profile.home.join("file-access.json");
         let cache_path = profile.home.join("file-name-index.json");
         let agent_token_path = profile.home.join(AGENT_TOKEN_FILE);
-        let agent_token = load_agent_token(&agent_token_path);
+        let (agent_token, credential_error) = match load_agent_token(&agent_token_path) {
+            Ok(key) => (Some(key), None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
+            Err(_) => (
+                None,
+                Some("无法安全读取 Agent 令牌，请检查凭证文件和目录权限".to_string()),
+            ),
+        };
         let development_home = profile.is_development().then(|| profile.home.clone());
         let (protected, write_protected, search_excluded) = if development_home.is_some() {
             let protected: Vec<PathBuf> = [
@@ -172,6 +179,7 @@ impl AccessRuntime {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (None, false, None),
             Err(_) => (None, false, Some("无法读取本机文件授权配置".into())),
         };
+        let error = error.or(credential_error);
         (
             Arc::new(Self {
                 settings_path,
@@ -412,7 +420,17 @@ impl AccessRuntime {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn save(&self, policy: AccessPolicy, legacy_read_only: bool) -> Result<(), String> {
+        self.save_and_reconcile(policy, legacy_read_only, || {})
+    }
+
+    pub(crate) fn save_and_reconcile(
+        &self,
+        policy: AccessPolicy,
+        legacy_read_only: bool,
+        reconcile: impl FnOnce(),
+    ) -> Result<(), String> {
         let lifecycle = self.index_lifecycle.lock().unwrap();
         let _requests = self.legacy_requests.write().unwrap();
         let mut access = self.active.write().unwrap();
@@ -436,6 +454,7 @@ impl AccessRuntime {
         access.preserve_legacy_read_only = preserve_legacy_read_only;
         access.blocked = false;
         drop(access);
+        reconcile();
         drop(_requests);
         if search_changed {
             lifecycle.prewarm_cancel.store(true, Ordering::Release);
@@ -1376,21 +1395,28 @@ fn has_agent_grant(policy: &AccessPolicy) -> bool {
         })
 }
 
-fn load_agent_token(path: &Path) -> Option<String> {
-    reject_reparse_ancestors(path).ok()?;
-    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 64) {
-        return None;
+fn load_agent_token(path: &Path) -> io::Result<String> {
+    if path
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(io::ErrorKind::NotFound.into());
     }
-    token::load(path).ok().filter(|secret| {
-        secret
-            .strip_prefix(AGENT_TOKEN_PREFIX)
-            .is_some_and(|value| {
-                value.len() == 43
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            })
-    })
+    reject_reparse_ancestors(path).map_err(io::Error::other)?;
+    let secret = token::load_limited(path, 64)?;
+    if secret
+        .strip_prefix(AGENT_TOKEN_PREFIX)
+        .is_some_and(|value| {
+            value.len() == 43
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+    {
+        Ok(secret)
+    } else {
+        Err(io::Error::other("invalid Agent credential"))
+    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

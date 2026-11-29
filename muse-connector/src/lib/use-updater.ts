@@ -214,6 +214,14 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
     setProgress({ stage: "downloading", downloaded: 0, total: null });
     setPhase("downloading");
     try {
+      // 若恰好有后台静默检查在途，先等其结束（installingRef 会阻止其覆盖界面状态），避免与安装竞态。
+      if (inFlightPromiseRef.current) {
+        await inFlightPromiseRef.current.catch(() => undefined);
+      }
+      if (!mountedRef.current) {
+        installingRef.current = false;
+        return false;
+      }
       await invoke("install_update");
       // Windows NSIS passive 模式会在 Rust 侧自动退出并拉起安装器重启；
       // 若命令正常返回，保持 installing 态等待进程交接。

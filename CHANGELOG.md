@@ -12,6 +12,17 @@
   - 抽离纯调度模块 `updater-schedule.ts` 接入窗口可见性、冷却周期（成功后 6 小时、静默失败后 10 分钟）、网络 `online` 恢复补查与焦点恢复检查；窗口隐藏到托盘时不运行后台定时器，静默复查失败不再擦除已发现的新版本状态，且静默检查在途时点击「检查更新」会复用同一请求并升级为手动反馈。
   - 在顶部导航栏「关于」页签新增新版本指示圆点，与右下角更新浮窗互补；同时在后端 `updater.rs` 补齐非 200 状态码、读取中断与清单解析失败的运行日志，并为开发模式本地回环 Mock 增加跨平台 `auto_update_check_enabled` 验收开关（正式构建编译期恒定关闭）。
 
+### 安全与稳定性加固
+- **命令执行授权收紧与启动前重校验**：保存并收紧文件授权后，失去授权项目的待审批请求、会话免打扰与运行中命令（含子进程树）会立即停止，其他仍获授权的项目不受影响。
+  - 在 `AccessRuntime::save_and_reconcile` 写锁内同步调用 `ExecRuntime::reconcile_access`，按目录范围精准撤销失权会话、拒绝待审批并取消运行中作业；并在 `run_process` 真正拉起子进程前持有 `legacy_requests` 读锁再次校验工作区授权，消除审批通过到进程启动之间的竞态窗口；同步收紧敏感写保护目录对 `Operation::Write` 权限的校验。
+- **Linux / macOS 凭证目录与令牌文件权限加固**：Unix 平台上 `~/.muse-bridge` 专用目录（`0700`）与令牌文件（`0600`）默认仅允许当前用户访问，旧版本升级后加载时自动收紧权限且保持令牌不变。
+  - 新增 `core/token/private.rs`，通过 `O_DIRECTORY | O_NOFOLLOW`、`openat` / `renameat` 句柄相对操作与 `nlink == 1` / UID 校验拒绝符号链接、硬链接和跨用户凭证文件；macOS 侧在存在扩展 ACL 时自动清理并兼容不支持 ACL 的文件系统；`load_agent_token` 在读取或校验失败时显式阻断启动，避免静默回退旧版迁移。
+- **保留手动及外部修改的 Tailscale Serve / Funnel 映射**：复用已有手动映射时，暂停或退出连接仅停止本地文件服务并保留手动映射，不再误删用户原有配置。
+  - 将隧道归属模型拆分为 `Borrowed` 与 `Created(mapping)` 并升级持久化文件至 `tunnel-owner-v2.json`（旧版 `tunnel-owner.json` 不再作为自动清理依据）；`stop()` 仅在确认端口映射与本次创建快照一致时执行 `off`，若映射为借用或已被外部修改则完整保留并向界面反馈对应提示。
+- **旧版 `/api/write` 强制要求显式传入字符串 `content`**：缺少 `content` 字段的旧版写入请求将返回 HTTP 400 并保留原文件，避免异常客户端意外将已有文件清空为 0 字节（写入空文件需显式传入 `"content": ""`）。
+- **发布工作流锁定已核验标签提交**：标签推送与手动触发的 Release 流程均先核验标签、三份清单版本与多语言日志，再固定从同一提交构建三平台资产、更新清单与发布说明，并在创建 Draft Release 前复核远端标签未漂移。
+  - 新增 `muse-connector/scripts/resolve-release-source.ps1` 与回归测试 `muse-connector/tests/release_source.py`；`generate-release-notes.ps1` 将发布正文文档链接固定到对应提交 SHA，CI（`.github/workflows/windows.yml`）同步补齐 Linux / macOS Rust 测试与发布源解析测试。
+
 ## [v0.3.3] - 2026-11-28
 
 ### 优化与新增

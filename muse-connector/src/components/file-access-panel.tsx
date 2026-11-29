@@ -168,6 +168,9 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
           {guided ? t("确认并继续") : t("保存授权")}
         </Button>
       </div>
+      {saved && changed && bridge.snapshot?.exec_enabled && (
+        <p className="text-sm text-muted-foreground">{t("保存后，失去授权的命令将停止，其他项目继续运行。")}</p>
+      )}
       <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
         <div className="flex min-w-0 flex-col gap-3.5">
           <p className="text-sm font-medium text-foreground">{t("选择 Muse 的文件管理方式")}</p>

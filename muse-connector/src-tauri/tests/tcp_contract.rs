@@ -77,6 +77,11 @@ async fn real_http_preserves_encoding_and_audits_wrong_methods() {
         request(port, "POST", "/api/write", true, &write).await.0,
         200
     );
+    let missing = json!({"root":"r","path":"中文 a.txt"}).to_string();
+    assert_eq!(
+        request(port, "POST", "/api/write", true, &missing).await.0,
+        400
+    );
     let (code, read) = request(
         port,
         "GET",
@@ -89,7 +94,7 @@ async fn real_http_preserves_encoding_and_audits_wrong_methods() {
     assert_eq!(read["content"], "你好，Muse\nsecond line");
     assert_eq!(request(port, "POST", "/api/health", false, "").await.0, 401);
     assert_eq!(request(port, "POST", "/api/health", true, "").await.0, 404);
-    assert_eq!(state.audit().recent(None, 20).entries.len(), 5);
+    assert_eq!(state.audit().recent(None, 20).entries.len(), 6);
     shutdown.send(true).unwrap();
     task.await.unwrap().unwrap();
 }

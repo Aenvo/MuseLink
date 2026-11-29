@@ -144,7 +144,12 @@ impl ServiceController {
             Ok((state, explicit)) => (state, None, explicit),
             Err(error) => (DesktopState::default(), Some(error), false),
         };
-        if desktop_error.is_none() && !legacy_api_explicit && initialized && !access.agent_enabled()
+        if initialization.is_none()
+            && access_error.is_none()
+            && desktop_error.is_none()
+            && !legacy_api_explicit
+            && initialized
+            && !access.agent_enabled()
         {
             // 方案 A 自动迁移：尚无显式偏好且已存在旧版 config.json + token、
             // 未启用新版 Agent 的存量用户自动保持旧版 /api 开启，且不提前写盘。
@@ -189,7 +194,7 @@ impl ServiceController {
         );
         api.attach_access(access.clone());
         api.set_legacy_api_enabled(desktop.legacy_api_enabled);
-        let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled);
+        let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
@@ -469,16 +474,24 @@ impl ServiceController {
             .await?;
         }
         let access = self.access.clone();
-        tokio::task::spawn_blocking(move || access.save(policy, legacy_read_only))
-            .await
-            .map_err(|_| "保存文件授权未完成".to_string())??;
-        self.exec.revoke_sessions();
+        let exec = self.exec.clone();
+        tokio::task::spawn_blocking(move || {
+            access.save_and_reconcile(policy, legacy_read_only, || exec.reconcile_access())
+        })
+        .await
+        .map_err(|_| "保存文件授权未完成".to_string())??;
         self.reset_agent_public_result();
         if self.initialized.load(Ordering::Relaxed)
             || initialization_files_absent(&self.profile)
             || (!legacy_enabled && self.legacy_config_loaded.load(Ordering::Relaxed))
         {
-            *self.setup_error.write().unwrap() = None;
+            let mut setup_error = self.setup_error.write().unwrap();
+            if !matches!(
+                setup_error.as_deref(),
+                Some("无法保护凭证目录权限" | "无法安全读取 Agent 令牌，请检查凭证文件和目录权限")
+            ) {
+                *setup_error = None;
+            }
         }
         self.prewarm_file_search();
         Ok(())
@@ -802,12 +815,14 @@ impl ServiceController {
         let provider = self.desktop_state().provider;
         let observed = match observed {
             Ok(o)
-                if runtime.tunnel.is_owned()
-                    && o.online
-                    && (o.configured || !provider.kind.is_tailscale()) =>
+                if runtime.tunnel.is_borrowed()
+                    || (runtime.tunnel.is_owned()
+                        && o.online
+                        && (o.configured || !provider.kind.is_tailscale())) =>
             {
                 Ok(o)
             }
+            Err(error) if runtime.tunnel.is_borrowed() => Err(error),
             _ => runtime.tunnel.start(&provider, runtime.actual_port).await,
         };
         match observed {
@@ -870,14 +885,19 @@ impl ServiceController {
             },
             false,
             Default::default(),
-            result
-                .as_ref()
-                .err()
-                .map(|e| format!("文件服务已停止，隧道清理失败：{e}"))
-                .unwrap_or_else(|| "连接已暂停".into()),
+            match &result {
+                Err(e) => format!("文件服务已停止，隧道清理失败：{e}"),
+                Ok(crate::tunnel::TunnelStopOutcome::PreservedBorrowed) => {
+                    "连接已暂停。你手动配置的 Tailscale 映射已保留。".into()
+                }
+                Ok(crate::tunnel::TunnelStopOutcome::PreservedExternal) => {
+                    "连接已暂停。检测到 Tailscale 映射已被外部修改，已保留当前配置。".into()
+                }
+                Ok(crate::tunnel::TunnelStopOutcome::Stopped) => "连接已暂停".into(),
+            },
             runtime.actual_port,
         );
-        result
+        result.map(|_| ())
     }
     fn update_desktop(
         &self,
@@ -2319,6 +2339,96 @@ mod tests {
         assert!(controller.status().api_up);
         controller.toggle(false).await.unwrap();
         drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn tightening_access_only_revokes_affected_jobs() {
+        use crate::core::exec_policy::{ExecMode, ExecRequest};
+        use crate::core::exec_runtime::ExecJobStatus;
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let mut policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        for alias in ["a", "b"] {
+            let path = home.join("files").join(alias);
+            std::fs::create_dir_all(&path).unwrap();
+            policy.roots.insert(alias.into(), path);
+        }
+        controller.save_file_access(policy.clone()).await.unwrap();
+        controller.set_agent_access(true).await.unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        let submit = |alias: &str| {
+            controller
+                .exec
+                .submit(
+                    ExecRequest {
+                        root: alias.into(),
+                        mode: ExecMode::Cmd,
+                        command: Some("ping -n 30 127.0.0.1".into()),
+                        ..Default::default()
+                    },
+                    controller.access.legacy_requests.read().unwrap(),
+                    "test",
+                )
+                .unwrap()
+                .1
+        };
+        let pending = submit("a");
+        let running = submit("a");
+        let other = submit("b");
+        let approval = pending.approval.unwrap().id;
+        controller
+            .resolve_exec_approval(
+                &running.approval.unwrap().id,
+                ApprovalDecision::AllowSession,
+            )
+            .unwrap();
+        assert_eq!(controller.snapshot().exec_sessions.len(), 1);
+        policy.search = GrantScope::Off;
+        controller.save_file_access(policy.clone()).await.unwrap();
+        assert_eq!(controller.snapshot().pending_approvals.len(), 2);
+        policy.roots.remove("a");
+        controller.save_file_access(policy).await.unwrap();
+        assert!(
+            !controller
+                .resolve_exec_approval(&approval, ApprovalDecision::AllowOnce)
+                .unwrap()
+        );
+        assert_eq!(
+            controller.exec.get_job(&pending.job_id).unwrap().status,
+            ExecJobStatus::Denied
+        );
+        assert_eq!(
+            controller.exec.get_job(&running.job_id).unwrap().status,
+            ExecJobStatus::Cancelled
+        );
+        assert_eq!(
+            controller.exec.get_job(&other.job_id).unwrap().status,
+            ExecJobStatus::AwaitingApproval
+        );
+        assert!(controller.snapshot().exec_sessions.is_empty());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while controller
+                .exec
+                .get_job(&running.job_id)
+                .unwrap()
+                .duration_ms
+                .is_none()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        controller.shutdown().await;
         std::fs::remove_dir_all(home).unwrap();
     }
 
