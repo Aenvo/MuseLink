@@ -1,9 +1,10 @@
-// Open tests/updater.html through the project Vite server. Only IPC and the four-second timer are mocked.
+// Open tests/updater.html through the project Vite server. Only IPC and the startup timer are mocked.
 import React, { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { LanguageProvider } from "../src/lib/i18n";
 import { useUpdater, type UpdaterModel } from "../src/lib/use-updater";
+import { INITIAL_AUTO_CHECK_DELAY_MS } from "../src/lib/updater-schedule";
 import type { Snapshot } from "../src/lib/use-bridge";
 
 Object.assign(globalThis, { isTauri: true, IS_REACT_ACT_ENVIRONMENT: true });
@@ -21,7 +22,7 @@ let scheduled = 0;
 const later = window.setTimeout.bind(window);
 const cancel = window.clearTimeout.bind(window);
 window.setTimeout = (fn, delay, ...args) => {
-  if (delay !== 4000) return later(fn, delay, ...args);
+  if (delay !== INITIAL_AUTO_CHECK_DELAY_MS) return later(fn, delay, ...args);
   scheduled++;
   callback = fn as () => void;
   return -1;
@@ -32,8 +33,8 @@ window.clearTimeout = id => {
 };
 
 let model: UpdaterModel;
-function View({ snapshot }: { snapshot: Snapshot }) {
-  model = useUpdater(snapshot);
+function View({ snapshot, visible }: { snapshot: Snapshot; visible: boolean }) {
+  model = useUpdater(snapshot, visible);
   return <span>{model.phase}</span>;
 }
 function assert(ok: boolean, message: string) {
@@ -41,13 +42,15 @@ function assert(ok: boolean, message: string) {
 }
 async function run() {
   let root = createRoot(document.querySelector("#app")!);
-  const render = async (production = true, language: "en" | "ja" = "en") => {
+  const render = async (production = true, language: "en" | "ja" = "en", visible = true) => {
     const snapshot = { profile: production ? "production" : "development" } as Snapshot;
     await act(async () => root.render(<StrictMode><LanguageProvider language={language}>
-      <View snapshot={snapshot} />
+      <View snapshot={snapshot} visible={visible} />
     </LanguageProvider></StrictMode>));
   };
   const fire = async () => { const fn = callback; callback = undefined; await act(async () => fn?.()); };
+  await render(true, "en", false);
+  assert(!callback, "hidden window scheduled a startup check");
   await render(false);
   assert(!callback, "ineligible profile scheduled an update");
   await render();
@@ -58,6 +61,7 @@ async function run() {
   assert(!!original && callback === original && scheduled === count, "polling or language change reset timer");
   await fire();
   assert(checks === 1, "startup invocation count");
+  assert(await model.installUpdate() === false, "installation raced with update check");
   await act(async () => { void model.checkForUpdates(true); void model.checkForUpdates(true); });
   assert(checks === 1, "manual check duplicated startup request");
   await act(async () => reject(new Error("manual feedback")));
