@@ -141,11 +141,14 @@ pub fn discover_executable(name: &str) -> Option<PathBuf> {
         }
     }
     if cfg!(unix) {
-        candidates.push(PathBuf::from("/usr/local/bin").join(name));
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin").join(name));
+        }
         // Apple Silicon Homebrew lives here; GUI apps start with a minimal
         // PATH that does not include it, so PATH lookup alone misses brew
         // installs of tailscale / cloudflared.
         candidates.push(PathBuf::from("/opt/homebrew/bin").join(name));
+        candidates.push(PathBuf::from("/usr/local/bin").join(name));
         candidates.push(PathBuf::from("/usr/bin").join(name));
     }
     // The macOS Tailscale app keeps its CLI inside the bundle under a
@@ -168,6 +171,53 @@ pub fn command(exe: &std::path::Path) -> Command {
     cmd.kill_on_drop(true);
     cmd
 }
+fn summarize_cli_error(stderr: &str, stdout: &str) -> String {
+    // Keep up to three non-empty lines so Tailscale Funnel's one-time
+    // authorization URL (usually printed after the first explanation line)
+    // stays visible in the surfaced error.
+    let source = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(3)
+        .collect();
+    if lines.is_empty() {
+        "请检查工具登录与权限".to_string()
+    } else {
+        lines.join(" / ").chars().take(400).collect()
+    }
+}
+
+fn parse_tailscale_json(
+    exe: Option<&std::path::Path>,
+    raw: &str,
+    label: &str,
+) -> Result<Value, String> {
+    serde_json::from_str(raw).map_err(|_| {
+        let preview: String = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
+        let output = if preview.is_empty() {
+            "空输出".to_string()
+        } else {
+            preview
+        };
+        match exe {
+            Some(path) => format!("{label}（工具：{}，输出：{}）", path.display(), output),
+            None => format!("{label}（输出：{}）", output),
+        }
+    })
+}
+
 pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = command(exe);
     cmd.args(args);
@@ -177,14 +227,11 @@ pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, Str
         .map_err(|e| format!("工具启动失败：{}", e.kind()))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let first = stderr
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("请检查工具登录与权限");
+        let stdout = String::from_utf8_lossy(&out.stdout);
         return Err(format!(
             "工具退出码 {:?}：{}",
             out.status.code(),
-            first.chars().take(300).collect::<String>()
+            summarize_cli_error(&stderr, &stdout)
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -370,8 +417,22 @@ impl TunnelManager {
         run_cli(&exe, args).await
     }
     async fn mapping_status(&self, mode: &str) -> Result<Value, String> {
+        let exe = {
+            #[cfg(test)]
+            {
+                if self.test_cli.is_some() {
+                    None
+                } else {
+                    discover_executable(&exe_file_name("tailscale"))
+                }
+            }
+            #[cfg(not(test))]
+            {
+                discover_executable(&exe_file_name("tailscale"))
+            }
+        };
         let raw = self.tailscale_cli(&[mode, "status", "--json"]).await?;
-        serde_json::from_str(&raw).map_err(|_| "无法解析 Tailscale 配置，未改变入口".into())
+        parse_tailscale_json(exe.as_deref(), &raw, "无法解析 Tailscale 配置，未改变入口")
     }
     fn forget_owner(&self) -> Result<(), String> {
         match std::fs::remove_file(self.owner_path()) {
@@ -734,9 +795,9 @@ async fn observe_tailscale_mode(
     let exe = discover_executable(&exe_file_name("tailscale")).ok_or("未安装 Tailscale")?;
     let subcommand = if require_funnel { "funnel" } else { "serve" };
     let raw = run_cli(&exe, &[subcommand, "status", "--json"]).await?;
-    let cfg: Value = serde_json::from_str(&raw).map_err(|_| "Tailscale 状态未知：配置解析失败")?;
-    let node: Value = serde_json::from_str(&run_cli(&exe, &["status", "--json"]).await?)
-        .map_err(|_| "节点状态解析失败")?;
+    let cfg = parse_tailscale_json(Some(&exe), &raw, "Tailscale 状态未知：配置解析失败")?;
+    let node_raw = run_cli(&exe, &["status", "--json"]).await?;
+    let node = parse_tailscale_json(Some(&exe), &node_raw, "节点状态解析失败")?;
     let online = node["BackendState"] == "Running" && node["Self"]["Online"] == true;
     Ok(evaluate_tailscale_status(
         &cfg,
@@ -1350,5 +1411,30 @@ exec /bin/sleep 15
             assert_eq!(edge_ready(port).await, expected);
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn cli_error_summary_preserves_multiline_authorization_url_and_json_diagnostics() {
+        let stderr = "Funnel is not enabled on your tailnet.\nTo enable, visit:\nhttps://login.tailscale.com/f/funnel?node=abc\nextra ignored line";
+        let summary = summarize_cli_error(stderr, "");
+        assert!(summary.contains("Funnel is not enabled"));
+        assert!(summary.contains("https://login.tailscale.com/f/funnel?node=abc"));
+        assert!(!summary.contains("extra ignored line"));
+
+        let fallback = summarize_cli_error("   \n", "stdout diagnostic line");
+        assert_eq!(fallback, "stdout diagnostic line");
+
+        let err = parse_tailscale_json(
+            Some(std::path::Path::new("/usr/local/bin/tailscale")),
+            "not json\nline2",
+            "无法解析 Tailscale 配置，未改变入口",
+        )
+        .unwrap_err();
+        assert!(err.contains("无法解析 Tailscale 配置，未改变入口"));
+        assert!(err.contains("/usr/local/bin/tailscale"));
+        assert!(err.contains("not json line2"));
+
+        let empty_err = parse_tailscale_json(None, "   ", "节点状态解析失败").unwrap_err();
+        assert!(empty_err.contains("空输出"));
     }
 }

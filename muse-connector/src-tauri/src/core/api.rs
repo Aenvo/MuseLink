@@ -2657,11 +2657,10 @@ mod tests {
     #[tokio::test]
     async fn traversal_matrix() {
         let e = setup(false, default_opts());
-        // 逃逸型：报错串与 Python 一致
+        // 逃逸型：报错串与 Python 一致（反斜杠分隔符仅在 Windows 上成立，见下）。
         for uri in [
             "/api/read?root=r&path=../../escape.txt",
             "/api/read?root=r&path=..%2f..%2fescape.txt",
-            "/api/read?root=r&path=..%5c..%5cescape.txt",
             "/api/read?root=r&path=%2e%2e%2f%2e%2e%2fescape.txt",
             "/api/read?root=r&path=..",
             "/api/write", // 见下：POST 用 body 测
@@ -2685,7 +2684,7 @@ mod tests {
         assert_eq!(c, 400);
         assert_eq!(v["error"], "invalid path");
         // 写入穿越
-        for path in ["../escape_write.txt", "..\\..\\escape_w.txt"] {
+        for path in ["../escape_write.txt"] {
             let body = json!({"root":"r","path":path,"content":"x"}).to_string();
             let (c, v, _) = call(&e.app, "POST", "/api/write", Some(&e.token), &body).await;
             assert_eq!(c, 400, "write {path}");
@@ -2696,13 +2695,43 @@ mod tests {
         assert!(!e.root.parent().unwrap().join("escape_w.txt").exists());
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn traversal_matrix_backslash() {
+        let e = setup(false, default_opts());
+        let uri = "/api/read?root=r&path=..%5c..%5cescape.txt";
+        let (c, v, _) = call(&e.app, "GET", uri, Some(&e.token), "").await;
+        assert_eq!(c, 400, "GET {uri}");
+        assert_eq!(v["error"], "path escapes root", "GET {uri}");
+        let body = json!({"root":"r","path":"..\\..\\escape_w.txt","content":"x"}).to_string();
+        let (c, v, _) = call(&e.app, "POST", "/api/write", Some(&e.token), &body).await;
+        assert_eq!(c, 400, "write backslash");
+        assert_eq!(v["error"], "path escapes root", "write backslash");
+        assert!(!e.root.parent().unwrap().join("escape_w.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn absolute_paths_rejected() {
+        let e = setup(false, default_opts());
+        let (c, v, _) = call(
+            &e.app,
+            "GET",
+            "/api/read?root=r&path=%2fetc%2fpasswd",
+            Some(&e.token),
+            "",
+        )
+        .await;
+        assert_eq!(c, 400);
+        assert_eq!(v["error"], "path must be relative");
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn absolute_unc_device_paths() {
         let e = setup(false, default_opts());
         for path in [
             "C:\\Windows\\win.ini",
             "C:/Windows/win.ini",
-            "/etc/passwd",
             "\\\\127.0.0.1\\c$\\Windows\\win.ini",
             "\\\\.\\C:\\Windows\\win.ini",
             "\\\\?\\C:\\Windows\\win.ini",
@@ -2714,6 +2743,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn reserved_device_names() {
         let e = setup(false, default_opts());
@@ -2727,6 +2757,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn ads_and_trailing_dot_space() {
         let e = setup(false, default_opts());
@@ -2782,7 +2813,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&e.root).unwrap().count(), 1);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn link_fixture(e: &Env) -> PathBuf {
         let outside = e.root.parent().unwrap().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -2790,8 +2821,8 @@ mod tests {
         outside
     }
 
-    /// 重解析点必须被授权闸门挡住：读取与写入都不得触及根外文件。
-    #[cfg(windows)]
+    /// 重解析点/符号链接必须被授权闸门挡住：读取与写入都不得触及根外文件。
+    #[cfg(any(windows, unix))]
     async fn assert_link_rejected(e: &Env, kind: &str, outside: &Path) {
         let uri = format!("/api/list?root=r&path={kind}");
         let (code, _, _) = call(&e.app, "GET", &uri, Some(&e.token), "").await;
@@ -2861,6 +2892,32 @@ mod tests {
         }
         assert_link_rejected(&e, "symlink", &outside).await;
         std::fs::remove_dir(&link).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_escape() {
+        let e = setup(false, default_opts());
+        let outside = link_fixture(&e);
+        let link = e.root.join("symlink");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert_link_rejected(&e, "symlink", &outside).await;
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_allows_windows_reserved_and_colon_filenames() {
+        let e = setup(false, default_opts());
+        for name in ["CON.txt", "note:2026.md"] {
+            let body = json!({"root":"r","path":name,"content":"ok"}).to_string();
+            let (c, _, _) = call(&e.app, "POST", "/api/write", Some(&e.token), &body).await;
+            assert_eq!(c, 200, "write {name}");
+            let uri = format!("/api/read?root=r&path={}", urlencode(name));
+            let (c, v, _) = call(&e.app, "GET", &uri, Some(&e.token), "").await;
+            assert_eq!(c, 200, "read {name}");
+            assert_eq!(v["content"], "ok");
+        }
     }
 
     // ---- 读写功能矩阵 ----

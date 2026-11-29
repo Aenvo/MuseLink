@@ -740,6 +740,9 @@ export const english = {
   "Cloudflare 边缘连接失败": "Cloudflare edge connection failed",
   "Cloudflare 域名解析失败": "Cloudflare DNS lookup failed",
   "Cloudflare 无法连接本地服务": "Cloudflare could not reach the local service",
+  "Spotlight 索引已就绪": "Spotlight index ready",
+  "Everything 仅支持 Windows；macOS 使用系统自带的 Spotlight 搜索，无需安装": "Everything is Windows-only; macOS uses built-in Spotlight search with no setup required.",
+  "Everything 仅支持 Windows": "Everything is only supported on Windows.",
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
@@ -1484,4 +1487,7 @@ export const japanese: Record<keyof typeof english, string> = {
   "Cloudflare 边缘连接失败": "Cloudflare エッジへの接続に失敗しました",
   "Cloudflare 域名解析失败": "Cloudflare の DNS 名前解決に失敗しました",
   "Cloudflare 无法连接本地服务": "Cloudflare がローカルサービスに接続できませんでした",
+  "Spotlight 索引已就绪": "Spotlight インデックスの準備ができました",
+  "Everything 仅支持 Windows；macOS 使用系统自带的 Spotlight 搜索，无需安装": "Everything は Windows 専用です。macOS では標準の Spotlight 検索を使用するためインストールは不要です。",
+  "Everything 仅支持 Windows": "Everything は Windows のみ対応しています。",
 };

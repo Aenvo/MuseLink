@@ -7,10 +7,16 @@
 ## [Unreleased]
 
 ### 新機能
+- **macOS の Spotlight 高速ファイル検索と自動フォールバック**（[#17](https://github.com/Aenvo/MuseLink/pull/17) · [@Acrabxie](https://github.com/Acrabxie)）：macOS では許可済みフォルダーに限定したシステム標準 Spotlight（`/usr/bin/mdfind`）検索を優先し、未インデックスのフォルダーや候補上限超過時は内蔵ディレクトリ走査インデックスへ自動フォールバックします。
+  - `core/spotlight.rs` を追加して `search.rs`・`access_runtime.rs`（`search_spotlight`、`sp-` カーソル）へ統合しました。標準出力の並列読み取りによるパイプ詰まり防止、キャンセル・タイムアウト中断、引用符とワイルドカードのエスケープ、`OsStr` による非破壊パス復元、大文字小文字区別ボリュームでの厳密重複排除、およびキャッシュ付きのサンプル到達検証により、未インデックス領域で空結果が誤返却される問題を防ぎます。
+  - macOS の「設定 → データ」で準備完了時に「Spotlight インデックスの準備ができました」を表示するよう 3 言語を同期し、Windows 以外で `open_tool_setup("everything")` を呼んだ際の案内も整備しました。
 - **Agent 書き込みの条件付きバージョン検証を追加**：一括 JSON 読み取りおよび書き込み応答で内容ハッシュ `edit_version` を返すようになり、書き込み時に `if_version` を指定することで同一インスタンス内の同時編集による上書きを防げます。
   - `/agent/v1/read`（一括 JSON）と `/agent/v1/write` の成功応答に `sha256-...` 形式の `edit_version` を追加しました。`if_version` 指定時はインスタンス内の `file_commits` 排他ロックのもとで実ファイルハッシュ（16 進大文字小文字を区別せず）を検証し、不一致またはファイル不在なら HTTP 412 を返します（`null` は無条件書き込み、不正形式は HTTP 400）。3 言語の Muse 接続手順も更新しました。
 
 ### 不具合修正と改善
+- **Tailscale 診断情報の強化、Unix パス仕様の適正化、macOS CI カバレッジ拡充**（[#17](https://github.com/Aenvo/MuseLink/pull/17) · [@Acrabxie](https://github.com/Acrabxie)）：Tailscale の設定解析・実行エラーに使用バイナリパス・出力抜粋・複数行メッセージ（Funnel の初回認証リンクを含む）を表示するようにし、Unix 環境で正当なファイル名とシンボリックリンク脱出テストを整備し、CI で macOS Universal の両アーキテクチャを検証します。
+  - `tunnel.rs` でエラー時に標準エラー（空の場合は標準出力）から最大 3 行を保持し、JSON 解析失敗時に実行ファイルパスと出力抜粋を添付しつつ、公式 `Tailscale.app` と Homebrew CLI の検出を維持して `~/.local/bin` 候補を追加しました。
+  - `path_guard.rs` でバックスラッシュ区切り・ドライブ/UNC・ADS コロン・末尾ドット/空白・Windows 予約デバイス名を Windows 限定とし、`api.rs` で macOS / Linux 向け `symlink_escape` テストを有効化。`build.rs` に `icons/icon.icns` 監視を追加し、`.github/workflows/windows.yml` の macOS ジョブで `aarch64-apple-darwin` と `x86_64-apple-darwin` の `cargo check` を実行するようにしました。
 - **接続障害時の継続リトライ復旧と Cloudflare エッジ接続診断を改善**：一時的な障害では 5 回で諦めずバックオフしながら再試行を続け、ポートや転送設定の競合時は「今すぐ再試行」から手動復帰でき、Cloudflare 名前付きトンネルでは実際のエッジ接続状態とエラー分類を確認できます。
   - スーパーバイザーの 5 回リトライ上限を撤廃し、`15s → 30s → 60s → 120s` の上限付きバックオフへ変更。ポート／設定競合（`Health::Conflict` で自動再試行を停止）と一時障害を区別し、メンテナンス中・終了中の `toggle(true)` を適切に拒否します。
   - 管理下の `cloudflared` を `--loglevel info --metrics 127.0.0.1:0` で起動し、起動直後に短時間待機してからローカル `/ready`（`readyConnections > 0`）を検証。DNS・エッジ・オリジン接続エラーの分類と時刻のみを保持し（生ログは記録せず）、異常終了後の自動再起動時もエッジ復旧まで直前の診断を保持します。「接続」画面にプロセス状態・エッジ接続・本機検証時刻・「今すぐ再試行」を整備しました。

@@ -16,5 +16,7 @@ pub mod path_guard;
 #[cfg(windows)]
 pub(crate) mod sandbox;
 pub mod search;
+#[cfg(target_os = "macos")]
+mod spotlight;
 pub mod storage;
 pub mod token;

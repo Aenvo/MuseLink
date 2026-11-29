@@ -103,6 +103,8 @@ pub(crate) struct AccessRuntime {
     index_lifecycle: Arc<Mutex<IndexLifecycle>>,
     #[cfg(windows)]
     everything: Option<super::everything::Everything>,
+    #[cfg(target_os = "macos")]
+    spotlight: Option<super::spotlight::Spotlight>,
     search_slot: Arc<Semaphore>,
     pub(crate) legacy_requests: RwLock<()>,
 }
@@ -210,6 +212,8 @@ impl AccessRuntime {
                     &profile.home,
                     !profile.is_development(),
                 ),
+                #[cfg(target_os = "macos")]
+                spotlight: super::spotlight::Spotlight::discover(&profile.home),
                 search_slot: Arc::new(Semaphore::new(1)),
                 legacy_requests: RwLock::new(()),
             }),
@@ -581,7 +585,10 @@ impl AccessRuntime {
             IndexPhase::Indexing
         } else if !result.complete {
             IndexPhase::Unavailable
-        } else if matches!(result.backend, "everything_ntfs" | "everything_mixed") {
+        } else if matches!(
+            result.backend,
+            "everything_ntfs" | "everything_mixed" | "spotlight"
+        ) {
             IndexPhase::Ready
         } else {
             IndexPhase::DirectorySearch
@@ -614,6 +621,11 @@ impl AccessRuntime {
     pub(crate) fn stop_search_engine(&self) {
         #[cfg(windows)]
         if let Some(engine) = &self.everything {
+            engine.stop_managed();
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = &self.spotlight {
+            engine.clear_cache();
             engine.stop_managed();
         }
     }
@@ -1021,6 +1033,20 @@ impl AccessRuntime {
         #[cfg(windows)]
         if let Some(engine) = &self.everything
             && let Some(response) = index.search_everything(
+                engine,
+                roots,
+                _authorized_roots,
+                &excluded,
+                request,
+                cancel,
+                allows,
+            )?
+        {
+            return Ok(response);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(engine) = &self.spotlight
+            && let Some(response) = index.search_spotlight(
                 engine,
                 roots,
                 _authorized_roots,
@@ -2102,6 +2128,9 @@ mod tests {
         for target in [
             PathBuf::from("/System/Library/CoreServices/Finder.app"),
             PathBuf::from("/Applications/Safari.app"),
+            PathBuf::from("/Library/LaunchAgents/com.evil.agent.plist"),
+            PathBuf::from("/Library/LaunchDaemons/com.evil.daemon.plist"),
+            PathBuf::from("/private/etc/sudoers.d/evil"),
             launch_agents.join("com.evil.agent.plist"),
             home.join(".zprofile"),
             bundle.join("Contents/Info.plist"),

@@ -50,7 +50,9 @@ export default function Settings({
   const indexDescription = `${
     !savedSearch && indexStatus.state === "waiting"
       ? t("保存搜索授权后，连接器会在后台建立索引。")
-      : t(indexLabels[indexStatus.state])
+      : indexStatus.state === "ready" && s.platform === "macos"
+        ? t("Spotlight 索引已就绪")
+        : t(indexLabels[indexStatus.state])
   }${indexStatus.bytes != null ? t(" · 占用 {0}", formatBytes(indexStatus.bytes)) : ""}`;
 
   return (

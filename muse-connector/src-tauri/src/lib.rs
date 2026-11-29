@@ -517,7 +517,18 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
             "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
         }
         "domains" => "https://dash.cloudflare.com/",
-        "everything" => "https://www.voidtools.com/support/everything/installing_everything/",
+        "everything" => {
+            if cfg!(windows) {
+                "https://www.voidtools.com/support/everything/installing_everything/"
+            } else if cfg!(target_os = "macos") {
+                return Err(
+                    "Everything 仅支持 Windows；macOS 使用系统自带的 Spotlight 搜索，无需安装"
+                        .into(),
+                );
+            } else {
+                return Err("Everything 仅支持 Windows".into());
+            }
+        }
         "macos_full_disk_access" if cfg!(target_os = "macos") => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
         }

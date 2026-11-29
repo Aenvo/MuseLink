@@ -7,10 +7,16 @@
 ## [Unreleased]
 
 ### 新增功能
+- **macOS Spotlight 快速文件搜索与自动回退**（[#17](https://github.com/Aenvo/MuseLink/pull/17)，感谢 [@Acrabxie](https://github.com/Acrabxie)）：macOS 现优先通过系统 Spotlight（`/usr/bin/mdfind`）在已授权目录内快速检索文件，对 Spotlight 未索引或超出候选上限的目录自动回退内置目录遍历索引。
+  - 新增 `core/spotlight.rs` 并在 `search.rs`、`access_runtime.rs` 接入 `search_spotlight`（游标前缀 `sp-`）：并发读取输出避免管道阻塞、支持请求取消与超时终止、转义引号与通配符、按 `OsStr` 零损解析路径并在大小写敏感卷上保留精确文件名去重；未命中结果时对根目录执行轻量样本覆盖探测并缓存，防止未索引目录静默返回空结果。
+  - 设置页在 macOS 下将就绪状态展示为「Spotlight 索引已就绪」（同步中 / 英 / 日三语），并将 `open_tool_setup("everything")` 调整为平台提示。
 - **Agent 条件写入前置版本校验**：整文件读取与写入接口现在返回基于内容哈希的 `edit_version`，写入时传入 `if_version` 可避免同一实例内的并发编辑静默覆盖。
   - `/agent/v1/read` 整文件 JSON 响应与 `/agent/v1/write` 成功响应均返回 `sha256-...` 格式的 `edit_version`；写入请求传入 `if_version` 时通过实例内 `file_commits` 独占锁校验当前文件内容哈希，不一致或目标缺失时返回 HTTP 412 提示先重读再合并，显式传 `null` 视作无条件写入，非法格式返回 HTTP 400；已同步更新中 / 英 / 日三语 Muse 接入说明。
 
 ### 问题修复与体验优化
+- **Tailscale 诊断信息增强、Unix 路径语义与 macOS CI 覆盖完善**（[#17](https://github.com/Aenvo/MuseLink/pull/17)，感谢 [@Acrabxie](https://github.com/Acrabxie)）：Tailscale 配置解析与命令错误现在会附带工具路径、输出摘要及多行授权提示（含 Funnel 一次性授权链接），macOS / Linux 允许合法 Unix 文件名并补齐符号链接逃逸测试与 macOS Universal 双架构 CI 检查。
+  - `tunnel.rs` 的 `run_cli` 在命令失败时保留最多 3 行非空 stderr（或 stdout 兜底），JSON 解析失败时附带工具路径与截断后的原始输出摘要，同时保留对官方 `Tailscale.app` 与 Homebrew CLI 的发现并新增 `~/.local/bin` 兜底候选。
+  - `path_guard.rs` 将反斜杠分隔符、盘符/UNC、ADS 冒号、尾部点空格与 Windows 保留设备名限定为 Windows 专属检查，并在 `api.rs` 为 macOS / Linux 启用无提权 `symlink_escape` 逃逸回归测试；`build.rs` 补充监听 `icons/icon.icns`，CI（`.github/workflows/windows.yml`）的 macOS 任务同步增加 `aarch64-apple-darwin` 与 `x86_64-apple-darwin` 目标校验。
 - **连接断网持续退避恢复与 Cloudflare 边缘就绪诊断**：临时网络故障不再在重试 5 次后永久停摆，端口或映射冲突支持处理后一键「立即重试」，Cloudflare 命名隧道可真实反映边缘连接状态与错误类别。
   - 移除 supervisor 的 5 次重试硬上限，按 `15s → 30s → 60s → 120s` 退避持续恢复，并区分配置/端口冲突（`Health::Conflict` 暂停自动重试）与临时故障；`toggle(true)` 在维护或退出阶段返回明确提示。
   - 托管的 `cloudflared` 显式启用 `--loglevel info --metrics 127.0.0.1:0`，启动后给予短暂就绪等待并探测本地 `/ready`（`readyConnections > 0`），仅保留脱敏后的 DNS / 边缘 / 本地回源错误分类与时间戳，且在异常退出自动重启期间保留最近一次诊断直至边缘恢复就绪；连接页新增统一风格的进程、边缘连接、本机验证时间与「立即重试」状态区。

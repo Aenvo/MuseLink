@@ -134,3 +134,13 @@ jobs:
 
       - name: Run Rust tests on ${{ matrix.os }}
         run: cargo test --manifest-path muse-connector/src-tauri/Cargo.toml --locked
+
+      - name: Add macOS cross-architecture targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Check macOS Universal targets
+        if: runner.os == 'macOS'
+        run: |
+          cargo check --manifest-path muse-connector/src-tauri/Cargo.toml --locked --target aarch64-apple-darwin
+          cargo check --manifest-path muse-connector/src-tauri/Cargo.toml --locked --target x86_64-apple-darwin
