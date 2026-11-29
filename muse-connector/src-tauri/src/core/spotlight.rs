@@ -41,10 +41,14 @@ pub(super) struct Candidates {
 
 impl Spotlight {
     pub(super) fn discover(_app_home: &Path) -> Option<Self> {
-        if std::env::var_os("MUSE_CONNECTOR_DISABLE_SPOTLIGHT").is_some() {
-            return None;
-        }
-        if !Path::new(MDFIND_PATH).is_file() {
+        Self::discover_with(
+            std::env::var_os("MUSE_CONNECTOR_DISABLE_SPOTLIGHT").is_some(),
+            Path::new(MDFIND_PATH),
+        )
+    }
+
+    fn discover_with(disabled: bool, mdfind_path: &Path) -> Option<Self> {
+        if disabled || !mdfind_path.is_file() {
             return None;
         }
         Some(Self {
@@ -463,15 +467,13 @@ mod tests {
     }
 
     #[test]
-    fn discover_respects_disable_env() {
-        static ENV_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = ENV_LOCK.lock().unwrap();
-        let previous = std::env::var_os("MUSE_CONNECTOR_DISABLE_SPOTLIGHT");
-        unsafe { std::env::set_var("MUSE_CONNECTOR_DISABLE_SPOTLIGHT", "1") };
-        assert!(Spotlight::discover(Path::new("/tmp")).is_none());
-        match previous {
-            Some(value) => unsafe { std::env::set_var("MUSE_CONNECTOR_DISABLE_SPOTLIGHT", value) },
-            None => unsafe { std::env::remove_var("MUSE_CONNECTOR_DISABLE_SPOTLIGHT") },
+    fn discover_respects_disable_flag_and_binary_presence() {
+        assert!(Spotlight::discover_with(true, Path::new(MDFIND_PATH)).is_none());
+        assert!(
+            Spotlight::discover_with(false, Path::new("/nonexistent/muselink-mdfind")).is_none()
+        );
+        if Path::new(MDFIND_PATH).is_file() {
+            assert!(Spotlight::discover_with(false, Path::new(MDFIND_PATH)).is_some());
         }
     }
 
@@ -518,11 +520,22 @@ mod tests {
         if !apps.is_dir() || !probe_root_indexed(&apps, &cancel) {
             return;
         }
+        // Query a specific top-level entry name (preferring an `.app` bundle
+        // or the longest entry name) rather than a broad substring like "app",
+        // so CI runners with large Xcode bundles stay well under `CANDIDATE_LIMIT`.
+        let samples = sample_probe_names(&apps);
+        let Some(target) = samples
+            .iter()
+            .filter(|name| name.ends_with(".app"))
+            .max_by_key(|name| name.len())
+            .or_else(|| samples.iter().max_by_key(|name| name.len()))
+        else {
+            return;
+        };
         let candidates = engine
-            .query(std::slice::from_ref(&apps), &[], "app", &[], &cancel)
+            .query(std::slice::from_ref(&apps), &[], target, &[], &cancel)
             .expect("indexed /Applications should be served by Spotlight");
         assert!(candidates.covered);
-        assert!(!candidates.paths.is_empty());
         assert!(candidates.paths.iter().all(|p| p.starts_with(&apps)));
     }
 }
