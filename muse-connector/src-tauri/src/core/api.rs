@@ -180,10 +180,16 @@ impl Stats {
 
 // ---------- 状态 ----------
 
+fn edit_version(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256-{:x}", Sha256::digest(bytes))
+}
+
 struct Inner {
     paths: BridgePaths,
     token: RwLock<String>,
     config: RwLock<BridgeConfig>,
+    file_commits: RwLock<()>,
     token_update: RwLock<()>,
     legacy_enabled: AtomicBool,
     audit: Audit,
@@ -218,6 +224,7 @@ impl ApiState {
                     paths: BridgePaths::default(),
                     token: RwLock::new(tok),
                     config: RwLock::new(cfg),
+                    file_commits: RwLock::new(()),
                     token_update: RwLock::new(()),
                     legacy_enabled: AtomicBool::new(false),
                     audit,
@@ -252,6 +259,7 @@ impl ApiState {
                     paths,
                     token: RwLock::new(tok),
                     config: RwLock::new(cfg),
+                    file_commits: RwLock::new(()),
                     token_update: RwLock::new(()),
                     legacy_enabled: AtomicBool::new(false),
                     audit,
@@ -1336,7 +1344,8 @@ fn read_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
     if n > max_read {
         return read_too_large_response(&s, &parts, &root_name, &rel, None, max_read);
     }
-    let body = match String::from_utf8(data) {
+    let version = s.agent.then(|| edit_version(&data));
+    let mut body = match String::from_utf8(data) {
         Ok(text) => json!({"encoding": "text", "content": text}),
         Err(e) => {
             let bytes = e.into_bytes();
@@ -1345,6 +1354,9 @@ fn read_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
             json!({"encoding": "base64", "content": encoded})
         }
     };
+    if let Some(version) = version {
+        body["edit_version"] = json!(version);
+    }
     respond(
         &s,
         &parts,
@@ -2100,16 +2112,74 @@ fn write_sync(s: ApiState, parts: axum::http::request::Parts, body_json: Value) 
             None,
         );
     }
+    // Ordinary commits can proceed together. A conditional commit excludes all
+    // writes inside this instance (including legacy requests and alternate spellings).
+    let if_version = s
+        .agent
+        .then(|| body_json.get("if_version"))
+        .flatten()
+        .filter(|value| !value.is_null());
+    let conditional = if_version.is_some();
+    let _ordinary = (!conditional).then(|| s.inner.file_commits.read().unwrap());
+    let _exclusive = conditional.then(|| s.inner.file_commits.write().unwrap());
+    if let Some(raw_expected) = if_version {
+        let failure = |code, message| {
+            respond(
+                &s,
+                &parts,
+                code,
+                json!({"error": message}),
+                true,
+                Some(root_name),
+                Some(rel),
+                None,
+            )
+        };
+        let Some(expected) = raw_expected
+            .as_str()
+            .filter(|v| {
+                v.strip_prefix("sha256-").is_some_and(|hex| {
+                    hex.len() == 64 && hex.bytes().all(|c| c.is_ascii_hexdigit())
+                })
+            })
+            .map(str::to_ascii_lowercase)
+        else {
+            return failure(400, "invalid edit version");
+        };
+        let readable = match resolve_file_request(&s, &parts, root_name, rel, Operation::Read) {
+            Ok(target) if target.path == resolved.path => target,
+            Ok(_) => return failure(409, "path changed; retry"),
+            Err(response) => return response,
+        };
+        let file = match handle::read(&readable) {
+            Ok(file) => file,
+            Err(handle::Error::Missing) => return failure(412, "edit version changed; reread"),
+            Err(error) => return file_error(&s, &parts, root_name, rel, error, None),
+        };
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let max_verify = s.options().max_agent_read;
+        let mut hash = Sha256::new();
+        match std::io::copy(&mut file.take(max_verify.saturating_add(1)), &mut hash) {
+            Ok(n) if n <= max_verify && format!("sha256-{:x}", hash.finalize()) == expected => {}
+            Ok(_) => return failure(412, "edit version changed; reread"),
+            Err(error) => return file_error(&s, &parts, root_name, rel, error.into(), None),
+        }
+    }
     if let Err(error) = handle::write(&resolved, &data) {
         return file_error(&s, &parts, root_name, rel, error, None);
     }
     s.mark_index_dirty();
     let written = data.len() as u64;
+    let mut body = json!({"ok": true, "bytes": written});
+    if s.agent {
+        body["edit_version"] = json!(edit_version(&data));
+    }
     respond(
         &s,
         &parts,
         200,
-        json!({"ok": true, "bytes": written}),
+        body,
         true,
         Some(root_name),
         Some(rel),
@@ -2927,6 +2997,180 @@ mod tests {
         let (code, _, _) = call(&e.app, "POST", "/api/write", Some(&e.token), &body).await;
         assert_eq!(code, 200);
         assert_eq!(std::fs::read(e.root.join("base64.bin")).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn conditional_writes_preserve_first_edit_and_return_next_version() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-cond-test-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let fixture = home.join("files");
+        let (access, error) = AccessRuntime::open(&profile);
+        assert_eq!(error, None);
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("fixture".into(), fixture.clone())].into(),
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.save(policy, false).unwrap();
+        access.issue_agent_token(|_| {}).unwrap();
+        let key = access.agent_token().unwrap();
+
+        std::fs::write(fixture.join("edit"), "base").unwrap();
+        let (code, read, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/read?root=fixture&path=edit",
+            Some(&key),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        let initial_version = read["edit_version"].as_str().unwrap().to_owned();
+
+        let edit = |s: &str, v: &str| {
+            json!({"root": "fixture", "path": "edit", "content": s, "if_version": v}).to_string()
+        };
+        let (a, b) = (
+            edit("aaaa", &initial_version),
+            edit("bbbb", &initial_version),
+        );
+        let (first, second) = tokio::join!(
+            call(&e.app, "POST", "/agent/v1/write", Some(&key), &a),
+            call(&e.app, "POST", "/agent/v1/write", Some(&key), &b)
+        );
+        assert!(matches!((first.0, second.0), (200, 412) | (412, 200)));
+        let winner = if first.0 == 200 { &first.1 } else { &second.1 };
+        let expected_text = if first.0 == 200 { "aaaa" } else { "bbbb" };
+        assert_eq!(
+            std::fs::read_to_string(fixture.join("edit")).unwrap(),
+            expected_text
+        );
+        let next_version = winner["edit_version"].as_str().unwrap().to_owned();
+        assert_ne!(next_version, initial_version);
+
+        // Chained edit using the edit_version returned by write (and case-insensitive hex).
+        let uppercase_hex = format!(
+            "sha256-{}",
+            next_version
+                .strip_prefix("sha256-")
+                .unwrap()
+                .to_ascii_uppercase()
+        );
+        let (code, chained, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/write",
+            Some(&key),
+            &edit("cccc", &uppercase_hex),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            std::fs::read_to_string(fixture.join("edit")).unwrap(),
+            "cccc"
+        );
+        assert_eq!(
+            chained["edit_version"].as_str().unwrap(),
+            edit_version(b"cccc")
+        );
+
+        // Explicit null if_version is treated as an unconditional write; malformed values fail 400.
+        let null_body =
+            json!({"root": "fixture", "path": "edit", "content": "dddd", "if_version": null})
+                .to_string();
+        assert_eq!(
+            call(&e.app, "POST", "/agent/v1/write", Some(&key), &null_body)
+                .await
+                .0,
+            200
+        );
+        let bad_body =
+            json!({"root": "fixture", "path": "edit", "content": "eeee", "if_version": "bad"})
+                .to_string();
+        assert_eq!(
+            call(&e.app, "POST", "/agent/v1/write", Some(&key), &bad_body)
+                .await
+                .0,
+            400
+        );
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn same_size_local_edit_with_restored_timestamp_invalidates_edit_version() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-mtime-test-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let root = home.join("files");
+        let (access, error) = AccessRuntime::open(&profile);
+        assert_eq!(error, None);
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("fixture".into(), root.clone())].into(),
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.save(policy, false).unwrap();
+        access.issue_agent_token(|_| {}).unwrap();
+        let key = access.agent_token().unwrap();
+
+        let path = root.join("edit");
+        std::fs::write(&path, b"base").unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let (_, read, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/read?root=fixture&path=edit",
+            Some(&key),
+            "",
+        )
+        .await;
+        std::fs::write(&path, b"disk").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let body = json!({
+            "root": "fixture",
+            "path": "edit",
+            "content": "client",
+            "if_version": read["edit_version"]
+        })
+        .to_string();
+        assert_eq!(
+            call(&e.app, "POST", "/agent/v1/write", Some(&key), &body)
+                .await
+                .0,
+            412
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"disk");
+
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[tokio::test]
