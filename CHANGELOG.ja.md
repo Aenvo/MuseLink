@@ -4,7 +4,7 @@
 
 このファイルは MuseLink の機能追加、セキュリティ強化、不具合修正を記録し、リポジトリのプッシュおよびリリースと同期して更新されます。
 
-## [Unreleased]
+## [v0.3.4] - 2026-11-29
 
 ### 新機能
 - **macOS の Spotlight 高速ファイル検索と自動フォールバック**（[#17](https://github.com/Aenvo/MuseLink/pull/17) · [@Acrabxie](https://github.com/Acrabxie)）：macOS では許可済みフォルダーに限定したシステム標準 Spotlight（`/usr/bin/mdfind`）検索を優先し、未インデックスのフォルダーや候補上限超過時は内蔵ディレクトリ走査インデックスへ自動フォールバックします。

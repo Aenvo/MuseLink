@@ -4,7 +4,7 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
-## [Unreleased]
+## [v0.3.4] - 2026-11-29
 
 ### Added
 - **macOS Spotlight fast file search with automatic fallback** ([#17](https://github.com/Aenvo/MuseLink/pull/17) by [@Acrabxie](https://github.com/Acrabxie)): macOS now queries system Spotlight (`/usr/bin/mdfind`) scoped to authorized folders first and falls back automatically to the built-in directory-walk index for unindexed directories or oversized candidate sets.

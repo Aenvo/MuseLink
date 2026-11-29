@@ -4,7 +4,7 @@
 
 本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
-## [Unreleased]
+## [v0.3.4] - 2026-11-29
 
 ### 新增功能
 - **macOS Spotlight 快速文件搜索与自动回退**（[#17](https://github.com/Aenvo/MuseLink/pull/17)，感谢 [@Acrabxie](https://github.com/Acrabxie)）：macOS 现优先通过系统 Spotlight（`/usr/bin/mdfind`）在已授权目录内快速检索文件，对 Spotlight 未索引或超出候选上限的目录自动回退内置目录遍历索引。
