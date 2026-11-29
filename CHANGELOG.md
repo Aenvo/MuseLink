@@ -6,7 +6,21 @@
 
 ## [Unreleased]
 
+### 新增功能
+- **Agent 条件写入前置版本校验**：整文件读取与写入接口现在返回基于内容哈希的 `edit_version`，写入时传入 `if_version` 可避免同一实例内的并发编辑静默覆盖。
+  - `/agent/v1/read` 整文件 JSON 响应与 `/agent/v1/write` 成功响应均返回 `sha256-...` 格式的 `edit_version`；写入请求传入 `if_version` 时通过实例内 `file_commits` 独占锁校验当前文件内容哈希，不一致或目标缺失时返回 HTTP 412 提示先重读再合并，显式传 `null` 视作无条件写入，非法格式返回 HTTP 400；已同步更新中 / 英 / 日三语 Muse 接入说明。
+
 ### 问题修复与体验优化
+- **连接断网持续退避恢复与 Cloudflare 边缘就绪诊断**：临时网络故障不再在重试 5 次后永久停摆，端口或映射冲突支持处理后一键「立即重试」，Cloudflare 命名隧道可真实反映边缘连接状态与错误类别。
+  - 移除 supervisor 的 5 次重试硬上限，按 `15s → 30s → 60s → 120s` 退避持续恢复，并区分配置/端口冲突（`Health::Conflict` 暂停自动重试）与临时故障；`toggle(true)` 在维护或退出阶段返回明确提示。
+  - 托管的 `cloudflared` 显式启用 `--loglevel info --metrics 127.0.0.1:0`，启动后给予短暂就绪等待并探测本地 `/ready`（`readyConnections > 0`），仅保留脱敏后的 DNS / 边缘 / 本地回源错误分类与时间戳，且在异常退出自动重启期间保留最近一次诊断直至边缘恢复就绪；连接页新增统一风格的进程、边缘连接、本机验证时间与「立即重试」状态区。
+- **独立轻量鉴权健康探测**：本机归属探测与入口连接验证改为使用固定体积的鉴权健康接口，不再因授权目录数量庞大而触发响应大小上限误判。
+  - 新增 `GET /agent/v1/health`（返回 `{"ok": true, "version": "1"}`）以及旧版 `GET /api/health?compact=1`，并同步接入 `probe_owned_agent_api`、`probe_owned_api` 与 `test_public_connection`（仍纳入审计且不计入文件活动统计）。
+- **跨平台首次指引、主机名建议与命令执行平台门禁**：macOS / Linux 上可自动建议主机名并打开对应系统的 Tailscale 帮助文档，同时仅在 Windows 且具备可读写授权范围时向 Muse 公布命令执行能力。
+  - `suggested_device_name` 在 Unix 平台通过 `libc::gethostname` 获取建议设备名，`open_tool_setup` 补齐 Linux Tailscale 下载与安装文档入口，首次指引改为按系统与连接方式（Funnel / Serve / Cloudflare）展示准确说明。
+  - 新增 `ExecRuntime::available` 与快照 `exec_supported` / `exec_available` 字段（与用户开关偏好 `exec_enabled` 清晰分离），`GET /agent/v1/roots` 新增 `exec` 布尔字段，非 Windows 启动时自动关闭旧残留偏好并拒绝开启命令执行。
+- **大小写敏感卷目录按文件系统对象去重**：选择授权文件夹时按实际目录对象标识去重，不再按路径小写字符串合并，大小写敏感卷上的 `Project` 与 `project` 可独立授权。
+  - 在 `core/handle` 中提供瞬态 `(volume, object)` 目录对象标识比对，供 `pick_directory` 保留重复选择时的既有路径拼写并在 `AccessRuntime::validate` 拦截重复指向同一目录的别名（不变更配置文件版本）。
 - **修复启动时自动检查更新被提前取消导致无法弹出新版本通知的问题**：全平台（macOS / Windows / Linux）打开应用后现在会稳定自动检查新版本并第一时间提示，长期驻留托盘或从休眠/断网恢复后也会按冷却周期自动复查。
   - 修复前端 `useUpdater` 依赖整份 `snapshot` 对象并在 4 秒定时器触发前提前置位 `autoChecked` 的竞态缺陷（此前启动阶段 `bridge-snapshot` 推送或 1.5s 索引轮询会触发 cleanup 取消定时器，导致首次自动检查永久失效）。
   - 抽离纯调度模块 `updater-schedule.ts` 接入窗口可见性、冷却周期（成功后 6 小时、静默失败后 10 分钟）、网络 `online` 恢复补查与焦点恢复检查；窗口隐藏到托盘时不运行后台定时器，静默复查失败不再擦除已发现的新版本状态，且静默检查在途时点击「检查更新」会复用同一请求并升级为手动反馈。
