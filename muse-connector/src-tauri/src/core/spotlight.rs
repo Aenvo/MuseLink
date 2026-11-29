@@ -482,18 +482,22 @@ mod tests {
         let Some(engine) = Spotlight::discover(Path::new("/tmp")) else {
             return;
         };
-        let dir = std::env::temp_dir().join(format!(
-            "muse-spotlight-unindexed-{}",
+        // Use a hidden dot-directory under `/tmp` with `.metadata_never_index`
+        // rather than `std::env::temp_dir()` (GitHub Actions sets `TMPDIR`
+        // inside `/Users/runner`, which Spotlight actively indexes).
+        let dir = Path::new("/tmp").join(format!(
+            ".muse-spotlight-unindexed-{}",
             super::super::token::generate()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".metadata_never_index"), b"").unwrap();
         std::fs::write(dir.join("report.pdf"), b"demo").unwrap();
         let cancel = AtomicBool::new(false);
         let result = engine.query(std::slice::from_ref(&dir), &[], "report", &[], &cancel);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             result.is_none(),
-            "unindexed temp directory must fall back instead of returning empty Spotlight results"
+            "unindexed directory must fall back instead of returning empty Spotlight results"
         );
     }
 
