@@ -1602,6 +1602,7 @@ mod tests {
         let saved = controller.snapshot();
         assert!(saved.initialized && !saved.fresh_setup && saved.legacy_api_enabled);
         assert!(saved.file_token_version.is_some());
+        controller.shutdown().await;
         drop(controller);
 
         let reopened = ServiceController::open_inner(profile.clone(), Some(0));
@@ -1615,6 +1616,7 @@ mod tests {
             reopened.snapshot().file_token_version,
             saved.file_token_version
         );
+        reopened.shutdown().await;
         drop(reopened);
 
         std::fs::write(profile.config_path(), "invalid config").unwrap();
@@ -1622,6 +1624,7 @@ mod tests {
         let snapshot = broken.snapshot();
         assert!(!snapshot.fresh_setup && !snapshot.initialized);
         assert!(snapshot.setup_error.unwrap().contains("config.json"));
+        broken.shutdown().await;
         drop(broken);
         std::fs::remove_dir_all(profile.home).unwrap();
     }
@@ -1693,11 +1696,13 @@ mod tests {
         assert_eq!(obsolete.status(), reqwest::StatusCode::UNAUTHORIZED);
         controller.set_agent_access(false).await.unwrap();
         assert!(!controller.snapshot().agent_enabled && !controller.status().api_up);
+        controller.shutdown().await;
         drop(controller);
 
         let reopened = ServiceController::open_inner(profile.clone(), Some(0));
         assert!(!reopened.snapshot().agent_enabled && !reopened.desktop_state().desired_enabled);
         assert!(!profile.token_path().exists());
+        reopened.shutdown().await;
         drop(reopened);
         std::fs::remove_dir_all(profile.home).unwrap();
     }
@@ -1725,6 +1730,7 @@ mod tests {
             .unwrap();
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].root, "test-disk");
+        controller.shutdown().await;
         drop(controller);
 
         let reopened = ServiceController::open_inner(profile.clone(), Some(0));
@@ -1740,6 +1746,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        reopened.shutdown().await;
         drop(reopened);
         std::fs::remove_dir_all(profile.home).unwrap();
     }
@@ -1790,6 +1797,7 @@ mod tests {
             .await
             .unwrap();
         assert!(controller.api.file_view().roots.is_empty());
+        controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(profile.home).unwrap();
     }
@@ -2401,6 +2409,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -3012,6 +3021,7 @@ mod tests {
         assert!(!folders_profile.token_path().exists());
         assert!(controller.snapshot().setup_error.is_none());
         assert!(!controller.snapshot().connection_configured);
+        controller.shutdown().await;
         drop(controller);
 
         // 2) 重启后不应报 token 缺失错误，且可正常生成 Muse 专用令牌并启动服务。
@@ -3096,6 +3106,7 @@ mod tests {
         assert!(!reopened.status().api_up);
         assert!(!reopened.desktop_state().desired_enabled);
         assert!(folders_profile.token_path().exists());
+        reopened.shutdown().await;
         drop(reopened);
 
         // 6) 纯整机模式（无 config.json）禁止开启旧版 /api。
@@ -3115,6 +3126,7 @@ mod tests {
             .unwrap();
         assert!(!full_ctrl.snapshot().legacy_api_can_enable);
         assert!(full_ctrl.set_legacy_api_enabled(true).await.is_err());
+        full_ctrl.shutdown().await;
         drop(full_ctrl);
 
         std::fs::remove_dir_all(home).unwrap();
@@ -3133,10 +3145,12 @@ mod tests {
         assert!(!legacy_profile.state_path().exists());
         // 显式关闭后重启保持关闭，不再被自动开启。
         legacy_ctrl.set_legacy_api_enabled(false).await.unwrap();
+        legacy_ctrl.shutdown().await;
         drop(legacy_ctrl);
         let legacy_reopened = ServiceController::open_inner(legacy_profile.clone(), Some(0));
         assert!(!legacy_reopened.snapshot().legacy_api_enabled);
         assert!(!legacy_reopened.snapshot().connection_configured);
+        legacy_reopened.shutdown().await;
         drop(legacy_reopened);
 
         // 2) v0.3.x 文件夹模式 Agent 用户：有 config.json + token + agent-token，desktop-state 未含该字段 -> 自动收紧关闭。
@@ -3156,6 +3170,7 @@ mod tests {
             .await
             .unwrap();
         bootstrap.set_agent_access(true).await.unwrap();
+        bootstrap.shutdown().await;
         drop(bootstrap);
         // 模拟从旧版本升级：desktop-state.json 存在但尚未记录 legacy_api_enabled 字段。
         std::fs::write(agent_profile.state_path(), r#"{"desired_enabled":false}"#).unwrap();
@@ -3170,12 +3185,14 @@ mod tests {
         upgraded.set_agent_access(false).await.unwrap();
         assert!(!upgraded.status().api_up);
         assert!(!upgraded.snapshot().connection_configured);
+        upgraded.shutdown().await;
         drop(upgraded);
 
         let after_revoke = ServiceController::open_inner(agent_profile.clone(), Some(0));
         assert!(!after_revoke.snapshot().legacy_api_enabled);
         assert!(!after_revoke.snapshot().connection_configured);
         assert!(after_revoke.snapshot().setup_error.is_none());
+        after_revoke.shutdown().await;
         drop(after_revoke);
 
         std::fs::remove_dir_all(legacy_home).unwrap();
