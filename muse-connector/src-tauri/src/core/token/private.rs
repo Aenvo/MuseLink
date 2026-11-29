@@ -29,6 +29,7 @@ fn secure(file: &File, mode: u32) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
+            fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
             fn acl_init(count: libc::c_int) -> *mut libc::c_void;
             fn acl_set_fd_np(
                 fd: libc::c_int,
@@ -39,15 +40,28 @@ fn secure(file: &File, mode: u32) -> io::Result<()> {
         }
         const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
         unsafe {
-            let empty = acl_init(0);
-            if empty.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let result = acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED);
-            let error = io::Error::last_os_error();
-            acl_free(empty);
-            if result < 0 {
-                return Err(error);
+            let existing = acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED);
+            if !existing.is_null() {
+                acl_free(existing);
+                let empty = acl_init(0);
+                if empty.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let result = acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED);
+                let error = io::Error::last_os_error();
+                acl_free(empty);
+                if result < 0 {
+                    return Err(error);
+                }
+            } else {
+                let error = io::Error::last_os_error();
+                // ENOENT: no extended ACL attached; ENOTSUP/EOPNOTSUPP: filesystem does not support ACLs.
+                let ignorable = error.raw_os_error().is_some_and(|code| {
+                    code == libc::ENOENT || code == libc::ENOTSUP || code == libc::EOPNOTSUPP
+                });
+                if !ignorable {
+                    return Err(error);
+                }
             }
         }
     }

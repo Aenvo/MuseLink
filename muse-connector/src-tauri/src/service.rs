@@ -485,7 +485,13 @@ impl ServiceController {
             || initialization_files_absent(&self.profile)
             || (!legacy_enabled && self.legacy_config_loaded.load(Ordering::Relaxed))
         {
-            *self.setup_error.write().unwrap() = None;
+            let mut setup_error = self.setup_error.write().unwrap();
+            if !matches!(
+                setup_error.as_deref(),
+                Some("无法保护凭证目录权限" | "无法安全读取 Agent 令牌，请检查凭证文件和目录权限")
+            ) {
+                *setup_error = None;
+            }
         }
         self.prewarm_file_search();
         Ok(())
@@ -810,12 +816,13 @@ impl ServiceController {
         let observed = match observed {
             Ok(o)
                 if runtime.tunnel.is_borrowed()
-                    || runtime.tunnel.is_owned()
+                    || (runtime.tunnel.is_owned()
                         && o.online
-                        && (o.configured || !provider.kind.is_tailscale()) =>
+                        && (o.configured || !provider.kind.is_tailscale())) =>
             {
                 Ok(o)
             }
+            Err(error) if runtime.tunnel.is_borrowed() => Err(error),
             _ => runtime.tunnel.start(&provider, runtime.actual_port).await,
         };
         match observed {
@@ -868,7 +875,6 @@ impl ServiceController {
             "正在停止连接".into(),
             runtime.actual_port,
         );
-        let borrowed = runtime.tunnel.is_borrowed();
         let result = runtime.tunnel.stop().await;
         self.stop_api(runtime).await;
         self.publish(
@@ -879,21 +885,19 @@ impl ServiceController {
             },
             false,
             Default::default(),
-            result
-                .as_ref()
-                .err()
-                .map(|e| format!("文件服务已停止，隧道清理失败：{e}"))
-                .unwrap_or_else(|| {
-                    if borrowed {
-                        "连接已暂停。你手动配置的 Tailscale 映射已保留。"
-                    } else {
-                        "连接已暂停"
-                    }
-                    .into()
-                }),
+            match &result {
+                Err(e) => format!("文件服务已停止，隧道清理失败：{e}"),
+                Ok(crate::tunnel::TunnelStopOutcome::PreservedBorrowed) => {
+                    "连接已暂停。你手动配置的 Tailscale 映射已保留。".into()
+                }
+                Ok(crate::tunnel::TunnelStopOutcome::PreservedExternal) => {
+                    "连接已暂停。检测到 Tailscale 映射已被外部修改，已保留当前配置。".into()
+                }
+                Ok(crate::tunnel::TunnelStopOutcome::Stopped) => "连接已暂停".into(),
+            },
             runtime.actual_port,
         );
-        result
+        result.map(|_| ())
     }
     fn update_desktop(
         &self,

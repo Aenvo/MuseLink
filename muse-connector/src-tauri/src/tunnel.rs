@@ -196,6 +196,13 @@ enum TunnelUse {
     Created(Value),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelStopOutcome {
+    Stopped,
+    PreservedBorrowed,
+    PreservedExternal,
+}
+
 pub struct TunnelManager {
     #[cfg(test)]
     test_cli: Option<Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>>,
@@ -341,10 +348,10 @@ impl TunnelManager {
         }
         observed
     }
-    pub async fn stop(&mut self) -> Result<(), String> {
+    pub async fn stop(&mut self) -> Result<TunnelStopOutcome, String> {
         if self.profile.is_development() {
             self.usage = TunnelUse::Idle;
-            return Ok(());
+            return Ok(TunnelStopOutcome::Stopped);
         }
         if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
@@ -360,24 +367,29 @@ impl TunnelManager {
         {
             self.child_job.take();
         }
-        if let TunnelUse::Created(expected) = &self.usage {
-            let https_port = self.current.effective_https_port();
-            let funnel = self.current.kind == ProviderKind::Tailscale;
-            let mode = if funnel { "funnel" } else { "serve" };
-            let cfg = self.mapping_status(mode).await?;
-            if matching_mapping(&cfg, self.port, https_port, funnel)
-                .ok()
-                .flatten()
-                .as_ref()
-                == Some(expected)
-            {
-                self.tailscale_cli(&[mode, &format!("--https={https_port}"), "off"])
-                    .await?;
+        let outcome = match &self.usage {
+            TunnelUse::Borrowed => TunnelStopOutcome::PreservedBorrowed,
+            TunnelUse::Created(expected) => {
+                let https_port = self.current.effective_https_port();
+                let funnel = self.current.kind == ProviderKind::Tailscale;
+                let mode = if funnel { "funnel" } else { "serve" };
+                let cfg = self.mapping_status(mode).await?;
+                let outcome = match matching_mapping(&cfg, self.port, https_port, funnel) {
+                    Ok(Some(current)) if &current == expected => {
+                        self.tailscale_cli(&[mode, &format!("--https={https_port}"), "off"])
+                            .await?;
+                        TunnelStopOutcome::Stopped
+                    }
+                    Ok(None) => TunnelStopOutcome::Stopped,
+                    Ok(Some(_)) | Err(_) => TunnelStopOutcome::PreservedExternal,
+                };
+                self.forget_owner()?;
+                outcome
             }
-            self.forget_owner()?;
-        }
+            TunnelUse::Idle | TunnelUse::ManagedChild => TunnelStopOutcome::Stopped,
+        };
         self.usage = TunnelUse::Idle;
-        Ok(())
+        Ok(outcome)
     }
     pub async fn observe(&mut self) -> Result<TunnelObservation, String> {
         if self.profile.is_development() {
@@ -829,20 +841,26 @@ mod tests {
             let mut m = manager();
             m.start(&settings, 18790).await.unwrap();
             assert!(m.is_borrowed());
-            m.stop().await.unwrap();
+            assert_eq!(
+                m.stop().await.unwrap(),
+                TunnelStopOutcome::PreservedBorrowed
+            );
             assert!(writes.lock().unwrap().is_empty());
             *cfg.lock().unwrap() = json!({});
             m.start(&settings, 18790).await.unwrap();
             assert!(m.is_owned());
             drop(m);
             let mut recovered = manager();
-            recovered.stop().await.unwrap();
+            assert_eq!(recovered.stop().await.unwrap(), TunnelStopOutcome::Stopped);
             assert_eq!(writes.lock().unwrap().len(), 2);
             assert!(writes.lock().unwrap()[1].ends_with("--https=8443 off"));
             recovered.start(&settings, 18790).await.unwrap();
             cfg.lock().unwrap()["Web"]["test:8443"]["Handlers"]["/other"] =
                 json!({"Proxy":"http://127.0.0.1:3333"});
-            recovered.stop().await.unwrap();
+            assert_eq!(
+                recovered.stop().await.unwrap(),
+                TunnelStopOutcome::PreservedExternal
+            );
             assert_eq!(writes.lock().unwrap().len(), 3);
             std::fs::remove_dir_all(profile.home).unwrap();
         }

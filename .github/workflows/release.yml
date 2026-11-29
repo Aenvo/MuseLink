@@ -23,7 +23,6 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       commit: ${{ steps.resolve.outputs.commit }}
-      predicate: ${{ steps.resolve.outputs.predicate }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,20 +41,8 @@ jobs:
           & ./muse-connector/scripts/generate-release-notes.ps1 -ValidateSync -Tag $source.Tag
           if ($LASTEXITCODE -ne 0) { throw 'Changelog verification failed.' }
           "tag=$($source.Tag)", "version=$($source.Version)", "commit=$($source.Commit)" >> $env:GITHUB_OUTPUT
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            # The workflow ref identifies the builder. Its dispatch SHA can differ from the source.
-            $predicate = @{
-              buildDefinition = @{
-                buildType = "https://actions.github.io/buildtypes/workflow/v1"
-                externalParameters = @{ workflow = @{ ref = $env:GITHUB_REF; repository = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"; path = '.github/workflows/release.yml' }; inputs = @{ tag = $source.Tag } }
-                resolvedDependencies = @(@{ uri = "git+$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY@refs/tags/$($source.Tag)"; digest = @{ gitCommit = $source.Commit } })
-              }
-              runDetails = @{
-                builder = @{ id = "$env:GITHUB_SERVER_URL/$env:GITHUB_WORKFLOW_REF" }
-                metadata = @{ invocationId = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT" }
-              }
-            } | ConvertTo-Json -Depth 8 -Compress
-            "predicate=$predicate" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_SHA -cne $source.Commit) {
+            Write-Host "::notice::Dispatch ref ($env:GITHUB_REF @ $env:GITHUB_SHA) differs from release tag $($source.Tag) ($($source.Commit)); all release jobs are pinned to $($source.Commit)."
           }
 
   build-windows:
@@ -164,8 +151,6 @@ jobs:
       - name: Attest Windows artifacts
         uses: actions/attest@v4
         with:
-          predicate-type: ${{ needs.source.outputs.predicate && 'https://slsa.dev/provenance/v1' || '' }}
-          predicate: ${{ needs.source.outputs.predicate }}
           subject-path: ${{ steps.win_pack.outputs.out_dir }}/*
 
   build-linux:
@@ -276,8 +261,6 @@ jobs:
       - name: Attest Linux artifacts
         uses: actions/attest@v4
         with:
-          predicate-type: ${{ needs.source.outputs.predicate && 'https://slsa.dev/provenance/v1' || '' }}
-          predicate: ${{ needs.source.outputs.predicate }}
           subject-path: ${{ steps.linux_pack.outputs.out_dir }}/*
 
   build-macos:
@@ -367,8 +350,6 @@ jobs:
       - name: Attest macOS artifacts
         uses: actions/attest@v4
         with:
-          predicate-type: ${{ needs.source.outputs.predicate && 'https://slsa.dev/provenance/v1' || '' }}
-          predicate: ${{ needs.source.outputs.predicate }}
           subject-path: ${{ steps.macos_pack.outputs.out_dir }}/*
 
   publish-draft:

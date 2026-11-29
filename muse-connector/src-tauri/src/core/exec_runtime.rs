@@ -1134,6 +1134,17 @@ fn run_process(
 
     // Policy commits take the write side. Hold the read side through native process launch.
     let launch = access.legacy_requests.read().unwrap();
+    if cancel.load(Ordering::Acquire) {
+        return Ok(ProcessOutcome {
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            timed_out: false,
+            cancelled: true,
+            display_cmd,
+        });
+    }
     if !authorized_workspace(access, &req.root, &req.cwd_rel)
         .is_ok_and(|(path, _)| path == workspace_dir)
     {
