@@ -137,14 +137,20 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
 
   const selectFolder = async () => {
     setError(null);
-    const result = await bridge.run<string | null>(t("正在选择目录"), "pick_directory", undefined, undefined, false);
+    const result = await bridge.run<string | null>(
+      t("正在选择目录"),
+      "pick_directory",
+      { existing: [...Object.values(roots), ...Object.values(saved?.roots ?? {})] },
+      undefined,
+      false,
+    );
     if (!result.ok) {
       setError(result.error);
       return;
     }
     const path = result.data;
     if (!path) return;
-    setRoots(current => Object.values(current).some(existing => existing.toLowerCase() === path.toLowerCase())
+    setRoots(current => Object.values(current).some(existing => existing === path)
       ? current : { ...current, [folderAlias(path, current)]: path });
   };
 

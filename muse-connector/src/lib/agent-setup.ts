@@ -36,8 +36,7 @@ export function editFileAccessPolicy(
     write,
   };
   if (saved?.folder_grants && (saved.mode === mode || scopes.includes("folders"))) {
-    const pathKey = (path: string) => path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-    const aliasByPath = new Map(savedAliases.map(alias => [pathKey(saved.roots[alias]), alias]));
+    const aliasByPath = new Map(savedAliases.map(alias => [saved.roots[alias], alias]));
     const grantsForRoot = (alias: string | undefined, operation: keyof FolderGrant) => {
       if (alias !== undefined && (saved.mode === mode || saved[operation] === "folders")) {
         return folderGrantEnabled(saved, operation, alias);
@@ -47,7 +46,7 @@ export function editFileAccessPolicy(
       return savedAliases.some(previous => folderGrantEnabled(saved, operation, previous));
     };
     policy.folder_grants = Object.fromEntries(Object.entries(policy.roots).map(([alias, path]) => {
-      const previous = saved.roots[alias] === path ? alias : aliasByPath.get(pathKey(path));
+      const previous = saved.roots[alias] === path ? alias : aliasByPath.get(path);
       return [alias, {
         search: grantsForRoot(previous, "search"),
         read: grantsForRoot(previous, "read"),

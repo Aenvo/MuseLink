@@ -390,6 +390,14 @@ impl AccessRuntime {
         policy
             .validate(&self.protected, self.development_home.as_deref())
             .map_err(str::to_owned)?;
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for path in policy.roots.values() {
+            let id =
+                super::handle::directory_id(path).map_err(|_| "根目录必须是已存在的绝对目录")?;
+            if !seen_ids.insert(id) {
+                return Err("目录已添加".into());
+            }
+        }
         if policy.write == GrantScope::Folders {
             for (alias, path) in &policy.roots {
                 if !policy.permits_folder(alias, Operation::Write) {
@@ -1467,6 +1475,67 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0.home);
+        }
+    }
+
+    #[test]
+    fn directory_grants_follow_volume_case_semantics() {
+        let fixture = Fixture::new();
+        let upper = fixture.0.home.join("Project");
+        let lower = fixture.0.home.join("project");
+        std::fs::create_dir(&upper).unwrap();
+        let distinct = match std::fs::create_dir(&lower) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(
+            super::super::handle::directory_id(&upper).unwrap()
+                != super::super::handle::directory_id(&lower).unwrap(),
+            distinct
+        );
+        let grant = super::super::access::FolderGrant {
+            search: false,
+            read: true,
+            write: false,
+        };
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            roots: [("upper".into(), upper), ("lower".into(), lower)].into(),
+            folder_grants: Some(
+                [
+                    ("upper".into(), grant),
+                    (
+                        "lower".into(),
+                        super::super::access::FolderGrant {
+                            write: true,
+                            ..grant
+                        },
+                    ),
+                ]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let access = fixture.open();
+        if distinct {
+            access.validate(&policy).unwrap();
+            access.save(policy, false).unwrap();
+            let reopened = fixture.open();
+            assert!(
+                reopened
+                    .resolve_agent_file(Operation::Write, "upper", "check")
+                    .is_err()
+            );
+            assert!(
+                reopened
+                    .resolve_agent_file(Operation::Write, "lower", "check")
+                    .is_ok()
+            );
+        } else {
+            assert_eq!(access.validate(&policy).unwrap_err(), "目录已添加");
         }
     }
 

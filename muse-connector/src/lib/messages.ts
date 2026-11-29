@@ -726,6 +726,7 @@ export const english = {
   "登录本机 Tailscale，并确认发起 Muse 请求的设备可以访问此 Tailnet。": "Sign in to Tailscale and confirm the device sending Muse requests can reach this Tailnet.",
   "当前使用 {0}。请先在连接页配置域名与命名隧道。": "Using {0}. Configure the domain and named tunnel in Connection.",
   "本机登录说明": "Sign-in instructions for this system",
+  "目录已添加": "Folder already added",
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
@@ -1456,4 +1457,5 @@ export const japanese: Record<keyof typeof english, string> = {
   "登录本机 Tailscale，并确认发起 Muse 请求的设备可以访问此 Tailnet。": "Tailscale にログインし、Muse の要求元がこの Tailnet に接続できることを確認してください。",
   "当前使用 {0}。请先在连接页配置域名与命名隧道。": "{0} を使用中です。接続ページでドメインと名前付きトンネルを設定してください。",
   "本机登录说明": "この OS のログイン手順",
+  "目录已添加": "このフォルダーは追加済みです",
 };

@@ -6,3 +6,42 @@ pub(crate) use windows::*;
 mod unix;
 #[cfg(unix)]
 pub(crate) use unix::*;
+
+/// Transient in-memory directory identity used to deduplicate folder grants
+/// according to the host filesystem's actual object identity rather than path casing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DirectoryId {
+    volume: u64,
+    object: u64,
+}
+
+pub(crate) fn directory_id(path: &std::path::Path) -> Result<DirectoryId, Error> {
+    identify(&open_directory(path)?)
+}
+
+pub(crate) fn open_directory(path: &std::path::Path) -> Result<std::fs::File, Error> {
+    let target = super::path_guard::Resolved {
+        root: std::fs::canonicalize(path)?,
+        path: path.into(),
+        requested_root: path.into(),
+        requested_relative: Default::default(),
+        reject_reparse: true,
+    };
+    #[cfg(unix)]
+    let file = unix::open_root(&target)?;
+    #[cfg(windows)]
+    let file = windows::open_root(&target, 0)?;
+    Ok(file)
+}
+
+fn identify(file: &std::fs::File) -> Result<DirectoryId, Error> {
+    #[cfg(unix)]
+    let (volume, object) = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(windows)]
+    let (volume, object) = windows::file_id(file)?;
+    Ok(DirectoryId { volume, object })
+}

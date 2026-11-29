@@ -8,7 +8,7 @@ pub(crate) mod env_scrub;
 mod everything;
 pub(crate) mod exec_policy;
 pub(crate) mod exec_runtime;
-mod handle;
+pub(crate) mod handle;
 mod index_storage;
 #[cfg(windows)]
 pub(crate) mod job;

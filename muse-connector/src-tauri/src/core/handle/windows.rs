@@ -99,7 +99,7 @@ fn open_absolute(path: &Path, access: u32, share: u32) -> Result<File, Error> {
         .open(path)?)
 }
 
-fn open_root(target: &Resolved, access: u32) -> Result<File, Error> {
+pub(super) fn open_root(target: &Resolved, access: u32) -> Result<File, Error> {
     let access = access | FILE_READ_ATTRIBUTES;
     let file = if target.reject_reparse {
         let volume: PathBuf = target.requested_root.components().take(2).collect();
@@ -159,6 +159,17 @@ fn open_root(target: &Resolved, access: u32) -> Result<File, Error> {
 
 fn raw(file: &File) -> HANDLE {
     file.as_raw_handle().cast()
+}
+
+pub(super) fn file_id(file: &File) -> Result<(u64, u64), Error> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(raw(file), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok((
+        info.dwVolumeSerialNumber.into(),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
 }
 
 fn attributes(file: &File) -> Result<u32, Error> {

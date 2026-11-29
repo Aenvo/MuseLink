@@ -277,7 +277,7 @@ fn strict_anchor(target: &Resolved) -> PathBuf {
     target.requested_root.clone()
 }
 
-fn open_root(target: &Resolved) -> Result<File, Error> {
+pub(super) fn open_root(target: &Resolved) -> Result<File, Error> {
     let file = if target.reject_reparse {
         open_from_root(&strict_anchor(target))?
     } else {

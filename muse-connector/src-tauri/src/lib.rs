@@ -255,6 +255,7 @@ fn set_autostart(
 }
 #[tauri::command]
 async fn pick_directory(
+    existing: Option<Vec<std::path::PathBuf>>,
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<Option<String>, String> {
@@ -272,9 +273,22 @@ async fn pick_directory(
         dialog
             .blocking_pick_folder()
             .map(|p| {
-                p.into_path()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .map_err(|_| "无法转换选择的目录".to_string())
+                let selected = p
+                    .into_path()
+                    .map_err(|_| "无法转换选择的目录".to_string())?;
+                // Preserve existing spelling when re-selecting the same directory object;
+                // leave inaccessible/reparse selections intact so policy validation reports the exact reason.
+                let path = match core::handle::directory_id(&selected) {
+                    Ok(id) => existing
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|path| {
+                            core::handle::directory_id(path).is_ok_and(|other| other == id)
+                        })
+                        .unwrap_or(selected),
+                    Err(_) => selected,
+                };
+                Ok(path.to_string_lossy().into_owned())
             })
             .transpose()
     })
