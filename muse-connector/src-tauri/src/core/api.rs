@@ -639,6 +639,7 @@ pub fn json_resp(code: u16, body: &impl Serialize) -> Response {
 
 pub fn router(state: ApiState) -> Router {
     let agent = Router::new()
+        .route("/health", get(agent_health))
         .route("/roots", get(agent_roots))
         .route("/locations/desktop", get(agent_desktop))
         .route("/search", post(agent_search))
@@ -703,6 +704,22 @@ fn health_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
         Gate::Ok => {
             s.hit(true);
             let _guard = s.access_guard();
+            if parts
+                .uri
+                .query()
+                .is_some_and(|q| q.split('&').any(|pair| pair == "compact=1"))
+            {
+                return respond(
+                    &s,
+                    &parts,
+                    200,
+                    json!({"ok": true, "version": VERSION}),
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            }
             let file = s.file_view();
             let roots: Vec<String> = file.roots.keys().cloned().collect();
             respond(
@@ -761,6 +778,17 @@ fn health_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
 async fn list(State(s): State<ApiState>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
     blocking_response(s.inner.file_jobs.clone(), move || list_sync(s, parts)).await
+}
+
+async fn agent_health(State(state): State<ApiState>, request: Request) -> Response {
+    agent_metadata(state, request, |_| {
+        Some(json!({"ok": true, "version": "1"}))
+    })
+    .await
+}
+
+pub(crate) fn matches_agent_health(body: &Value) -> bool {
+    body["ok"] == true && body["version"] == "1"
 }
 
 async fn agent_roots(State(state): State<ApiState>, request: Request) -> Response {
@@ -2393,6 +2421,16 @@ mod tests {
 
         let (code, _, _) = call(&e.app, "GET", "/api/health", auth, "").await;
         assert_eq!(code, 401);
+        let (code, health, _) = call(&e.app, "GET", "/agent/v1/health", auth, "").await;
+        assert_eq!(code, 200);
+        assert_eq!(health, json!({"ok": true, "version": "1"}));
+        assert_eq!(e.state.stats_snapshot()["file_activity"]["total"], 0);
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", Some(&e.token), "")
+                .await
+                .0,
+            401
+        );
         let (code, roots, _) = call(&e.app, "GET", "/agent/v1/roots", auth, "").await;
         assert_eq!(code, 200);
         assert_eq!(
@@ -2887,6 +2925,66 @@ mod tests {
         let (code, _, _) = call(&e.app, "POST", "/api/write", Some(&e.token), &body).await;
         assert_eq!(code, 200);
         assert_eq!(std::fs::read(e.root.join("base64.bin")).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn agent_health_is_constant_above_root_response_limits() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-health-test-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let fixture = home.join("files");
+        let (access, error) = AccessRuntime::open(&profile);
+        assert_eq!(error, None);
+        e.state.attach_access(access.clone());
+
+        let mut policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        for n in 0..400 {
+            let path = fixture.join(n.to_string());
+            std::fs::create_dir(&path).unwrap();
+            policy.roots.insert(
+                format!("authorized-folder-{:04}-{}", n, "x".repeat(36)),
+                path,
+            );
+        }
+        access.save(policy, false).unwrap();
+        access.issue_agent_token(|_| {}).unwrap();
+        let key = access.agent_token().unwrap();
+
+        let (code, roots, _) = call(&e.app, "GET", "/agent/v1/roots", Some(&key), "").await;
+        assert_eq!(code, 200);
+        assert!(serde_json::to_vec(&roots).unwrap().len() > 65536);
+
+        let (code, health, _) = call(&e.app, "GET", "/agent/v1/health", Some(&key), "").await;
+        assert_eq!(code, 200);
+        assert_eq!(health, json!({"ok": true, "version": "1"}));
+        assert_eq!(e.state.stats_snapshot()["file_activity"]["total"], 0);
+        assert!(matches_agent_health(&health));
+        assert!(!matches_agent_health(&roots));
+        assert!(!matches_agent_health(
+            &json!({"ok": true, "version": "0.3"})
+        ));
+
+        let (code, compact, _) =
+            call(&e.app, "GET", "/api/health?compact=1", Some(&e.token), "").await;
+        assert_eq!(code, 200);
+        assert_eq!(compact, json!({"ok": true, "version": VERSION}));
+        assert!(compact.get("roots").is_none());
+
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[tokio::test]

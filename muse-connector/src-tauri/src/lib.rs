@@ -619,8 +619,8 @@ async fn test_public_connection(
         None
     };
     let (route, credential) = match &agent_context {
-        Some((token, _)) => ("/agent/v1/roots", token.clone()),
-        None => ("/api/health", state.api.token()),
+        Some((token, _)) => ("/agent/v1/health", token.clone()),
+        None => ("/api/health?compact=1", state.api.token()),
     };
     let endpoint = parsed.join(route).map_err(|_| {
         if tailnet_only {
@@ -674,10 +674,7 @@ async fn test_public_connection(
             }
         })?;
         let matches_protocol = if agent_context.is_some() {
-            body["version"] == "1"
-                && ["search", "read", "write"]
-                    .iter()
-                    .all(|operation| body["roots"][*operation].is_array())
+            core::api::matches_agent_health(&body)
         } else {
             body["ok"] == true && body["version"] == "0.3"
         };

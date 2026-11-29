@@ -639,8 +639,8 @@ impl ServiceController {
             }
         });
     }
-    /// 归属探针与当前启用的表面对齐：有 Agent 令牌时探 /agent/v1/roots，
-    /// 否则仅当旧版 /api 已开启时探 /api/health。
+    /// 归属探针与当前启用的表面对齐：有 Agent 令牌时探 /agent/v1/health，
+    /// 否则仅当旧版 /api 已开启时探 /api/health?compact=1。
     async fn probe_owned(&self, port: u16) -> bool {
         if let Some(agent_token) = self.access.agent_token() {
             probe_owned_agent_api(port, &agent_token).await
@@ -1340,7 +1340,7 @@ fn initialization_files_absent(profile: &RuntimeProfile) -> bool {
 async fn probe_owned_api(port: u16, token: &str) -> bool {
     tokio::time::timeout(Duration::from_secs(3),async{
         let mut connection=tokio::net::TcpStream::connect(("127.0.0.1",port)).await?;
-        connection.write_all(format!("GET /api/health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+        connection.write_all(format!("GET /api/health?compact=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
         let mut bytes=Vec::new();connection.take(16384).read_to_end(&mut bytes).await?;
         let response=String::from_utf8_lossy(&bytes);
         let body=response.split_once("\r\n\r\n").map(|(_,b)|b).unwrap_or("");
@@ -1355,7 +1355,7 @@ async fn probe_owned_agent_api(port: u16, token: &str) -> bool {
         connection
             .write_all(
                 format!(
-                    "GET /agent/v1/roots HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                    "GET /agent/v1/health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
                 )
                 .as_bytes(),
             )
@@ -1364,12 +1364,9 @@ async fn probe_owned_agent_api(port: u16, token: &str) -> bool {
         connection.take(16384).read_to_end(&mut bytes).await?;
         let response = String::from_utf8_lossy(&bytes);
         let body = response.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-        let valid = serde_json::from_str::<Value>(body).ok().is_some_and(|v| {
-            v["version"] == "1"
-                && ["search", "read", "write"]
-                    .iter()
-                    .all(|operation| v["roots"][*operation].is_array())
-        });
+        let valid = serde_json::from_str::<Value>(body)
+            .ok()
+            .is_some_and(|v| api::matches_agent_health(&v));
         Ok::<bool, std::io::Error>(response.starts_with("HTTP/1.1 200") && valid)
     })
     .await
