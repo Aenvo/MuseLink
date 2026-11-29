@@ -792,7 +792,8 @@ pub(crate) fn matches_agent_health(body: &Value) -> bool {
 }
 
 async fn agent_roots(State(state): State<ApiState>, request: Request) -> Response {
-    agent_metadata(state, request, |access| {
+    let exec = state.inner.exec.get().cloned();
+    agent_metadata(state, request, move |access| {
         let aliases = |operation| {
             access
                 .agent_roots(operation)
@@ -801,6 +802,7 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 .collect::<Vec<_>>()
         };
         Some(json!({
+            "exec": exec.as_ref().is_some_and(|e| e.available()),
             "version": "1",
             "roots": {
                 "search": aliases(Operation::Search),

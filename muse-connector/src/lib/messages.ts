@@ -720,6 +720,12 @@ export const english = {
   "Tailnet 响应不是文件服务 JSON": "The Tailnet response was not file service JSON.",
   "Tailnet 响应与文件协议不匹配": "The Tailnet response did not match the file service protocol.",
   "Tailnet 健康接口已验证；仍需 Muse 来源端读写验收": "Tailnet health endpoint verified. Still verify read and write access from Muse.",
+  "本机命令执行仅支持 Windows": "Local command execution requires Windows",
+  "需要授权可读写的项目目录": "Authorize a readable and writable project folder",
+  "先登录本机 Tailscale，再按提示授权 Funnel 公网入口。": "Sign in to Tailscale on this device, then authorize the public Funnel endpoint.",
+  "登录本机 Tailscale，并确认发起 Muse 请求的设备可以访问此 Tailnet。": "Sign in to Tailscale and confirm the device sending Muse requests can reach this Tailnet.",
+  "当前使用 {0}。请先在连接页配置域名与命名隧道。": "Using {0}. Configure the domain and named tunnel in Connection.",
+  "本机登录说明": "Sign-in instructions for this system",
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
@@ -1444,4 +1450,10 @@ export const japanese: Record<keyof typeof english, string> = {
   "Tailnet 响应不是文件服务 JSON": "Tailnet 応答がファイルサービスの JSON ではありません。",
   "Tailnet 响应与文件协议不匹配": "Tailnet 応答がファイルサービスのプロトコルと一致しません。",
   "Tailnet 健康接口已验证；仍需 Muse 来源端读写验收": "Tailnet ヘルスチェックを通過しました。Muse 側からの実際の読み書きも確認してください。",
+  "本机命令执行仅支持 Windows": "ローカルコマンドの実行には Windows が必要です",
+  "需要授权可读写的项目目录": "読み書き可能なプロジェクトフォルダーを許可してください",
+  "先登录本机 Tailscale，再按提示授权 Funnel 公网入口。": "この端末で Tailscale にログインし、Funnel の公開を許可してください。",
+  "登录本机 Tailscale，并确认发起 Muse 请求的设备可以访问此 Tailnet。": "Tailscale にログインし、Muse の要求元がこの Tailnet に接続できることを確認してください。",
+  "当前使用 {0}。请先在连接页配置域名与命名隧道。": "{0} を使用中です。接続ページでドメインと名前付きトンネルを設定してください。",
+  "本机登录说明": "この OS のログイン手順",
 };

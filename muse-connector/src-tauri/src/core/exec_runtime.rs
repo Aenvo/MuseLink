@@ -362,6 +362,18 @@ impl ExecRuntime {
         })
     }
 
+    pub(crate) fn available(&self) -> bool {
+        if !cfg!(windows) || !self.is_enabled() || !self.access.agent_ready() {
+            return false;
+        }
+        let read = self.access.agent_roots(Operation::Read).unwrap_or_default();
+        self.access
+            .agent_roots(Operation::Write)
+            .unwrap_or_default()
+            .iter()
+            .any(|(alias, path)| read.get(alias) == Some(path))
+    }
+
     pub(crate) fn attach_audit(&self, sink: Arc<dyn AuditSink>) {
         let _ = self.audit.set(AuditHandle { audit: sink });
     }
@@ -564,7 +576,7 @@ impl ExecRuntime {
         guard: std::sync::RwLockReadGuard<'_, ()>,
         client: &str,
     ) -> Result<(u16, ExecJobView), ExecSubmitError> {
-        if !self.is_enabled() {
+        if !self.available() {
             return Err(ExecSubmitError::Disabled);
         }
         let validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;

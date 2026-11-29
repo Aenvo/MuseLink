@@ -481,6 +481,8 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
         "tailscale" => {
             if cfg!(target_os = "macos") {
                 "https://tailscale.com/download/mac"
+            } else if cfg!(target_os = "linux") {
+                "https://tailscale.com/download/linux"
             } else {
                 "https://tailscale.com/download/windows"
             }
@@ -488,6 +490,8 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
         "tailscale_login" => {
             if cfg!(target_os = "macos") {
                 "https://tailscale.com/docs/install/mac"
+            } else if cfg!(target_os = "linux") {
+                "https://tailscale.com/docs/install/linux"
             } else {
                 "https://tailscale.com/docs/install/windows"
             }

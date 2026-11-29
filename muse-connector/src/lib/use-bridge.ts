@@ -66,7 +66,9 @@ export interface Snapshot {
   agent_enabled: boolean;
   agent_ready: boolean;
   agent_token_version?: string | null;
+  exec_supported: boolean;
   exec_enabled: boolean;
+  exec_available: boolean;
   legacy_api_enabled: boolean;
   legacy_api_can_enable: boolean;
   pending_approvals: ApprovalView[];

@@ -26,11 +26,11 @@ export default function AgentConnection({
   const { language, t, diagnostic } = useLanguage();
   const [clipboard, setClipboard] = useState<{ instructions: string; version: string | null; copied: boolean } | null>(null);
   const [tokenCopyFailure, setTokenCopyFailure] = useState<{ version: string | null; message: string } | null>(null);
-  const { file_access: policy, agent_ready: ready, agent_enabled: enabled, agent_token_version: tokenVersion, exec_enabled: execEnabled } = snapshot;
+  const { file_access: policy, agent_ready: ready, agent_enabled: enabled, agent_token_version: tokenVersion, exec_available: execAvailable } = snapshot;
   const hasPermission = hasFileGrant(policy);
   const canIssue = hasPermission && !snapshot.setup_error;
   const origin = publicAddress(snapshot);
-  const instructions = ready && origin && deviceName.canCopy ? connectorBrief(language, origin, agentTrial(t, policy).instruction, deviceName.saved, execEnabled) : null;
+  const instructions = ready && origin && deviceName.canCopy ? connectorBrief(language, origin, agentTrial(t, policy).instruction, deviceName.saved, execAvailable) : null;
   const version = tokenVersion ?? null;
   const copyResult = instructions && clipboard?.instructions === instructions && clipboard.version === version ? clipboard : null;
   const busy = !!bridge.busy;

@@ -27,6 +27,7 @@ export default function Roots({
 
   const busy = !!bridge.busy;
   const execEnabled = snapshot.exec_enabled;
+  const execAvailable = snapshot.exec_available;
   const execSessions = snapshot.exec_sessions;
 
   return (
@@ -34,7 +35,7 @@ export default function Roots({
       <Card>
         <CardContent className="flex flex-col gap-5">
           <FileAccessPanel bridge={bridge} snapshot={snapshot} guided={guided} onSaved={onAccessSaved} />
-          {!guided && !guiding && snapshot.agent_enabled ? (
+          {!guided && !guiding && snapshot.agent_enabled && snapshot.exec_supported ? (
             <>
               <Separator />
               <div className="flex flex-col gap-2.5 rounded-md border px-3.5 py-3">
@@ -49,6 +50,11 @@ export default function Roots({
                     <p className="text-caption text-muted-foreground">
                       {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 PowerShell/cmd。命令默认运行在 Windows 写受限沙箱中（仅允许写入当前项目目录与隔离临时目录，且受内存、进程数与超时约束）；首次在项目内使用 Shell、安装依赖、推送远端、触碰敏感目录或请求跳出沙箱时，本机将弹出审批窗由你确认。关闭开关会立即停用并终止运行中的命令。")}
                     </p>
+                    {execEnabled && !execAvailable ? (
+                      <p className="text-caption text-status-warn" role="status">
+                        {t("需要授权可读写的项目目录")}
+                      </p>
+                    ) : null}
                   </div>
                   <Switch
                     id="exec-enabled-switch"

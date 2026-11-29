@@ -56,7 +56,9 @@ pub struct Snapshot {
     pub agent_enabled: bool,
     pub agent_ready: bool,
     pub agent_token_version: Option<String>,
+    pub exec_supported: bool,
     pub exec_enabled: bool,
+    pub exec_available: bool,
     pub legacy_api_enabled: bool,
     pub legacy_api_can_enable: bool,
     pub pending_approvals: Vec<ApprovalView>,
@@ -194,6 +196,7 @@ impl ServiceController {
         );
         api.attach_access(access.clone());
         api.set_legacy_api_enabled(desktop.legacy_api_enabled);
+        desktop.exec_enabled &= cfg!(windows);
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
@@ -256,6 +259,7 @@ impl ServiceController {
         let file_access = self.access.policy();
         let agent_enabled = self.access.agent_enabled();
         let agent_ready = self.access.agent_ready();
+        let exec_available = self.exec.available();
         let setup_error = self.setup_error.read().unwrap().clone();
         let legacy_api_can_enable = setup_error.is_none()
             && (self.legacy_config_loaded.load(Ordering::Relaxed)
@@ -286,7 +290,9 @@ impl ServiceController {
             agent_token_version: agent_enabled
                 .then(|| token::file_version(self.access.agent_token_path()))
                 .flatten(),
+            exec_supported: cfg!(windows),
             exec_enabled: self.exec.is_enabled(),
+            exec_available,
             legacy_api_enabled,
             legacy_api_can_enable,
             pending_approvals: self.exec.pending_approvals(),
@@ -300,16 +306,11 @@ impl ServiceController {
             home: self.profile.home.to_string_lossy().into(),
             config: self.api.file_view(),
             desktop: self.desktop_state(),
-            suggested_device_name: std::env::var("COMPUTERNAME")
-                .ok()
-                .filter(|name| valid_device_name(name)),
+            suggested_device_name: suggested_device_name(),
             status: self.status(),
             stats: self.api.stats_snapshot(),
             dependencies: self.tool_status(),
-            capabilities: crate::capabilities::file_tools_boundary(
-                agent_ready,
-                self.exec.is_enabled(),
-            ),
+            capabilities: crate::capabilities::file_tools_boundary(agent_ready, exec_available),
             version: env!("CARGO_PKG_VERSION"),
             log_bytes: self
                 .api
@@ -1122,6 +1123,9 @@ impl ServiceController {
     }
 
     pub async fn set_exec_enabled(&self, enabled: bool) -> Result<(), String> {
+        if enabled && !cfg!(windows) {
+            return Err("本机命令执行仅支持 Windows".into());
+        }
         let _operation = self.runtime.lock().await;
         self.update_desktop(|state| {
             state.exec_enabled = enabled;
@@ -1331,6 +1335,25 @@ impl ServiceController {
             .ok_or_else(|| "连接在测试期间已变化，请重新测试当前入口".into())
     }
 }
+fn suggested_device_name() -> Option<String> {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").ok()?;
+    #[cfg(unix)]
+    let name = {
+        let mut bytes = [0u8; 256];
+        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+            return None;
+        }
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        std::str::from_utf8(&bytes[..end])
+            .ok()?
+            .split('.')
+            .next()?
+            .to_owned()
+    };
+    valid_device_name(&name).then_some(name)
+}
+
 fn initialization_files_absent(profile: &RuntimeProfile) -> bool {
     [profile.config_path(), profile.token_path()]
         .into_iter()
@@ -2054,6 +2077,68 @@ mod tests {
             drop(controller);
             std::fs::remove_dir_all(home).unwrap();
         }
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn old_exec_preference_cannot_advertise_an_unsupported_runtime() {
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let mut desktop = profile.load_desktop().unwrap();
+        desktop.exec_enabled = true;
+        profile.save_desktop(&desktop).unwrap();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let snapshot = controller.snapshot();
+        assert!(!snapshot.exec_supported);
+        assert!(!snapshot.exec_enabled);
+        assert!(!snapshot.exec_available);
+        assert!(!snapshot.capabilities.tools.contains(&"exec"));
+        assert!(controller.set_exec_enabled(true).await.is_err());
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn exec_availability_requires_readable_and_writable_scope() {
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let read_only_policy = AccessPolicy {
+            mode: ScopeMode::Full,
+            read: GrantScope::AllLocal,
+            ..Default::default()
+        };
+        controller.save_file_access(read_only_policy).await.unwrap();
+        controller.set_agent_access(true).await.unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+
+        let snapshot = controller.snapshot();
+        assert!(snapshot.exec_supported);
+        assert!(snapshot.exec_enabled);
+        assert!(!snapshot.exec_available);
+        assert!(!snapshot.capabilities.tools.contains(&"exec"));
+
+        let read_write_policy = AccessPolicy {
+            mode: ScopeMode::Full,
+            read: GrantScope::AllLocal,
+            write: GrantScope::AllLocal,
+            ..Default::default()
+        };
+        controller
+            .save_file_access(read_write_policy)
+            .await
+            .unwrap();
+        let snapshot = controller.snapshot();
+        assert!(snapshot.exec_enabled);
+        assert!(snapshot.exec_available);
+        assert!(snapshot.capabilities.tools.contains(&"exec"));
+
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[tokio::test]
