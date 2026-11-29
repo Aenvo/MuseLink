@@ -68,7 +68,7 @@ export default function Connection({
   onStartGuide: () => void;
   onCollapseGuide: () => void;
 }) {
-  const { t } = useLanguage();
+  const { t, language, diagnostic } = useLanguage();
   const { snapshot: s, busy, run } = bridge;
   const rawCurrent = s?.desktop.provider;
   const current: ProviderSettings = normalize(rawCurrent ?? { kind: "tailscale", tunnel_id: "", hostname: "", https_port: 443 });
@@ -185,6 +185,44 @@ export default function Connection({
           {dirty ? <Badge variant="outline">{t("未应用更改")}</Badge> : null}
         </div>
         <CardDescription>{t("当前生效：{0}", t(providerLabels[current.kind]))}{current.kind === "cloudflare_named" ? " · " + current.hostname : currentPortSuffix}</CardDescription>
+        {s.desktop.desired_enabled && (s.status.health === "Degraded" || s.status.health === "Down" || s.status.health === "Conflict") ? (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
+            <p className="min-w-0 flex-1 break-words text-caption text-muted-foreground" role="status">
+              {diagnostic(s.status.note)}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!!busy}
+              onClick={() => void run(t("立即重试"), "toggle_connection", { enable: true })}
+            >
+              <RefreshCw data-icon="inline-start" />
+              {t("立即重试")}
+            </Button>
+          </div>
+        ) : null}
+        {current.kind === "cloudflare_named" ? (
+          <div className="mt-2 flex flex-col gap-1.5" role="status">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="outline">
+                {t("进程")} · {s.status.cloudflared_running ? t("运行中") : t("已停止")}
+              </Badge>
+              <Badge variant="outline">
+                {t("边缘连接")} · {s.status.funnel_up ? t("已就绪") : t("未就绪")}
+              </Badge>
+              <Badge variant="outline">
+                {t("本机入口验证")} · {s.status.agent_probe_at ? new Date(s.status.agent_probe_at).toLocaleString(language) : "—"}
+                {s.status.agent_public_verified === true ? " ✓" : s.status.agent_public_verified === false ? " ✗" : ""}
+              </Badge>
+            </div>
+            {s.status.cloudflare_diagnostic ? (
+              <p className="text-caption text-status-warn">
+                {new Date(s.status.cloudflare_diagnostic.time).toLocaleString(language)} · {diagnostic(s.status.cloudflare_diagnostic.message)}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </CardHeader>
       <CardContent><form noValidate className="flex flex-col gap-5" onSubmit={event => {
         event.preventDefault();

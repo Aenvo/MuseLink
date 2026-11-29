@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, watch};
 
+fn supervisor_interval(failures: u32) -> Duration {
+    Duration::from_secs(15 << failures.saturating_sub(1).min(3))
+}
+
 struct Runtime {
     api_task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     shutdown: Option<watch::Sender<bool>>,
@@ -585,6 +589,11 @@ impl ServiceController {
         let mut next = TunnelStatus {
             health,
             api_up,
+            cloudflared_running: (self.desktop_state().provider.kind
+                == ProviderKind::CloudflareNamed)
+                .then_some(observation.configured),
+            cloudflare_diagnostic: observation.cloudflare_diagnostic,
+            agent_probe_at: None,
             funnel_up: observation.configured && observation.online,
             url: observation.url,
             enabled: self.desktop.read().unwrap().desired_enabled,
@@ -607,6 +616,7 @@ impl ServiceController {
             {
                 next.public_verified = previous.public_verified;
                 next.agent_public_verified = previous.agent_public_verified;
+                next.agent_probe_at.clone_from(&previous.agent_probe_at);
                 if previous.public_verified.is_some() {
                     next.note = previous.note.clone();
                 }
@@ -633,10 +643,7 @@ impl ServiceController {
                 controller.supervise().await;
                 let retry = controller.runtime.lock().await.retries;
                 drop(controller);
-                tokio::time::sleep(Duration::from_secs(
-                    (15u64.saturating_mul(1 << retry.min(3))).min(120),
-                ))
-                .await;
+                tokio::time::sleep(supervisor_interval(retry)).await;
             }
         });
     }
@@ -684,7 +691,7 @@ impl ServiceController {
             }
             if !self.connection_configured()
                 || self.setup_error.read().unwrap().is_some()
-                || runtime.retries >= 5
+                || self.status().health == Health::Conflict
             {
                 return;
             }
@@ -737,7 +744,7 @@ impl ServiceController {
     }
     fn record_retry(&self, runtime: &mut Runtime, result: Result<(), String>) {
         if let Err(error) = result {
-            runtime.retries += 1;
+            runtime.retries = runtime.retries.saturating_add(1);
             self.logs.runtime_entry("error", &error);
         }
     }
@@ -777,7 +784,11 @@ impl ServiceController {
                         format!("文件服务无法监听：{}", e.kind())
                     };
                     self.publish(
-                        Health::Conflict,
+                        if e.kind() == std::io::ErrorKind::AddrInUse {
+                            Health::Conflict
+                        } else {
+                            Health::Down
+                        },
                         false,
                         Default::default(),
                         message.clone(),
@@ -814,12 +825,22 @@ impl ServiceController {
         observed: Result<TunnelObservation, String>,
     ) -> Result<(), String> {
         let provider = self.desktop_state().provider;
+        if provider.kind == ProviderKind::CloudflareNamed
+            && runtime.tunnel.is_owned()
+            && let Ok(observation) = &observed
+            && !observation.configured
+        {
+            self.logs.runtime_entry("warning", &observation.note);
+            if let Some(diagnostic) = &observation.cloudflare_diagnostic {
+                self.logs.runtime_entry("warning", diagnostic.message);
+            }
+        }
         let observed = match observed {
             Ok(o)
                 if runtime.tunnel.is_borrowed()
                     || (runtime.tunnel.is_owned()
-                        && o.online
-                        && (o.configured || !provider.kind.is_tailscale())) =>
+                        && o.configured
+                        && (o.online || !provider.kind.is_tailscale())) =>
             {
                 Ok(o)
             }
@@ -834,14 +855,22 @@ impl ServiceController {
                     Health::Degraded
                 };
                 let note = observation.note.clone();
+                runtime.retries = if health == Health::Up {
+                    0
+                } else {
+                    runtime.retries.saturating_add(1)
+                };
                 self.publish(health, true, observation, note, runtime.actual_port);
-                runtime.retries = 0;
                 Ok(())
             }
             Err(error) => {
                 self.invalidate_tool_status();
                 self.publish(
-                    Health::Degraded,
+                    if runtime.tunnel.configuration_conflict {
+                        Health::Conflict
+                    } else {
+                        Health::Degraded
+                    },
                     true,
                     Default::default(),
                     format!("本地 API 正常，隧道不可用：{error}"),
@@ -915,6 +944,11 @@ impl ServiceController {
     }
     pub async fn toggle(&self, enable: bool) -> Result<TunnelStatus, String> {
         let mut runtime = self.runtime.lock().await;
+        if enable
+            && (self.maintenance.load(Ordering::Acquire) || self.exiting.load(Ordering::Acquire))
+        {
+            return Err("连接暂不可用".into());
+        }
         runtime.retries = 0;
         if enable {
             if let Some(error) = self.setup_error.read().unwrap().clone() {
@@ -1291,8 +1325,11 @@ impl ServiceController {
     }
 
     fn reset_agent_public_result(&self) {
-        self.status
-            .send_if_modified(|status| status.agent_public_verified.take().is_some());
+        self.status.send_if_modified(|status| {
+            let verified = status.agent_public_verified.take().is_some();
+            let probe_at = status.agent_probe_at.take().is_some();
+            verified || probe_at
+        });
     }
 
     pub async fn mark_agent_public_result(
@@ -1310,7 +1347,8 @@ impl ServiceController {
             return Err("授权或令牌在测试期间已变化，请重新测试".into());
         }
         self.record_public_result(expected, |status| {
-            status.agent_public_verified = Some(success)
+            status.agent_probe_at = Some(now_iso());
+            status.agent_public_verified = Some(success);
         })
     }
 
@@ -2142,6 +2180,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn supervisor_recovers_after_six_failures_and_preserves_manual_mapping() {
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let mut tools_profile = profile;
+        tools_profile.kind = crate::profile::ProfileKind::Production;
+        let online = Arc::new(AtomicBool::new(false));
+        let mut tunnel = TunnelManager::new(tools_profile);
+        tunnel.test_cli = Some(Box::new({
+            let online = online.clone();
+            move |args| {
+                assert_eq!(args, ["funnel", "status", "--json"]);
+                if !online.load(Ordering::Acquire) {
+                    return Err("test network offline".into());
+                }
+                Ok(serde_json::json!({
+                    "TCP": {"443": {"HTTPS": true}},
+                    "Web": {"fixture.ts.net:443": {"Handlers": {"/": {"Proxy": format!("http://127.0.0.1:{port}")}}}},
+                    "AllowFunnel": {"fixture.ts.net:443": true}
+                })
+                .to_string())
+            }
+        }));
+        controller.runtime.lock().await.tunnel = tunnel;
+        for failures in 1..=6 {
+            controller.supervise().await;
+            assert_eq!(controller.runtime.lock().await.retries, failures);
+            assert_eq!(
+                supervisor_interval(failures).as_secs(),
+                [15, 30, 60, 120, 120, 120][(failures - 1) as usize]
+            );
+        }
+        online.store(true, Ordering::Release);
+        controller.supervise().await;
+        assert_eq!(controller.status().health, Health::Up);
+        assert_eq!(controller.status().api_port, port);
+        assert!(controller.runtime.lock().await.tunnel.is_borrowed());
+        assert_eq!(controller.runtime.lock().await.retries, 0);
+        controller.toggle(false).await.unwrap();
+        controller.supervise().await;
+        assert_eq!(controller.status().health, Health::Paused);
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
     async fn slow_observation_does_not_delay_controls_or_restore_old_state() {
         use crate::profile::ProviderKind;
 
@@ -2220,6 +2306,7 @@ mod tests {
         let home = profile.home.clone();
         let controller = ServiceController::open_inner(profile, Some(0));
         let observation = TunnelObservation {
+            cloudflare_diagnostic: None,
             configured: true,
             online: true,
             url: Some("https://test.ts.net".into()),
@@ -2280,6 +2367,7 @@ mod tests {
         controller.set_agent_access(true).await.unwrap();
         let (credential, policy) = controller.agent_probe_context().await.unwrap();
         let observation = TunnelObservation {
+            cloudflare_diagnostic: None,
             configured: true,
             online: true,
             url: Some("https://test.ts.net".into()),

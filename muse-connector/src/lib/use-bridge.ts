@@ -28,7 +28,11 @@ export interface FileAccessPolicy {
 export interface TunnelStatus {
   health: "Up" | "Degraded" | "Down" | "Paused" | "Unknown" | "Starting" | "Stopping" | "Conflict";
   api_up: boolean; funnel_up: boolean; url: string | null; enabled: boolean;
-  last_check: string; note: string; api_port: number; public_verified: boolean | null; agent_public_verified: boolean | null;
+  last_check: string; note: string; api_port: number;
+  cloudflared_running?: boolean | null;
+  cloudflare_diagnostic?: { message: string; time: string } | null;
+  agent_probe_at?: string | null;
+  public_verified: boolean | null; agent_public_verified: boolean | null;
 }
 export type DeviceNameUpdate = { id: string; pending: boolean };
 export type ExecMode = "direct" | "powershell" | "cmd";

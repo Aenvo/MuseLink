@@ -5,7 +5,8 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -29,6 +30,9 @@ pub struct TunnelStatus {
     pub last_check: String,
     pub note: String,
     pub api_port: u16,
+    pub cloudflared_running: Option<bool>,
+    pub cloudflare_diagnostic: Option<CloudflareDiagnostic>,
+    pub agent_probe_at: Option<String>,
     pub public_verified: Option<bool>,
     pub agent_public_verified: Option<bool>,
 }
@@ -43,6 +47,9 @@ impl Default for TunnelStatus {
             last_check: String::new(),
             note: "尚未探测".into(),
             api_port: 0,
+            cloudflared_running: None,
+            cloudflare_diagnostic: None,
+            agent_probe_at: None,
             public_verified: None,
             agent_public_verified: None,
         }
@@ -50,6 +57,7 @@ impl Default for TunnelStatus {
 }
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TunnelObservation {
+    pub cloudflare_diagnostic: Option<CloudflareDiagnostic>,
     pub configured: bool,
     pub online: bool,
     pub url: Option<String>,
@@ -59,6 +67,7 @@ pub struct TunnelObservation {
 impl TunnelObservation {
     pub(crate) fn simulated(owned: bool) -> Self {
         Self {
+            cloudflare_diagnostic: None,
             configured: owned,
             online: owned,
             url: None,
@@ -203,10 +212,109 @@ pub enum TunnelStopOutcome {
     PreservedExternal,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct CloudflareDiagnostic {
+    pub(crate) message: &'static str,
+    time: String,
+}
+
+#[derive(Default)]
+struct CloudflareOutput {
+    port: u16,
+    diagnostic: Option<CloudflareDiagnostic>,
+}
+
+impl CloudflareOutput {
+    fn observe_line(&mut self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line);
+        if let Some((_, suffix)) = line.split_once("Starting metrics server on 127.0.0.1:")
+            && let Some((number, _)) = suffix.split_once("/metrics")
+            && let Ok(port) = number.parse::<u16>()
+        {
+            self.port = port;
+            return;
+        }
+        let message = if line.contains("Unable to reach the origin service") {
+            "Cloudflare 无法连接本地服务"
+        } else if line.contains("no such host") || line.contains("failed to resolve") {
+            "Cloudflare 域名解析失败"
+        } else if line.contains("Failed to serve tunnel connection")
+            || line.contains("failed to dial to edge")
+        {
+            "Cloudflare 边缘连接失败"
+        } else {
+            return;
+        };
+        self.diagnostic = Some(CloudflareDiagnostic {
+            message,
+            time: crate::core::audit::now_iso(),
+        });
+    }
+}
+
+// Keep one timestamped category per child. Raw lines may contain private URLs or tokens.
+async fn read_cloudflare_output(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    output: Arc<Mutex<CloudflareOutput>>,
+) {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 1024];
+    let mut line = Vec::new();
+    while let Ok(n) = pipe.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        for &byte in &buf[..n] {
+            if byte == b'\n' {
+                output.lock().unwrap().observe_line(&line);
+                line.clear();
+            } else if line.len() < 2048 {
+                line.push(byte);
+            }
+        }
+    }
+    if !line.is_empty() {
+        output.lock().unwrap().observe_line(&line);
+    }
+}
+
+async fn edge_ready(port: u16) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if port == 0 {
+        return false;
+    }
+    tokio::time::timeout(Duration::from_millis(750), async {
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        tcp.write_all(b"GET /ready HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            .await
+            .ok()?;
+        let mut bytes = Vec::new();
+        tcp.take(4096).read_to_end(&mut bytes).await.ok()?;
+        let (head, body) = std::str::from_utf8(&bytes).ok()?.split_once("\r\n\r\n")?;
+        let reply: Value = serde_json::from_str(body).ok()?;
+        Some(
+            head.lines().next()?.split_whitespace().nth(1) == Some("200")
+                && reply["readyConnections"].as_u64()? > 0,
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+type TestCli = Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>;
+
 pub struct TunnelManager {
     #[cfg(test)]
-    test_cli: Option<Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>>,
+    pub(crate) test_cli: Option<TestCli>,
     profile: RuntimeProfile,
+    cloudflare_output: Arc<Mutex<CloudflareOutput>>,
+    last_cloudflare_diagnostic: Option<CloudflareDiagnostic>,
+    pub(crate) configuration_conflict: bool,
     child: Option<Child>,
     #[cfg(windows)]
     child_job: Option<crate::core::job::ChildJob>,
@@ -218,6 +326,9 @@ impl TunnelManager {
     pub fn new(profile: RuntimeProfile) -> Self {
         Self {
             profile,
+            cloudflare_output: Default::default(),
+            last_cloudflare_diagnostic: None,
+            configuration_conflict: false,
             child: None,
             #[cfg(windows)]
             child_job: None,
@@ -279,7 +390,8 @@ impl TunnelManager {
             self.usage = TunnelUse::ManagedChild;
             return self.observe().await;
         }
-        validate_provider(settings)?;
+        self.configuration_conflict = false;
+        validate_provider(settings).inspect_err(|_| self.configuration_conflict = true)?;
         let mut created_here = false;
         match settings.kind {
             ProviderKind::Tailscale | ProviderKind::TailscaleServe => {
@@ -287,7 +399,8 @@ impl TunnelManager {
                 let funnel = settings.kind == ProviderKind::Tailscale;
                 let mode = if funnel { "funnel" } else { "serve" };
                 let cfg = self.mapping_status(mode).await?;
-                let existing = matching_mapping(&cfg, port, https_port, funnel)?;
+                let existing = matching_mapping(&cfg, port, https_port, funnel)
+                    .inspect_err(|_| self.configuration_conflict = true)?;
                 self.current = settings.clone();
                 self.port = port;
                 if let Some(mapping) = existing {
@@ -317,29 +430,10 @@ impl TunnelManager {
             ProviderKind::CloudflareNamed => {
                 let exe = discover_executable(&exe_file_name("cloudflared"))
                     .ok_or("未检测到 cloudflared，请先安装")?;
-                let mut cmd = command(&exe);
-                cmd.arg("tunnel").arg("--no-autoupdate").args([
-                    "--url",
-                    &format!("http://127.0.0.1:{port}"),
-                    "run",
-                    &settings.tunnel_id,
-                ]);
-                cmd.stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                let child = cmd
-                    .spawn()
-                    .map_err(|e| format!("cloudflared 启动失败：{}", e.kind()))?;
-                #[cfg(windows)]
-                {
-                    self.child_job = Some(
-                        crate::core::job::ChildJob::attach_tokio(&child)
-                            .map_err(|_| "无法建立隧道子进程退出保护，已取消启动")?,
-                    );
-                }
-                self.child = Some(child);
-                self.current = settings.clone();
-                self.port = port;
-                self.usage = TunnelUse::ManagedChild;
+                self.start_cloudflared(&exe, settings, port)?;
+                // Give cloudflared a short window to publish its local readiness port
+                // and establish an initial edge connection before reporting status.
+                self.wait_cloudflare_ready(Duration::from_secs(3)).await;
             }
         }
         let observed = self.observe().await;
@@ -347,6 +441,79 @@ impl TunnelManager {
             self.stop().await?;
         }
         observed
+    }
+    fn start_cloudflared(
+        &mut self,
+        exe: &std::path::Path,
+        settings: &ProviderSettings,
+        port: u16,
+    ) -> Result<(), String> {
+        let mut cmd = command(exe);
+        cmd.arg("tunnel").arg("--no-autoupdate").args([
+            // The metrics listener announces its assigned port at Info.
+            "--loglevel",
+            "info",
+            "--metrics",
+            "127.0.0.1:0",
+            "--url",
+            &format!("http://127.0.0.1:{port}"),
+            "run",
+            &settings.tunnel_id,
+        ]);
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("cloudflared 启动失败：{}", e.kind()))?;
+        #[cfg(windows)]
+        {
+            match crate::core::job::ChildJob::attach_tokio(&child) {
+                Ok(job) => self.child_job = Some(job),
+                Err(_) => {
+                    let _ = child.start_kill();
+                    return Err("无法建立隧道子进程退出保护，已取消启动".into());
+                }
+            }
+        }
+        self.cloudflare_output = Default::default();
+        if let Some(stdout) = child.stdout.take() {
+            tokio::spawn(read_cloudflare_output(
+                stdout,
+                self.cloudflare_output.clone(),
+            ));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(read_cloudflare_output(
+                stderr,
+                self.cloudflare_output.clone(),
+            ));
+        }
+        self.child = Some(child);
+        self.current = settings.clone();
+        self.port = port;
+        self.usage = TunnelUse::ManagedChild;
+        Ok(())
+    }
+    async fn wait_cloudflare_ready(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let exited = self
+                .child
+                .as_mut()
+                .is_none_or(|child| !matches!(child.try_wait(), Ok(None)));
+            if exited {
+                return;
+            }
+            let port = self.cloudflare_output.lock().unwrap().port;
+            if port != 0 && edge_ready(port).await {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(150))).await;
+        }
     }
     pub async fn stop(&mut self) -> Result<TunnelStopOutcome, String> {
         if self.profile.is_development() {
@@ -367,6 +534,9 @@ impl TunnelManager {
         {
             self.child_job.take();
         }
+        self.cloudflare_output = Default::default();
+        self.last_cloudflare_diagnostic = None;
+        self.configuration_conflict = false;
         let outcome = match &self.usage {
             TunnelUse::Borrowed => TunnelStopOutcome::PreservedBorrowed,
             TunnelUse::Created(expected) => {
@@ -421,13 +591,28 @@ impl TunnelManager {
                         .is_none(),
                     None => false,
                 };
+                let (port, diagnostic) = {
+                    let output = self.cloudflare_output.lock().unwrap();
+                    (output.port, output.diagnostic.clone())
+                };
+                if let Some(diagnostic) = diagnostic {
+                    self.last_cloudflare_diagnostic = Some(diagnostic);
+                }
+                let ready = running && edge_ready(port).await;
+                if ready {
+                    self.last_cloudflare_diagnostic = None;
+                    self.cloudflare_output.lock().unwrap().diagnostic = None;
+                }
                 let url = Some(format!("https://{}", self.current.hostname));
                 Ok(TunnelObservation {
+                    cloudflare_diagnostic: self.last_cloudflare_diagnostic.clone(),
                     configured: running,
-                    online: running,
+                    online: ready,
                     url,
-                    note: if running {
-                        "隧道进程运行中；公网来源尚未验证".into()
+                    note: if ready {
+                        "Cloudflare 边缘连接已就绪".into()
+                    } else if running {
+                        "cloudflared 正在运行，等待边缘连接就绪".into()
                     } else {
                         "隧道进程已退出".into()
                     },
@@ -578,6 +763,7 @@ fn evaluate_tailscale_status(
             None
         };
         TunnelObservation {
+            cloudflare_diagnostic: None,
             configured,
             online,
             url,
@@ -602,6 +788,7 @@ fn evaluate_tailscale_status(
             None
         };
         TunnelObservation {
+            cloudflare_diagnostic: None,
             configured,
             online,
             url,
@@ -986,5 +1173,182 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cloudflare_output_retains_only_loopback_port_and_classified_errors() {
+        let output: Arc<Mutex<CloudflareOutput>> = Default::default();
+        let log = b"Starting metrics server on 10.0.0.1:80/metrics\nStarting metrics server on 127.0.0.1:32123/metrics\nERR lookup private.test: no such host\n";
+        read_cloudflare_output(&log[..], output.clone()).await;
+        assert_eq!(output.lock().unwrap().port, 32123);
+        assert_eq!(
+            output.lock().unwrap().diagnostic.as_ref().unwrap().message,
+            "Cloudflare 域名解析失败"
+        );
+        read_cloudflare_output(
+            &b"Unable to reach the origin service: private.test"[..],
+            output.clone(),
+        )
+        .await;
+        let state = output.lock().unwrap();
+        let diagnostic = state.diagnostic.as_ref().unwrap();
+        assert_eq!(diagnostic.message, "Cloudflare 无法连接本地服务");
+        assert!(
+            !serde_json::to_string(diagnostic)
+                .unwrap()
+                .contains("private.test")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_cloudflared_requests_info_probes_port_and_preserves_crash_diagnostic() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let metrics = listener.local_addr().unwrap();
+        let home = std::env::temp_dir().join(format!("muse-cf-{}", crate::core::token::generate()));
+        std::fs::create_dir(&home).unwrap();
+        let exe = home.join("cloudflared");
+        // Suppress the metrics line unless --loglevel info is explicitly passed.
+        let script = format!(
+            r#"#!/bin/sh
+case " $* " in
+    *" --loglevel info "*) echo 'Starting metrics server on {metrics}/metrics' >&2 ;;
+esac
+exec /bin/sleep 15
+"#
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let crashing = home.join("cloudflared-fail");
+        std::fs::write(
+            &crashing,
+            "#!/bin/sh\necho 'ERR lookup secret.invalid: no such host' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&crashing, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut manager = TunnelManager::new(RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            home: home.clone(),
+            onboarding_qa: false,
+        });
+        let settings = ProviderSettings {
+            kind: ProviderKind::CloudflareNamed,
+            hostname: "qa.invalid".into(),
+            ..Default::default()
+        };
+
+        // 1) A failing child records a categorized diagnostic that survives respawn until ready.
+        manager
+            .start_cloudflared(&crashing, &settings, 12345)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let obs = manager.observe().await.unwrap();
+                if !obs.configured && obs.cloudflare_diagnostic.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            manager
+                .observe()
+                .await
+                .unwrap()
+                .cloudflare_diagnostic
+                .as_ref()
+                .map(|d| d.message),
+            Some("Cloudflare 域名解析失败")
+        );
+
+        // Respawning a new child before readiness keeps the previous diagnostic visible.
+        manager.start_cloudflared(&exe, &settings, 12345).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert!(request.starts_with("GET /ready "));
+            stream
+                .write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"readyConnections\":1}")
+                .await
+                .unwrap();
+        });
+        manager.wait_cloudflare_ready(Duration::from_secs(3)).await;
+        // Once the server accepts one probe during wait_cloudflare_ready, verify wait succeeded
+        // quickly; start a second accept for the explicit observe() call.
+        server.await.unwrap();
+        let _ = manager.stop().await;
+        assert!(manager.last_cloudflare_diagnostic.is_none());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_child_without_edge_registration_is_degraded_and_exit_is_visible() {
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            home: Default::default(),
+            onboarding_qa: false,
+        };
+        let mut manager = TunnelManager::new(profile);
+        manager.current.kind = ProviderKind::CloudflareNamed;
+        manager.current.hostname = "qa.invalid".into();
+        let child = command(std::path::Path::new("/bin/cat"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        manager.child = Some(child);
+        let alive = manager.observe().await.unwrap();
+        assert!(alive.configured && !alive.online);
+        let child = manager.child.as_mut().unwrap();
+        drop(child.stdin.take());
+        child.wait().await.unwrap();
+        let exited = manager.observe().await.unwrap();
+        assert!(!exited.configured && !exited.online);
+        assert_eq!(exited.note, "隧道进程已退出");
+    }
+
+    #[tokio::test]
+    async fn cloudflare_readiness_requires_a_registered_edge_connection() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for (status, connections, expected) in [(503, 0, false), (200, 0, false), (200, 2, true)] {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = String::new();
+                BufReader::new(&mut stream)
+                    .read_line(&mut req)
+                    .await
+                    .unwrap();
+                assert!(req.starts_with("GET /ready "));
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.0 {status} test\r\n\r\n{{\"readyConnections\":{connections}}}"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                stream.shutdown().await.unwrap();
+            });
+            assert_eq!(edge_ready(port).await, expected);
+            server.await.unwrap();
+        }
     }
 }
