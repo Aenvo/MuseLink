@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink — Remote &amp; Multi-Device Connector for Muse</h1>
 
 <p align="center">
-  Let multiple Muses remotely connect to your Windows, Linux, and macOS computers from anywhere: target any device by name, issue per-Muse tokens with scoped operations and folder trees, safely search, read, and write authorized files, and optionally run project commands on Windows inside a write-restricted sandbox with local approval.
+  Remotely connect Muse to your Windows, Linux, and macOS computers from anywhere: target any device by name, support multiple Muses with per-Muse tokens, scoped operations, and folder trees, safely search, read, and write authorized files, and optionally run project commands on Windows inside a write-restricted sandbox with local approval.
 </p>
 
 <p align="center">

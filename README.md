@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink · Muse连接器</h1>
 
 <p align="center">
-  让多个 Muse 跨网络远程连接你的多台 Windows、Linux 与 macOS 电脑：按设备精准点名、为每个 Muse 独立分权与限定目录树，安全检索与读写授权文件，并按需在 Windows 写受限沙箱与本机审批下执行项目命令。
+  让 Muse 跨网络远程连接你的多台 Windows、Linux 与 macOS 电脑：按设备精准点名、支持多 Muse 连接，为每个 Muse 独立分权与限定目录树，安全检索与读写授权文件，并按需在 Windows 写受限沙箱与本机审批下执行项目命令。
 </p>
 
 <p align="center">
