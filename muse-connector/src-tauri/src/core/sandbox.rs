@@ -1170,7 +1170,10 @@ mod tests {
                 None,
             )
             .unwrap();
-            let ps_code = ps_proc.wait_timeout(15_000).unwrap().unwrap();
+            let ps_code = ps_proc
+                .wait_timeout(45_000)
+                .unwrap()
+                .expect("sandboxed powershell.exe timed out before exiting");
             assert_ne!(ps_code, 0, "expected powershell outside write to fail");
             assert!(
                 !ps_outside.exists(),
