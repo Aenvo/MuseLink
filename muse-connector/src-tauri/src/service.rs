@@ -1,7 +1,8 @@
 //! 一个监督层拥有 API 监听器和隧道；用户操作与恢复共享同一把异步锁。
 use crate::core::{
     access::{AccessPolicy, GrantScope, ScopeMode},
-    access_runtime::{AccessRuntime, IndexStatus},
+    access_runtime::{AccessRuntime, HealthProbeGuard, IndexStatus},
+    agent_tokens::{AgentTokenDraft, AgentTokenUpdate, AgentTokenView, IssuedAgentToken},
     api::{self, ApiOptions, ApiState, BridgePaths},
     audit::{Audit, AuditEntry, now_iso},
     config::BridgeConfig,
@@ -60,6 +61,7 @@ pub struct Snapshot {
     pub agent_enabled: bool,
     pub agent_ready: bool,
     pub agent_token_version: Option<String>,
+    pub agent_tokens: Vec<AgentTokenView>,
     pub exec_supported: bool,
     pub exec_enabled: bool,
     pub exec_available: bool,
@@ -206,9 +208,13 @@ impl ServiceController {
         api.attach_exec(exec.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         logs.protect_secret(&api.token());
-        if let Some(secret) = access.agent_token() {
+        if let Some(secret) = access.take_migrated_legacy_secret() {
             api.audit().protect_secret(&secret);
             logs.protect_secret(&secret);
+            logs.runtime_entry(
+                "info",
+                "已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置",
+            );
         }
         let mut tunnel = TunnelManager::new(profile.clone());
         let port = api.config_snapshot().port;
@@ -291,9 +297,8 @@ impl ServiceController {
             index_status: self.access.index_status(),
             agent_enabled,
             agent_ready,
-            agent_token_version: agent_enabled
-                .then(|| token::file_version(self.access.agent_token_path()))
-                .flatten(),
+            agent_token_version: self.access.agent_token_version(),
+            agent_tokens: self.access.agent_token_views(self.exec.is_enabled()),
             exec_supported: cfg!(windows),
             exec_enabled: self.exec.is_enabled(),
             exec_available,
@@ -334,44 +339,214 @@ impl ServiceController {
         self.legacy_api_ready() || self.access.agent_enabled()
     }
 
-    pub async fn set_agent_access(&self, enabled: bool) -> Result<(), String> {
+    pub async fn create_agent_token(
+        &self,
+        draft: AgentTokenDraft,
+    ) -> Result<IssuedAgentToken, String> {
         let _update = self.access_update.lock().await;
-        if enabled && let Some(error) = self.setup_error.read().unwrap().clone() {
+        if let Some(error) = self.setup_error.read().unwrap().clone() {
             return Err(error);
         }
         let access = self.access.clone();
         let api = self.api.clone();
         let logs = self.logs.clone();
-        tokio::task::spawn_blocking(move || {
-            if enabled {
-                access.issue_agent_token(|secret| {
-                    api.audit().protect_secret(secret);
-                    logs.protect_secret(secret);
-                })?;
-                logs.runtime_entry("info", "Muse 文件工具凭证已发放，请在安全卡片中填写");
-            } else {
-                access.revoke_agent_token()?;
-                logs.runtime_entry("info", "Muse 文件工具凭证已撤销");
+        let global_exec = self.exec.is_enabled();
+        let issued = tokio::task::spawn_blocking(move || {
+            let issued = access.create_agent_token(draft, global_exec, |secret| {
+                api.audit().protect_secret(secret);
+                logs.protect_secret(secret);
+            })?;
+            logs.runtime_entry(
+                "info",
+                &format!(
+                    "已创建 Muse 专用令牌（{}），明文仅展示一次",
+                    issued.token.token_hint
+                ),
+            );
+            Ok::<IssuedAgentToken, String>(issued)
+        })
+        .await
+        .map_err(|_| "创建 Muse 专用令牌未完成".to_string())??;
+        self.reset_agent_public_result();
+        self.status.send_modify(|_| {});
+        Ok(issued)
+    }
+
+    pub async fn update_agent_token(
+        &self,
+        id: &str,
+        update: AgentTokenUpdate,
+    ) -> Result<AgentTokenView, String> {
+        let _update = self.access_update.lock().await;
+        if let Some(error) = self.setup_error.read().unwrap().clone() {
+            return Err(error);
+        }
+        let access = self.access.clone();
+        let logs = self.logs.clone();
+        let global_exec = self.exec.is_enabled();
+        let token_id = id.to_owned();
+        let enabled = update.enabled;
+        let view = tokio::task::spawn_blocking(move || {
+            let view = access.update_agent_token(&token_id, update, global_exec)?;
+            logs.runtime_entry(
+                "info",
+                &format!("已更新 Muse 专用令牌配置（{}）", view.token_hint),
+            );
+            Ok::<AgentTokenView, String>(view)
+        })
+        .await
+        .map_err(|_| "更新 Muse 专用令牌未完成".to_string())??;
+        if !enabled {
+            self.exec.abort_token(id, "Muse 专用令牌已停用");
+        } else {
+            self.exec.reconcile_access();
+        }
+        self.reset_agent_public_result();
+        self.status.send_modify(|_| {});
+        Ok(view)
+    }
+
+    pub async fn rotate_agent_token(&self, id: &str) -> Result<IssuedAgentToken, String> {
+        let _update = self.access_update.lock().await;
+        if let Some(error) = self.setup_error.read().unwrap().clone() {
+            return Err(error);
+        }
+        let access = self.access.clone();
+        let api = self.api.clone();
+        let logs = self.logs.clone();
+        let global_exec = self.exec.is_enabled();
+        let token_id = id.to_owned();
+        let issued = tokio::task::spawn_blocking(move || {
+            let issued = access.rotate_agent_token(&token_id, global_exec, |secret| {
+                api.audit().protect_secret(secret);
+                logs.protect_secret(secret);
+            })?;
+            logs.runtime_entry(
+                "info",
+                &format!(
+                    "已轮换 Muse 专用令牌（新标识：{}），旧令牌立即失效",
+                    issued.token.token_hint
+                ),
+            );
+            Ok::<IssuedAgentToken, String>(issued)
+        })
+        .await
+        .map_err(|_| "轮换 Muse 专用令牌未完成".to_string())??;
+        self.exec.abort_token(id, "Muse 专用令牌已轮换");
+        self.reset_agent_public_result();
+        self.status.send_modify(|_| {});
+        Ok(issued)
+    }
+
+    pub async fn revoke_agent_token(&self, id: &str) -> Result<(), String> {
+        let _update = self.access_update.lock().await;
+        let access = self.access.clone();
+        let logs = self.logs.clone();
+        let token_id = id.to_owned();
+        let removed = tokio::task::spawn_blocking(move || {
+            let removed = access.revoke_agent_token_by_id(&token_id)?;
+            if removed {
+                logs.runtime_entry("info", "已撤销指定的 Muse 专用令牌");
             }
+            Ok::<bool, String>(removed)
+        })
+        .await
+        .map_err(|_| "撤销 Muse 专用令牌未完成".to_string())??;
+        if !removed {
+            return Ok(());
+        }
+        self.exec.abort_token(id, "Muse 专用令牌已撤销");
+        self.after_tokens_cleared_if_empty().await?;
+        self.status.send_modify(|_| {});
+        Ok(())
+    }
+
+    pub async fn revoke_all_agent_tokens(&self) -> Result<(), String> {
+        let _update = self.access_update.lock().await;
+        let access = self.access.clone();
+        let logs = self.logs.clone();
+        tokio::task::spawn_blocking(move || {
+            access.revoke_all_agent_tokens()?;
+            logs.runtime_entry("info", "已撤销全部 Muse 专用令牌");
             Ok::<(), String>(())
         })
         .await
-        .map_err(|_| "Muse 文件工具凭证更新未完成".to_string())??;
-        self.exec.abort_all("Muse 专用令牌已变更");
+        .map_err(|_| "撤销 Muse 专用令牌未完成".to_string())??;
+        self.exec.abort_all("Muse 专用令牌已全部撤销");
+        self.after_tokens_cleared_if_empty().await?;
+        self.status.send_modify(|_| {});
+        Ok(())
+    }
+
+    async fn after_tokens_cleared_if_empty(&self) -> Result<(), String> {
         self.reset_agent_public_result();
-        if !enabled && self.initialized.load(Ordering::Relaxed) && !self.api.legacy_api_enabled() {
+        if !self.access.agent_enabled()
+            && self.initialized.load(Ordering::Relaxed)
+            && !self.api.legacy_api_enabled()
+        {
             // 显式落盘关闭状态，避免旧版 token 仍留在磁盘时重启被误判为纯旧版用户。
             let _ = self.update_desktop(|state| {
                 state.legacy_api_enabled = false;
                 Ok(true)
             });
         }
-        if !enabled && !self.connection_configured() && self.desktop_state().desired_enabled {
+        if !self.connection_configured() && self.desktop_state().desired_enabled {
             self.toggle(false)
                 .await
-                .map_err(|error| format!("Muse 文件工具凭证已撤销，暂停连接时遇到问题：{error}"))?;
+                .map_err(|error| format!("Muse 专用令牌已撤销，暂停连接时遇到问题：{error}"))?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub async fn set_agent_access(&self, enabled: bool) -> Result<(), String> {
+        if enabled {
+            let _ = self
+                .create_agent_token(AgentTokenDraft {
+                    note: String::new(),
+                    scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
+                    roots: None,
+                })
+                .await?;
+            Ok(())
+        } else {
+            self.revoke_all_agent_tokens().await
+        }
+    }
+
+    pub(crate) fn notify_client_identity_changed(&self, previous: Option<&str>, current: &str) {
+        let msg = match previous {
+            Some(prev) => format!("Muse 名称已同步更新：{prev} → {current}"),
+            None => format!("Muse 已接入并同步名称：{current}"),
+        };
+        self.logs.runtime_entry("info", &msg);
+        self.status.send_modify(|_| {});
+    }
+
+    pub fn pending_agent_token_secret(&self, id: &str) -> Option<String> {
+        self.access.pending_agent_token_secret(id)
+    }
+
+    pub fn list_authorized_roots(&self) -> Vec<crate::core::access_runtime::AuthorizedFolderNode> {
+        self.access.list_authorized_roots()
+    }
+
+    pub fn list_authorized_subfolders(
+        &self,
+        alias: &str,
+        relative: Option<&str>,
+    ) -> Result<Vec<crate::core::access_runtime::AuthorizedFolderNode>, String> {
+        self.access.list_authorized_subfolders(alias, relative)
+    }
+
+    pub fn validate_openable_folder(&self, raw_path: &str) -> Result<std::path::PathBuf, String> {
+        let extra: Vec<std::path::PathBuf> = self
+            .exec
+            .pending_approvals()
+            .into_iter()
+            .map(|a| std::path::PathBuf::from(a.workspace_path))
+            .collect();
+        self.access.validate_openable_folder(raw_path, &extra)
     }
 
     pub fn legacy_token_path(&self) -> Result<std::path::PathBuf, String> {
@@ -400,28 +575,18 @@ impl ServiceController {
         Ok(())
     }
 
-    pub fn agent_token_path(&self) -> Result<&std::path::Path, String> {
-        if self.access.agent_enabled() {
-            Ok(self.access.agent_token_path())
-        } else {
-            Err("请先启用 Muse 文件工具".into())
-        }
-    }
-
-    pub(crate) fn current_agent_token(&self) -> Result<String, String> {
-        self.access
-            .agent_token()
-            .ok_or_else(|| "请先生成 Muse 专用令牌".into())
-    }
-
-    pub async fn agent_probe_context(&self) -> Result<(String, AccessPolicy), String> {
+    pub(crate) async fn agent_probe_context(
+        &self,
+    ) -> Result<(String, HealthProbeGuard, Option<String>, AccessPolicy), String> {
         let _update = self.access_update.lock().await;
         let policy = self
             .access
             .policy()
             .filter(|_| self.access.agent_ready())
-            .ok_or("请先保存文件授权并生成 Muse 专用令牌")?;
-        Ok((self.current_agent_token()?, policy))
+            .ok_or("请先保存文件授权并创建已启用的 Muse 专用令牌")?;
+        let token_version = self.access.agent_token_version();
+        let (probe_secret, guard) = self.access.begin_health_probe();
+        Ok((probe_secret, guard, token_version, policy))
     }
 
     pub async fn save_file_access(&self, policy: AccessPolicy) -> Result<(), String> {
@@ -650,8 +815,9 @@ impl ServiceController {
     /// 归属探针与当前启用的表面对齐：有 Agent 令牌时探 /agent/v1/health，
     /// 否则仅当旧版 /api 已开启时探 /api/health?compact=1。
     async fn probe_owned(&self, port: u16) -> bool {
-        if let Some(agent_token) = self.access.agent_token() {
-            probe_owned_agent_api(port, &agent_token).await
+        if self.access.agent_enabled() {
+            let (probe_secret, _guard) = self.access.begin_health_probe();
+            probe_owned_agent_api(port, &probe_secret).await
         } else if self.api.legacy_api_enabled() {
             probe_owned_api(port, &self.api.token()).await
         } else {
@@ -1282,7 +1448,12 @@ impl ServiceController {
             let _ = self.stop_locked(&mut runtime).await;
         }
         let access = self.access.clone();
-        let _ = tokio::task::spawn_blocking(move || access.shutdown_index()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            access.clear_pending_secrets();
+            access.flush_token_metadata();
+            access.shutdown_index();
+        })
+        .await;
     }
 
     pub fn prewarm_file_search(&self) {
@@ -1335,14 +1506,14 @@ impl ServiceController {
     pub async fn mark_agent_public_result(
         &self,
         expected: &TunnelStatus,
-        credential: &str,
+        token_version: Option<&str>,
         policy: &AccessPolicy,
         success: bool,
     ) -> Result<(), String> {
         let _update = self.access_update.lock().await;
         if self.access.policy().as_ref() != Some(policy)
             || !self.access.agent_ready()
-            || !token::constant_time_eq(&self.current_agent_token()?, credential)
+            || self.access.agent_token_version().as_deref() != token_version
         {
             return Err("授权或令牌在测试期间已变化，请重新测试".into());
         }
@@ -1519,7 +1690,10 @@ mod tests {
             })
             .await
             .unwrap();
-        controller.set_agent_access(true).await.unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
         let previous = controller
             .save_device_name("笔记本".into(), true)
             .await
@@ -1530,7 +1704,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let agent = controller.access.agent_token().unwrap();
+        let agent = issued.secret;
         let legacy = controller.api.token();
         let port = controller.toggle(true).await.unwrap().api_port;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1644,10 +1818,13 @@ mod tests {
             .await
             .unwrap();
         assert!(!controller.snapshot().connection_configured);
-        controller.set_agent_access(true).await.unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let key = issued.secret;
         assert!(controller.snapshot().connection_configured && controller.snapshot().agent_ready);
         assert!(!profile.token_path().exists());
-        let key = controller.access.agent_token().unwrap();
         let started = controller.toggle(true).await.unwrap();
         assert!(started.api_up);
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1686,7 +1863,10 @@ mod tests {
         assert_eq!(search["hits"][0]["root"], "test-disk");
         assert_eq!(search["hits"][0]["path"], "hello.txt");
 
-        controller.set_agent_access(true).await.unwrap();
+        controller
+            .rotate_agent_token(&issued.token.id)
+            .await
+            .unwrap();
         let obsolete = client
             .get(format!("{origin}/agent/v1/roots"))
             .bearer_auth(&key)
@@ -1694,7 +1874,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(obsolete.status(), reqwest::StatusCode::UNAUTHORIZED);
-        controller.set_agent_access(false).await.unwrap();
+        controller.revoke_all_agent_tokens().await.unwrap();
         assert!(!controller.snapshot().agent_enabled && !controller.status().api_up);
         controller.shutdown().await;
         drop(controller);
@@ -1881,9 +2061,12 @@ mod tests {
                 .await,
             Err("文件权限已变更，请检查后重新保存。".into())
         );
-        controller.set_agent_access(true).await.unwrap();
+        let token = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap()
+            .secret;
         let port = controller.toggle(true).await.unwrap().api_port;
-        let token = controller.current_agent_token().unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let base = format!("http://127.0.0.1:{port}/agent/v1");
         let roots = || {
@@ -2373,7 +2556,8 @@ mod tests {
             .await
             .unwrap();
         controller.set_agent_access(true).await.unwrap();
-        let (credential, policy) = controller.agent_probe_context().await.unwrap();
+        let (_probe_secret, _probe_guard, token_version, policy) =
+            controller.agent_probe_context().await.unwrap();
         let observation = TunnelObservation {
             cloudflare_diagnostic: None,
             configured: true,
@@ -2393,7 +2577,7 @@ mod tests {
             .mark_public_result(&expected, false, "legacy failed")
             .unwrap();
         controller
-            .mark_agent_public_result(&expected, &credential, &policy, true)
+            .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true)
             .await
             .unwrap();
         controller.publish(Health::Up, true, observation, "configured".into(), 1234);
@@ -2405,7 +2589,7 @@ mod tests {
         assert_eq!(controller.status().agent_public_verified, None);
         assert!(
             controller
-                .mark_agent_public_result(&expected, &credential, &policy, true)
+                .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true)
                 .await
                 .is_err()
         );
@@ -2542,12 +2726,17 @@ mod tests {
             policy.roots.insert(alias.into(), path);
         }
         controller.save_file_access(policy.clone()).await.unwrap();
-        controller.set_agent_access(true).await.unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let principal = controller.access.principal_by_id(&issued.token.id).unwrap();
         controller.set_exec_enabled(true).await.unwrap();
         let submit = |alias: &str| {
             controller
                 .exec
                 .submit(
+                    &principal,
                     ExecRequest {
                         root: alias.into(),
                         mode: ExecMode::Cmd,
@@ -2582,22 +2771,34 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            controller.exec.get_job(&pending.job_id).unwrap().status,
+            controller
+                .exec
+                .get_job_for(&principal.token_id, &pending.job_id)
+                .unwrap()
+                .status,
             ExecJobStatus::Denied
         );
         assert_eq!(
-            controller.exec.get_job(&running.job_id).unwrap().status,
+            controller
+                .exec
+                .get_job_for(&principal.token_id, &running.job_id)
+                .unwrap()
+                .status,
             ExecJobStatus::Cancelled
         );
         assert_eq!(
-            controller.exec.get_job(&other.job_id).unwrap().status,
+            controller
+                .exec
+                .get_job_for(&principal.token_id, &other.job_id)
+                .unwrap()
+                .status,
             ExecJobStatus::AwaitingApproval
         );
         assert!(controller.snapshot().exec_sessions.is_empty());
         tokio::time::timeout(Duration::from_secs(10), async {
             while controller
                 .exec
-                .get_job(&running.job_id)
+                .get_job_for(&principal.token_id, &running.job_id)
                 .unwrap()
                 .duration_ms
                 .is_none()
@@ -2634,8 +2835,11 @@ mod tests {
             })
             .await
             .unwrap();
-        controller.set_agent_access(true).await.unwrap();
-        let agent_key = controller.access.agent_token().unwrap();
+        let agent_key = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap()
+            .secret;
         let legacy_key = controller.api.token();
         let port = controller.toggle(true).await.unwrap().api_port;
 
@@ -2818,9 +3022,12 @@ mod tests {
             })
             .await
             .unwrap();
-        controller.set_agent_access(true).await.unwrap();
+        let agent_key = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap()
+            .secret;
         controller.set_exec_enabled(true).await.unwrap();
-        let agent_key = controller.access.agent_token().unwrap();
         let port = controller.toggle(true).await.unwrap().api_port;
 
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -3029,14 +3236,17 @@ mod tests {
         let snap = reopened.snapshot();
         assert!(snap.setup_error.is_none());
         assert!(!snap.fresh_setup && !snap.legacy_api_enabled && snap.legacy_api_can_enable);
-        reopened.set_agent_access(true).await.unwrap();
+        let agent_key = reopened
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap()
+            .secret;
         let started = reopened.toggle(true).await.unwrap();
         assert!(started.api_up);
 
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let origin = format!("http://127.0.0.1:{}", started.api_port);
-        let agent_key = reopened.access.agent_token().unwrap();
         assert_eq!(
             client
                 .get(format!("{origin}/agent/v1/roots"))
@@ -3197,5 +3407,195 @@ mod tests {
 
         std::fs::remove_dir_all(legacy_home).unwrap();
         std::fs::remove_dir_all(agent_home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn multi_token_exec_isolates_jobs_sessions_and_single_token_revocation() {
+        use crate::core::agent_tokens::AgentTokenScopes;
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let project = home.join("files/team-proj");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+
+        let tok_a = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "backend".into(),
+                scopes: AgentTokenScopes::default(),
+                roots: None,
+            })
+            .await
+            .unwrap();
+        let tok_b = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "frontend".into(),
+                scopes: AgentTokenScopes::default(),
+                roots: None,
+            })
+            .await
+            .unwrap();
+        let tok_no_exec = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "reviewer".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: false,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // Sync Muse name for Token A
+        assert_eq!(
+            client
+                .post(format!("{origin}/agent/v1/client/identity"))
+                .bearer_auth(&tok_a.secret)
+                .json(&json!({"name": "BackendMuse"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+
+        // 1) Token with exec=false is rejected 403
+        assert_eq!(
+            client
+                .post(format!("{origin}/agent/v1/exec"))
+                .bearer_auth(&tok_no_exec.secret)
+                .json(&json!({
+                    "root": "work",
+                    "cwd": "team-proj",
+                    "mode": "cmd",
+                    "command": "echo hi",
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+
+        // 2) Token A submits Session-tier command -> 202 awaiting_approval with requester identity
+        let sub_a: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok_a.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "team-proj",
+                "mode": "cmd",
+                "command": "echo from-a",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let job_a = sub_a["job_id"].as_str().unwrap().to_owned();
+        let approvals = controller.snapshot().pending_approvals;
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].token_id, tok_a.token.id);
+        assert_eq!(approvals[0].muse_name.as_deref(), Some("BackendMuse"));
+        assert_eq!(approvals[0].token_note, "backend");
+
+        // 3) Token B cannot read or cancel Token A's job (404)
+        assert_eq!(
+            client
+                .get(format!("{origin}/agent/v1/exec/{job_a}"))
+                .bearer_auth(&tok_b.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .post(format!("{origin}/agent/v1/exec/{job_a}/cancel"))
+                .bearer_auth(&tok_b.secret)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+
+        // 4) Approve Token A with AllowSession -> Token B still requires approval in same workspace
+        controller
+            .resolve_exec_approval(&approvals[0].id, ApprovalDecision::AllowSession)
+            .unwrap();
+        let sub_b: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok_b.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "team-proj",
+                "mode": "cmd",
+                "command": "echo from-b",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub_b["status"], "awaiting_approval");
+        let job_b = sub_b["job_id"].as_str().unwrap().to_owned();
+
+        // 5) Revoking Token A only clears Token A's session & does NOT affect Token B's pending approval
+        controller
+            .revoke_agent_token(&tok_a.token.id)
+            .await
+            .unwrap();
+        assert!(controller.snapshot().exec_sessions.is_empty());
+        assert_eq!(controller.snapshot().pending_approvals.len(), 1);
+        assert_eq!(
+            controller.snapshot().pending_approvals[0].token_id,
+            tok_b.token.id
+        );
+        let status_b: Value = client
+            .get(format!("{origin}/agent/v1/exec/{job_b}"))
+            .bearer_auth(&tok_b.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status_b["status"], "awaiting_approval");
+
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

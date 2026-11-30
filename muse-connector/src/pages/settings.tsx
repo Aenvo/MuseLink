@@ -8,7 +8,6 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import LogExportDialog from "@/components/log-export-dialog";
 import type { Confirmation } from "@/components/feedback";
-import { hasFileGrant } from "@/lib/agent-setup";
 import type { Language } from "@/lib/i18n";
 import { formatBytes, type BridgeModel, type IndexStatus } from "@/lib/use-bridge";
 
@@ -26,9 +25,11 @@ const indexLabels = {
 export default function Settings({
   bridge,
   confirm,
+  onManageTokens,
 }: {
   bridge: BridgeModel;
   confirm: (value: Confirmation) => void;
+  onManageTokens: () => void;
 }) {
   const { language, t } = useLanguage();
   const { snapshot: s, busy, run } = bridge;
@@ -43,7 +44,7 @@ export default function Settings({
   const canClearIndex = (savedSearch || (indexStatus.bytes ?? 0) > 0 || indexStatus.state === "clear_failed")
     && indexStatus.state !== "cleared" && indexStatus.state !== "clearing";
   const canRebuildIndex = indexStatus.state === "cleared" && savedSearch;
-  const canRotateToken = s.agent_enabled && hasFileGrant(policy) && !s.setup_error;
+  const tokenCount = s.agent_tokens.length;
   const legacyApiEnabled = s.legacy_api_enabled;
   const canToggleLegacyApi = legacyApiEnabled || s.legacy_api_can_enable;
 
@@ -216,7 +217,9 @@ export default function Settings({
             <div className="flex min-w-0 flex-col gap-1">
               <p className="text-sm font-medium text-foreground">{t("本机令牌")}</p>
               <p className="text-caption text-muted-foreground">
-                {s.agent_enabled ? t("用于和 Muse 连接的专属密钥") : t("用于和 Muse 连接的专属密钥（尚未生成）")}
+                {tokenCount > 0
+                  ? t("已创建 {0} 个 Muse 专用令牌（本机仅保存哈希）", tokenCount)
+                  : t("用于和 Muse 连接的专属密钥（尚未创建）")}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -224,38 +227,25 @@ export default function Settings({
                 variant="ghost"
                 size="sm"
                 className="text-status-error hover:text-status-error"
-                disabled={!!busy || !s.agent_enabled}
+                disabled={!!busy || tokenCount === 0}
                 onClick={() => confirm({
-                  title: t("撤销 Muse 专用令牌？"),
+                  title: t("撤销全部 Muse 专用令牌？"),
                   description: legacyApiEnabled
-                    ? t("现有 Muse 文件工具的令牌会立即失效。文件权限及旧版 File Bridge 连接仍可单独管理。")
-                    : t("现有 Muse 文件工具的令牌会立即失效。已保存的文件权限不会被删除。"),
-                  action: t("撤销令牌"),
-                  execute: async () => (await run(t("正在撤销 Muse 专用令牌"), "set_agent_access", { enabled: false }, t("Muse 专用令牌已撤销"))).ok,
+                    ? t("所有已创建的 Muse 专用令牌会立即失效。文件权限及旧版 File Bridge 连接仍可单独管理。")
+                    : t("所有已创建的 Muse 专用令牌会立即失效。已保存的文件权限不会被删除。"),
+                  action: t("撤销全部令牌"),
+                  execute: async () => (await run(t("正在撤销全部 Muse 专用令牌"), "revoke_all_agent_tokens", undefined, t("已撤销全部 Muse 专用令牌"))).ok,
                 })}
               >
-                {t("撤销令牌")}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!!busy || !canRotateToken}
-                onClick={() => confirm({
-                  title: t("轮换 Muse 专用令牌？"),
-                  description: t("当前 Muse 专用令牌会立刻失效。轮换后请更新 Muse 安全卡片中的令牌。"),
-                  action: t("轮换令牌"),
-                  execute: async () => (await run(t("正在轮换 Muse 专用令牌"), "set_agent_access", { enabled: true }, t("Muse 专用令牌已轮换"))).ok,
-                })}
-              >
-                {t("轮换令牌")}
+                {t("撤销全部")}
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!!busy || !s.agent_enabled}
-                onClick={() => void run(t("正在定位令牌文件"), "open_agent_token", undefined, undefined, false)}
+                disabled={!!busy}
+                onClick={onManageTokens}
               >
-                {t("打开目录")}
+                {t("管理令牌")}
               </Button>
             </div>
           </div>

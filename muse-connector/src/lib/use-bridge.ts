@@ -38,10 +38,53 @@ export type DeviceNameUpdate = { id: string; pending: boolean };
 export type ExecMode = "direct" | "powershell" | "cmd";
 export type RiskTier = "auto" | "session" | "always";
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
+export interface AgentTokenScopes {
+  search: boolean;
+  read: boolean;
+  write: boolean;
+  exec: boolean;
+}
+export interface AgentTokenView {
+  id: string;
+  muse_name: string | null;
+  previous_muse_name: string | null;
+  muse_name_updated_at: string | null;
+  note: string;
+  token_hint: string;
+  enabled: boolean;
+  scopes: AgentTokenScopes;
+  roots: string[] | null;
+  created_at: string;
+  last_used_at: string | null;
+  effective_search: boolean;
+  effective_read: boolean;
+  effective_write: boolean;
+  effective_exec: boolean;
+  effective_roots: string[];
+  has_effective_grant: boolean;
+  has_pending_secret: boolean;
+}
+export interface AuthorizedFolderNode {
+  name: string;
+  alias: string;
+  relative: string;
+  scope: string;
+  path: string;
+  has_children: boolean;
+}
+export interface IssuedAgentToken {
+  token: AgentTokenView;
+  secret: string;
+}
 export interface ApprovalView {
   id: string;
   job_id: string;
   kind: string;
+  token_id: string;
+  muse_name: string | null;
+  previous_muse_name: string | null;
+  token_note: string;
+  token_hint: string;
   tier: RiskTier;
   allow_session: boolean;
   root: string;
@@ -56,6 +99,8 @@ export interface ApprovalView {
   expires_at_ms: number;
 }
 export interface SessionGrantView {
+  token_id: string;
+  token_label: string;
   workspace_path: string;
   expires_at_ms: number;
 }
@@ -70,6 +115,7 @@ export interface Snapshot {
   agent_enabled: boolean;
   agent_ready: boolean;
   agent_token_version?: string | null;
+  agent_tokens: AgentTokenView[];
   exec_supported: boolean;
   exec_enabled: boolean;
   exec_available: boolean;

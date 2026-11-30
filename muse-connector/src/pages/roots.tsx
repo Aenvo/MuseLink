@@ -75,19 +75,28 @@ export default function Roots({
                   />
                 </div>
                 {execEnabled && execSessions.length > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-                    <span className="text-caption text-muted-foreground">
-                      {t("本会话已免打扰放行 {0} 个项目目录", execSessions.length)}
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="text-status-error hover:text-status-error"
-                      disabled={busy}
-                      onClick={() => void bridge.run(t("正在收回会话授权"), "revoke_exec_sessions", undefined, t("已收回所有项目会话执行授权"))}
-                    >
-                      {t("收回会话授权")}
-                    </Button>
+                  <div className="flex flex-col gap-2 border-t pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-caption text-muted-foreground">
+                        {t("本会话已免打扰放行 {0} 项（按 Muse 令牌隔离）", execSessions.length)}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-status-error hover:text-status-error"
+                        disabled={busy}
+                        onClick={() => void bridge.run(t("正在收回会话授权"), "revoke_exec_sessions", undefined, t("已收回所有项目会话执行授权"))}
+                      >
+                        {t("收回会话授权")}
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {execSessions.map((session) => (
+                        <Badge key={`${session.token_id}:${session.workspace_path}`} variant="outline" className="max-w-full truncate">
+                          {session.token_label} · {session.workspace_path}
+                        </Badge>
+                      ))}
+                    </div>
                   </div>
                 ) : null}
               </div>

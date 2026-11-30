@@ -44,9 +44,12 @@ export function parseLog(record: LogRecord): ParsedLog {
     const object = JSON.parse(record.text) as Record<string, unknown>;
     const time = typeof object.ts === "string" ? object.ts : null;
     const timeMs = time ? Date.parse(time) : NaN;
+    const tokenPrefix = typeof object.token_name === "string" && object.token_name.trim()
+      ? `[${object.token_name.trim()}]`
+      : null;
     return {
       record, time, timeMs, searchText, object,
-      summary: [object.method, object.endpoint, object.root, object.path, object.message].filter(Boolean).join(" "),
+      summary: [tokenPrefix, object.method, object.endpoint, object.root, object.path, object.message].filter(Boolean).join(" "),
       code: String(object.code ?? object.level ?? "—"),
     };
   } catch {
@@ -92,13 +95,15 @@ function formatExportContent(rows: ParsedLog[], format: ExportFormat, includeKin
       );
     }).join("\n") + (rows.length ? "\n" : "");
   }
-  const header = ["ts", "kind", "result", "method", "endpoint", "root", "path", "message", "bytes", "persisted"];
+  const header = ["ts", "kind", "token_name", "actor", "result", "method", "endpoint", "root", "path", "message", "bytes", "persisted"];
   const lines = [header.join(",")];
   for (const entry of rows) {
     const obj = entry.object;
     lines.push([
       entry.time ?? "",
       entry.record.kind,
+      obj?.token_name ?? "",
+      obj?.actor ?? "",
       entry.code,
       obj?.method ?? "",
       obj?.endpoint ?? "",

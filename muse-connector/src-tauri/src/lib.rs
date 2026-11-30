@@ -109,8 +109,34 @@ async fn rebuild_search_index(state: tauri::State<'_, Services>) -> Result<(), S
     state.rebuild_search_index().await
 }
 #[tauri::command]
-async fn set_agent_access(enabled: bool, state: tauri::State<'_, Services>) -> Result<(), String> {
-    state.set_agent_access(enabled).await
+async fn create_agent_token(
+    draft: core::agent_tokens::AgentTokenDraft,
+    state: tauri::State<'_, Services>,
+) -> Result<core::agent_tokens::IssuedAgentToken, String> {
+    state.create_agent_token(draft).await
+}
+#[tauri::command]
+async fn update_agent_token(
+    id: String,
+    update: core::agent_tokens::AgentTokenUpdate,
+    state: tauri::State<'_, Services>,
+) -> Result<core::agent_tokens::AgentTokenView, String> {
+    state.update_agent_token(&id, update).await
+}
+#[tauri::command]
+async fn rotate_agent_token(
+    id: String,
+    state: tauri::State<'_, Services>,
+) -> Result<core::agent_tokens::IssuedAgentToken, String> {
+    state.rotate_agent_token(&id).await
+}
+#[tauri::command]
+async fn revoke_agent_token(id: String, state: tauri::State<'_, Services>) -> Result<(), String> {
+    state.revoke_agent_token(&id).await
+}
+#[tauri::command]
+async fn revoke_all_agent_tokens(state: tauri::State<'_, Services>) -> Result<(), String> {
+    state.revoke_all_agent_tokens().await
 }
 #[tauri::command]
 async fn set_exec_enabled(enabled: bool, state: tauri::State<'_, Services>) -> Result<(), String> {
@@ -136,15 +162,6 @@ fn revoke_exec_sessions(state: tauri::State<'_, Services>) {
     state.revoke_exec_sessions();
 }
 #[tauri::command]
-fn open_agent_token(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Services>,
-) -> Result<(), String> {
-    app.opener()
-        .reveal_item_in_dir(state.agent_token_path()?)
-        .map_err(|_| "无法找到本机 Muse 文件工具令牌".into())
-}
-#[tauri::command]
 fn open_legacy_token(
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
@@ -154,21 +171,86 @@ fn open_legacy_token(
         .map_err(|_| "无法找到旧版文件令牌".into())
 }
 #[tauri::command]
-fn copy_agent_token(
+fn copy_secret_text(window: tauri::WebviewWindow, secret: String) -> Result<(), String> {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return Err("无效的密钥内容".into());
+    }
+    copy_secret_to_window(&window, trimmed)
+}
+#[tauri::command]
+fn copy_pending_agent_token(
+    id: String,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Services>,
 ) -> Result<(), String> {
-    let secret = state.current_agent_token()?;
+    let secret = state
+        .pending_agent_token_secret(&id)
+        .ok_or("该令牌明文已清除（Muse 已首次连入或软件已重启）；如需重新获取，请轮换此令牌")?;
+    copy_secret_to_window(&window, &secret)
+}
+fn copy_secret_to_window(window: &tauri::WebviewWindow, secret: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|_| "无法读取连接器窗口")?;
-        clipboard::copy_secret(owner.0, &secret).map_err(str::to_owned)
+        clipboard::copy_secret(owner.0, secret).map_err(str::to_owned)
     }
     #[cfg(not(windows))]
     {
         let _ = window;
-        clipboard::copy_secret(&secret).map_err(str::to_owned)
+        clipboard::copy_secret(secret).map_err(str::to_owned)
     }
+}
+#[tauri::command]
+async fn list_authorized_roots(
+    state: tauri::State<'_, Services>,
+) -> Result<Vec<core::access_runtime::AuthorizedFolderNode>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || svc.list_authorized_roots())
+        .await
+        .map_err(|_| "读取已授权目录列表未完成".to_string())
+}
+#[tauri::command]
+async fn list_authorized_subfolders(
+    alias: String,
+    relative: Option<String>,
+    state: tauri::State<'_, Services>,
+) -> Result<Vec<core::access_runtime::AuthorizedFolderNode>, String> {
+    let svc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        svc.list_authorized_subfolders(&alias, relative.as_deref())
+    })
+    .await
+    .map_err(|_| "读取子目录列表未完成".to_string())?
+}
+#[tauri::command]
+fn open_authorized_folder(
+    path: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Services>,
+) -> Result<(), String> {
+    let target = state.validate_openable_folder(&path)?;
+    // Strip Windows verbatim prefix before handing path to OS shell / Explorer.
+    let display = {
+        let raw = target.to_string_lossy();
+        #[cfg(windows)]
+        {
+            if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{stripped}")
+            } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+                stripped.to_owned()
+            } else {
+                raw.into_owned()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            raw.into_owned()
+        }
+    };
+    app.opener()
+        .open_path(display, None::<&str>)
+        .map_err(|_| "无法在文件管理器中打开该目录".into())
 }
 #[tauri::command]
 async fn search_local_files(
@@ -648,7 +730,7 @@ async fn test_public_connection(
         None
     };
     let (route, credential) = match &agent_context {
-        Some((token, _)) => ("/agent/v1/health", token.clone()),
+        Some((probe_secret, _, _, _)) => ("/agent/v1/health", probe_secret.clone()),
         None => ("/api/health?compact=1", state.api.token()),
     };
     let endpoint = parsed.join(route).map_err(|_| {
@@ -717,9 +799,10 @@ async fn test_public_connection(
         Ok(())
     }
     .await;
-    if let Some((token, policy)) = agent_context {
+    if let Some((_probe_secret, probe_guard, token_version, policy)) = agent_context {
+        drop(probe_guard);
         state
-            .mark_agent_public_result(&status, &token, &policy, result.is_ok())
+            .mark_agent_public_result(&status, token_version.as_deref(), &policy, result.is_ok())
             .await?;
         return result
             .map(|()| {
@@ -952,14 +1035,21 @@ pub fn run() {
             list_local_disks,
             clear_search_index,
             rebuild_search_index,
-            set_agent_access,
+            create_agent_token,
+            update_agent_token,
+            rotate_agent_token,
+            revoke_agent_token,
+            revoke_all_agent_tokens,
             set_exec_enabled,
             set_legacy_api_enabled,
             resolve_exec_approval,
             revoke_exec_sessions,
-            open_agent_token,
             open_legacy_token,
-            copy_agent_token,
+            copy_secret_text,
+            copy_pending_agent_token,
+            list_authorized_roots,
+            list_authorized_subfolders,
+            open_authorized_folder,
             search_local_files,
             cancel_local_file_search,
             save_provider,

@@ -6,11 +6,12 @@ import DeviceNameField from "@/components/device-name-field";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { providerToolAvailable, publicAddress, readSetupVerification, saveSetupVerification, setupRootTarget, type SetupVerification } from "@/lib/setup-progress";
-import { accessPolicyKey, agentCredentialIssue, agentTrial, connectorBrief, hasFileGrant } from "@/lib/agent-setup";
-import { providerLabels, type BridgeModel, type Snapshot } from "@/lib/use-bridge";
+import { accessPolicyKey, agentCredentialIssue, agentTrial, connectorBrief, hasFileGrant, tokenCapabilities } from "@/lib/agent-setup";
+import { providerLabels, type BridgeModel, type IssuedAgentToken, type Snapshot } from "@/lib/use-bridge";
 import type { DeviceNameModel } from "@/lib/use-device-name";
 import { cn } from "@/lib/utils";
 
@@ -58,8 +59,12 @@ export default function SetupGuide({
   const [credentialError, setCredentialError] = useState<{ scope: string | null; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [showTailscaleHelp, setShowTailscaleHelp] = useState(false);
-  const { desktop, status, file_access: policy, agent_token_version: tokenVersion } = snapshot;
-  const trial = agentTrial(t, policy, selectedAlias);
+  const [firstTokenNote, setFirstTokenNote] = useState("");
+  const [ephemeralSecret, setEphemeralSecret] = useState<{ tokenId: string; secret: string } | null>(null);
+  const { desktop, status, file_access: policy, agent_token_version: tokenVersion, agent_tokens: tokens } = snapshot;
+  const primaryToken = tokens.find(item => item.enabled) ?? tokens[0] ?? null;
+  const activeSecret = ephemeralSecret && primaryToken && ephemeralSecret.tokenId === primaryToken.id ? ephemeralSecret.secret : null;
+  const trial = agentTrial(t, policy, selectedAlias, primaryToken);
   const { aliases, alias } = trial;
   const accessReady = hasFileGrant(policy) && !snapshot.setup_error;
   const agentReady = accessReady && snapshot.agent_ready;
@@ -92,7 +97,16 @@ export default function SetupGuide({
   const busy = !!bridge.busy;
   const waiting = status.health === "Starting" || status.health === "Stopping";
   const installed = providerToolAvailable(snapshot);
-  const instructions = address && deviceName.canCopy ? connectorBrief(language, address, trial.instruction, deviceName.saved, snapshot.exec_available) : null;
+  const instructions = address && deviceName.canCopy
+    ? connectorBrief(
+      language,
+      address,
+      trial.instruction,
+      deviceName.saved,
+      primaryToken ? tokenCapabilities(primaryToken) : snapshot.exec_available,
+      primaryToken?.note ?? "",
+    )
+    : null;
 
   useEffect(() => setCopied(null), [deviceName.saved]);
 
@@ -179,12 +193,73 @@ export default function SetupGuide({
   };
   const issueToken = () => {
     const issue = agentCredentialIssue(t);
-    confirm({ title: issue.title, description: issue.description, action: issue.action,
-      execute: async () => (await bridge.run(issue.busy, "set_agent_access", { enabled: true }, issue.done)).ok });
+    const defaultScopes = {
+      search: !!policy && policy.search !== "off",
+      read: !!policy && policy.read !== "off",
+      write: !!policy && policy.write !== "off",
+      exec: !!snapshot.exec_supported && !!desktop.exec_enabled,
+    };
+    const scopes = defaultScopes.search || defaultScopes.read || defaultScopes.write || defaultScopes.exec
+      ? defaultScopes
+      : { search: true, read: true, write: false, exec: false };
+    confirm({
+      title: issue.title,
+      description: issue.description,
+      action: issue.action,
+      execute: async () => {
+        const result = await bridge.run<IssuedAgentToken>(
+          issue.busy,
+          "create_agent_token",
+          { draft: { note: firstTokenNote.trim(), scopes, roots: null } },
+          issue.done,
+        );
+        if (result.ok) {
+          setFirstTokenNote("");
+          setEphemeralSecret({ tokenId: result.data.token.id, secret: result.data.secret });
+        }
+        return result.ok;
+      },
+    });
   };
+  const rotateGuideToken = () => {
+    if (!primaryToken) return;
+    confirm({
+      title: t("轮换并重新获取专用令牌？"),
+      description: t("本机仅保存令牌哈希。轮换后旧令牌立即失效，新明文将在本页临时保留供安全复制。"),
+      action: t("轮换令牌"),
+      execute: async () => {
+        const result = await bridge.run<IssuedAgentToken>(
+          t("正在轮换专用令牌"),
+          "rotate_agent_token",
+          { id: primaryToken.id },
+          t("已生成新专用令牌，请立即安全复制"),
+        );
+        if (result.ok) {
+          setEphemeralSecret({ tokenId: result.data.token.id, secret: result.data.secret });
+        }
+        return result.ok;
+      },
+    });
+  };
+  const canCopyToken = !!activeSecret || !!primaryToken?.has_pending_secret;
   const copyToken = async () => {
+    if (!canCopyToken || !primaryToken) return;
     setCredentialError(null);
-    const result = await bridge.run(t("正在复制专用令牌"), "copy_agent_token", undefined, t("令牌已复制，请粘贴到 Muse 安全卡片"), false);
+    const result = activeSecret
+      ? await bridge.run(
+        t("正在复制专用令牌"),
+        "copy_secret_text",
+        { secret: activeSecret },
+        t("令牌已复制，请粘贴到 Muse 安全卡片"),
+        false,
+      )
+      : await bridge.run(
+        t("正在复制专用令牌"),
+        "copy_pending_agent_token",
+        { id: primaryToken.id },
+        t("令牌已复制，请粘贴到 Muse 安全卡片"),
+        false,
+      );
     if (!result.ok) setCredentialError({ scope, message: result.error });
   };
   const next = (read: boolean) => {
@@ -192,6 +267,7 @@ export default function SetupGuide({
     const value = { scope, alias, address, read };
     saveSetupVerification(verificationKey, value);
     setVerification(value);
+    if (read) setEphemeralSecret(null);
     setReview(null);
     focusNext.current = true;
   };
@@ -216,7 +292,20 @@ export default function SetupGuide({
       : <Button size="sm" onClick={() => { onNavigate("roots", "setup-file-access"); onCollapse(); }}>{t("去设置文件权限")}<ArrowRight data-icon="inline-end" /></Button>;
   } else if (active === 1) {
     if (!agentReady) {
-      content = <p>{t("文件授权已保存。生成 Muse 专用令牌后，就可以准备连接。搜索索引在后台建立，你可以继续配置。")}</p>;
+      content = <>
+        <p>{t("文件授权已保存。为首个 Muse 生成专用令牌后，即可准备连接；后续可在「连接」页为更多 Muse 分别创建独立令牌。")}</p>
+        <Field className="gap-1.5">
+          <FieldLabel htmlFor="setup-first-token-note">{t("Muse 备注（选填）")}</FieldLabel>
+          <Input
+            id="setup-first-token-note"
+            value={firstTokenNote}
+            maxLength={48}
+            autoComplete="off"
+            placeholder={t("例如：主力助手")}
+            onChange={(event) => setFirstTokenNote(event.target.value)}
+          />
+        </Field>
+      </>;
       action = <Button size="sm" disabled={busy} onClick={issueToken}>{t("生成 Muse 专用令牌")}</Button>;
     } else if (development) {
       content = <p>{localReady
@@ -273,7 +362,7 @@ export default function SetupGuide({
     const showCredentialActions = !!instructions && (!!copyState || handedOff);
     content = <>
       <DeviceNameField id="setup-device-name" deviceName={deviceName} />
-      <p>{t("把接入说明发给 Muse。打开 Muse 发来的安全卡片，再复制并粘贴专用令牌。")}</p>
+      <p>{t("把接入说明发给 Muse。打开 Muse 发来的安全卡片，再复制并粘贴专用令牌。Muse 首次接入后会自动同步名称到「连接」页。")}</p>
       {aliasPicker}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
         <Button
@@ -282,14 +371,26 @@ export default function SetupGuide({
           disabled={busy || !instructions}
           onClick={() => void copyInstructions()}
         >
-          <Clipboard data-icon="inline-start" />
-          {showCredentialActions ? t("重新复制说明") : t("复制接入说明")}
+          {copyState?.ok ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
+          {copyState?.ok ? t("说明已复制") : showCredentialActions ? t("重新复制说明") : t("复制接入说明")}
         </Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void copyToken()}>
-          <Copy data-icon="inline-start" />
-          {t("复制专用令牌")}
-        </Button>
+        {canCopyToken ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void copyToken()}>
+            <Copy data-icon="inline-start" />
+            {t("复制专用令牌")}
+          </Button>
+        ) : primaryToken ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={rotateGuideToken}>
+            <RefreshCw data-icon="inline-start" />
+            {t("轮换并获取新令牌")}
+          </Button>
+        ) : null}
       </div>
+      {!canCopyToken && primaryToken ? (
+        <p className="text-caption text-muted-foreground">
+          {t("本机仅保存令牌哈希，重启或首次连入后无法再复制旧明文。若尚未填写到 Muse，可点上方按钮轮换获取新令牌。")}
+        </p>
+      ) : null}
       {copyState ? copyState.ok
         ? <p role="status">{t("已复制，可以发给 Muse。")}</p>
         : <div className="flex flex-col gap-2">
@@ -308,7 +409,7 @@ export default function SetupGuide({
       {handedOff ? t("查看试用") : t("已填写，继续")}
     </Button>;
   } else if (readConfirmed) {
-    content = <p role="status" className="text-foreground">{t("已在 Muse 完成首次试用。")}</p>;
+    content = <p role="status" className="text-foreground">{t("已在 Muse 完成首次试用。后续可在「连接」页为更多 Muse 分别创建独立令牌与权限范围。")}</p>;
     action = <Button size="sm" onClick={collapse}>{t("收起引导")}</Button>;
   } else {
     content = <>

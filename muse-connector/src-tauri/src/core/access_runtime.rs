@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,24 +6,31 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
 use super::access::{
     AccessPolicy, ERR_NOT_AUTHORIZED, GrantScope, Operation, ScopeMode, fixed_local_roots,
     protected_path, reject_reparse_ancestors,
 };
+use super::agent_tokens::{
+    self, AGENT_TOKENS_FILE, AgentPrincipal, AgentTokenDraft, AgentTokenRecord, AgentTokenUpdate,
+    AgentTokenView, ClientIdentityResult, IdentityRateLimiter, IdentityUpdateError,
+    IssuedAgentToken, LEGACY_AGENT_TOKEN_FILE, LoadedAgentToken, MAX_AGENT_TOKENS,
+};
+use super::audit::now_iso;
 use super::config::BridgeConfig;
 use super::search::{SearchError, SearchIndex, SearchRequest, SearchResponse};
 use super::token;
 use crate::profile::RuntimeProfile;
 
 const VERSION: u32 = 1;
-const AGENT_TOKEN_FILE: &str = "agent-token";
-const AGENT_TOKEN_PREFIX: &str = "mfa_";
 const INDEX_MARKER: &str = "search-index-state";
+const LAST_USED_FLUSH_INTERVAL: Duration = Duration::from_secs(60);
+const HEALTH_PROBE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -67,9 +74,25 @@ struct AccessSettings {
 struct ActiveAccess {
     policy: Option<AccessPolicy>,
     preserve_legacy_read_only: bool,
-    agent_token: Option<String>,
+    tokens: Vec<LoadedAgentToken>,
+    tokens_version: u64,
     blocked: bool,
     cancel: Arc<AtomicBool>,
+}
+
+pub(crate) struct HealthProbeGuard {
+    access: Arc<AccessRuntime>,
+    digest: [u8; 32],
+}
+
+impl Drop for HealthProbeGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.access.health_probe.lock()
+            && guard.as_ref().is_some_and(|(d, _)| *d == self.digest)
+        {
+            *guard = None;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -87,14 +110,29 @@ pub(crate) struct AgentDesktopLocation {
     pub absolute_path: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthorizedFolderNode {
+    pub name: String,
+    pub alias: String,
+    pub relative: String,
+    pub scope: String,
+    pub path: String,
+    pub has_children: bool,
+}
+
 pub(crate) struct AccessRuntime {
     settings_path: PathBuf,
-    agent_token_path: PathBuf,
+    agent_tokens_path: PathBuf,
     protected: Vec<PathBuf>,
     write_protected: Vec<PathBuf>,
     search_excluded: Vec<PathBuf>,
     development_home: Option<PathBuf>,
     active: RwLock<ActiveAccess>,
+    last_used_flush: Mutex<Option<Instant>>,
+    health_probe: Mutex<Option<([u8; 32], Instant)>>,
+    identity_rate: Mutex<IdentityRateLimiter>,
+    migrated_legacy_secret: Mutex<Option<String>>,
+    pending_secrets: Mutex<HashMap<String, String>>,
     index: Arc<SearchIndex>,
     scoped_indexes: Mutex<VecDeque<(PathBuf, Arc<SearchIndex>)>>,
     scoped_cache: PathBuf,
@@ -128,21 +166,52 @@ impl AccessRuntime {
     pub(crate) fn open(profile: &RuntimeProfile) -> (Arc<Self>, Option<String>) {
         let settings_path = profile.home.join("file-access.json");
         let cache_path = profile.home.join("file-name-index.json");
-        let agent_token_path = profile.home.join(AGENT_TOKEN_FILE);
-        let (agent_token, credential_error) = match load_agent_token(&agent_token_path) {
-            Ok(key) => (Some(key), None),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
-            Err(_) => (
-                None,
-                Some("无法安全读取 Agent 令牌，请检查凭证文件和目录权限".to_string()),
-            ),
-        };
+        let agent_tokens_path = profile.home.join(AGENT_TOKENS_FILE);
+        let legacy_agent_token_path = profile.home.join(LEGACY_AGENT_TOKEN_FILE);
+        let (tokens, migrated_legacy_secret, credential_error) =
+            match agent_tokens::load_store(&agent_tokens_path) {
+                Ok(loaded) => (loaded, None, None),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    match agent_tokens::load_legacy_token(&legacy_agent_token_path) {
+                        Ok(legacy_secret) => {
+                            let migrated = agent_tokens::migrate_legacy_record(&legacy_secret);
+                            let list = vec![migrated];
+                            match agent_tokens::save_store(&agent_tokens_path, &list) {
+                                Ok(()) => {
+                                    let _ = std::fs::remove_file(&legacy_agent_token_path);
+                                    (list, Some(legacy_secret), None)
+                                }
+                                Err(_) => (
+                                    Vec::new(),
+                                    None,
+                                    Some(
+                                        "无法迁移旧版 Agent 令牌，请检查凭证文件和目录权限"
+                                            .to_string(),
+                                    ),
+                                ),
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None, None),
+                        Err(_) => (
+                            Vec::new(),
+                            None,
+                            Some("无法安全读取 Agent 令牌，请检查凭证文件和目录权限".to_string()),
+                        ),
+                    }
+                }
+                Err(_) => (
+                    Vec::new(),
+                    None,
+                    Some("无法安全读取 Agent 令牌，请检查凭证文件和目录权限".to_string()),
+                ),
+            };
         let development_home = profile.is_development().then(|| profile.home.clone());
         let (protected, write_protected, search_excluded) = if development_home.is_some() {
             let protected: Vec<PathBuf> = [
                 "config.json",
                 "token",
-                AGENT_TOKEN_FILE,
+                LEGACY_AGENT_TOKEN_FILE,
+                AGENT_TOKENS_FILE,
                 "desktop-state.json",
                 "file-access.json",
                 "file-name-index.json",
@@ -182,10 +251,11 @@ impl AccessRuntime {
             Err(_) => (None, false, Some("无法读取本机文件授权配置".into())),
         };
         let error = error.or(credential_error);
+        let initial_version = if tokens.is_empty() { 0 } else { 1 };
         (
             Arc::new(Self {
                 settings_path,
-                agent_token_path,
+                agent_tokens_path,
                 protected,
                 write_protected,
                 search_excluded,
@@ -193,10 +263,16 @@ impl AccessRuntime {
                 active: RwLock::new(ActiveAccess {
                     policy,
                     preserve_legacy_read_only,
-                    agent_token,
+                    tokens,
+                    tokens_version: initial_version,
                     blocked: error.is_some(),
                     cancel: Arc::new(AtomicBool::new(false)),
                 }),
+                last_used_flush: Mutex::new(None),
+                health_probe: Mutex::new(None),
+                identity_rate: Mutex::new(IdentityRateLimiter::default()),
+                migrated_legacy_secret: Mutex::new(migrated_legacy_secret),
+                pending_secrets: Mutex::new(HashMap::new()),
                 index: Arc::new(SearchIndex::new(cache_path)),
                 scoped_indexes: Mutex::new(VecDeque::new()),
                 scoped_cache: profile.home.join("search-indexes"),
@@ -221,6 +297,10 @@ impl AccessRuntime {
         )
     }
 
+    pub(crate) fn take_migrated_legacy_secret(&self) -> Option<String> {
+        self.migrated_legacy_secret.lock().unwrap().take()
+    }
+
     fn load_settings(path: &Path) -> io::Result<AccessSettings> {
         let raw = std::fs::read_to_string(path)?;
         let settings: AccessSettings =
@@ -236,58 +316,502 @@ impl AccessRuntime {
     }
 
     pub(crate) fn agent_enabled(&self) -> bool {
-        self.active.read().unwrap().agent_token.is_some()
+        !self.active.read().unwrap().tokens.is_empty()
     }
 
     pub(crate) fn agent_ready(&self) -> bool {
         let active = self.active.read().unwrap();
-        active.agent_token.is_some() && active.policy.as_ref().is_some_and(has_agent_grant)
+        let Some(policy) = active.policy.as_ref() else {
+            return false;
+        };
+        if !has_agent_grant(policy) {
+            return false;
+        }
+        active.tokens.iter().any(|item| {
+            item.record.enabled && self.token_has_effective_grant_locked(policy, &item.record)
+        })
     }
 
-    pub(crate) fn agent_token(&self) -> Option<String> {
-        self.active.read().unwrap().agent_token.clone()
+    #[cfg(test)]
+    pub(crate) fn agent_tokens_path(&self) -> &Path {
+        &self.agent_tokens_path
     }
 
-    pub(crate) fn agent_token_path(&self) -> &Path {
-        &self.agent_token_path
+    pub(crate) fn agent_token_version(&self) -> Option<String> {
+        let active = self.active.read().unwrap();
+        if active.tokens.is_empty() {
+            return None;
+        }
+        let enabled_count = active.tokens.iter().filter(|t| t.record.enabled).count();
+        Some(format!(
+            "{}:{}:{enabled_count}",
+            active.tokens_version,
+            active.tokens.len()
+        ))
     }
 
+    pub(crate) fn agent_token_views(&self, global_exec_enabled: bool) -> Vec<AgentTokenView> {
+        let active = self.active.read().unwrap();
+        let policy = active.policy.as_ref();
+        active
+            .tokens
+            .iter()
+            .map(|item| self.build_token_view(policy, &item.record, global_exec_enabled))
+            .collect()
+    }
+
+    fn build_token_view(
+        &self,
+        policy: Option<&AccessPolicy>,
+        record: &AgentTokenRecord,
+        global_exec_enabled: bool,
+    ) -> AgentTokenView {
+        let principal = AgentPrincipal::from_record(record);
+        let search_roots = policy
+            .and_then(|p| self.roots_for_policy_and_principal(p, &principal, Operation::Search))
+            .unwrap_or_default();
+        let read_roots = policy
+            .and_then(|p| self.roots_for_policy_and_principal(p, &principal, Operation::Read))
+            .unwrap_or_default();
+        let write_roots = policy
+            .and_then(|p| self.roots_for_policy_and_principal(p, &principal, Operation::Write))
+            .unwrap_or_default();
+        let effective_search = !search_roots.is_empty();
+        let effective_read = !read_roots.is_empty();
+        let effective_write = !write_roots.is_empty();
+        let effective_exec = cfg!(windows)
+            && global_exec_enabled
+            && record.enabled
+            && principal.allows_exec()
+            && write_roots
+                .iter()
+                .any(|(alias, path)| read_roots.get(alias) == Some(path));
+        let mut union = BTreeSet::new();
+        for alias in search_roots
+            .keys()
+            .chain(read_roots.keys())
+            .chain(write_roots.keys())
+        {
+            union.insert(alias.clone());
+        }
+        let has_effective_grant = effective_search || effective_read || effective_write;
+        let has_pending_secret = self
+            .pending_secrets
+            .lock()
+            .unwrap()
+            .contains_key(&record.id);
+        AgentTokenView {
+            id: record.id.clone(),
+            muse_name: record.muse_name.clone(),
+            previous_muse_name: record.previous_muse_name.clone(),
+            muse_name_updated_at: record.muse_name_updated_at.clone(),
+            note: record.note.clone(),
+            token_hint: record.token_hint.clone(),
+            enabled: record.enabled,
+            scopes: record.scopes,
+            roots: record
+                .roots
+                .as_ref()
+                .map(|set| set.iter().cloned().collect()),
+            created_at: record.created_at.clone(),
+            last_used_at: record.last_used_at.clone(),
+            effective_search,
+            effective_read,
+            effective_write,
+            effective_exec,
+            effective_roots: union.into_iter().collect(),
+            has_effective_grant,
+            has_pending_secret,
+        }
+    }
+
+    fn token_has_effective_grant_locked(
+        &self,
+        policy: &AccessPolicy,
+        record: &AgentTokenRecord,
+    ) -> bool {
+        let principal = AgentPrincipal::from_record(record);
+        [Operation::Search, Operation::Read, Operation::Write]
+            .into_iter()
+            .any(|op| {
+                self.roots_for_policy_and_principal(policy, &principal, op)
+                    .is_some_and(|roots| !roots.is_empty())
+            })
+    }
+
+    pub(crate) fn authenticate_agent_readonly(
+        &self,
+        header: Option<&str>,
+    ) -> Option<AgentPrincipal> {
+        let active = self.active.read().unwrap();
+        let idx = agent_tokens::authenticate_index(&active.tokens, header)?;
+        Some(AgentPrincipal::from_record(&active.tokens[idx].record))
+    }
+
+    pub(crate) fn authenticate_agent(&self, header: Option<&str>) -> Option<AgentPrincipal> {
+        let principal = self.authenticate_agent_readonly(header)?;
+        self.touch_token_last_used(&principal.token_id);
+        Some(principal)
+    }
+
+    fn touch_token_last_used(&self, token_id: &str) {
+        self.pending_secrets.lock().unwrap().remove(token_id);
+        let now_str = now_iso();
+        let mut active = self.active.write().unwrap();
+        let Some(item) = active.tokens.iter_mut().find(|t| t.record.id == token_id) else {
+            return;
+        };
+        let previous = item.record.last_used_at.clone();
+        item.record.last_used_at = Some(now_str);
+        let should_flush = {
+            let mut flush = self.last_used_flush.lock().unwrap();
+            let now = Instant::now();
+            if flush.is_none_or(|prev| now.duration_since(prev) >= LAST_USED_FLUSH_INTERVAL) {
+                *flush = Some(now);
+                true
+            } else {
+                false
+            }
+        };
+        if should_flush
+            && agent_tokens::save_store(&self.agent_tokens_path, &active.tokens).is_err()
+        {
+            // Keep memory state updated even if periodic last_used_at flush hits transient I/O.
+            let _ = previous;
+        }
+    }
+
+    pub(crate) fn flush_token_metadata(&self) {
+        let active = self.active.read().unwrap();
+        if !active.tokens.is_empty() && !active.blocked {
+            let _ = agent_tokens::save_store(&self.agent_tokens_path, &active.tokens);
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn agent_auth(&self, header: Option<&str>) -> bool {
-        agent_auth(&self.active.read().unwrap(), header)
+        self.authenticate_agent_readonly(header).is_some()
+    }
+
+    pub(crate) fn begin_health_probe(self: &Arc<Self>) -> (String, HealthProbeGuard) {
+        let (secret, _, digest, _) = agent_tokens::generate_secret();
+        *self.health_probe.lock().unwrap() = Some((digest, Instant::now() + HEALTH_PROBE_TTL));
+        (
+            secret,
+            HealthProbeGuard {
+                access: Arc::clone(self),
+                digest,
+            },
+        )
+    }
+
+    pub(crate) fn authenticate_health_probe(&self, header: Option<&str>) -> bool {
+        let Some(raw) = agent_tokens::extract_bearer(header) else {
+            return false;
+        };
+        let (digest, _) = agent_tokens::hash_secret(raw);
+        let mut guard = self.health_probe.lock().unwrap();
+        let Some((expected, expires_at)) = *guard else {
+            return false;
+        };
+        if Instant::now() > expires_at {
+            *guard = None;
+            return false;
+        }
+        expected.ct_eq(&digest).unwrap_u8() == 1
     }
 
     pub(crate) fn agent_search_generation(&self) -> Arc<AtomicBool> {
         self.active.read().unwrap().cancel.clone()
     }
 
-    pub(crate) fn issue_agent_token(&self, protect: impl FnOnce(&str)) -> Result<(), String> {
+    pub(crate) fn create_agent_token(
+        &self,
+        draft: AgentTokenDraft,
+        global_exec_enabled: bool,
+        protect: impl FnOnce(&str),
+    ) -> Result<IssuedAgentToken, String> {
+        let note = agent_tokens::sanitize_note(&draft.note).map_err(str::to_owned)?;
+        let roots = agent_tokens::sanitize_roots(draft.roots).map_err(str::to_owned)?;
+        if !draft.scopes.any_enabled() {
+            return Err("请至少勾选一项令牌权限".into());
+        }
         let _requests = self.legacy_requests.write().unwrap();
         let mut active = self.active.write().unwrap();
         if !active.policy.as_ref().is_some_and(has_agent_grant) {
             return Err("请先保存至少一项文件权限".into());
         }
-        let new_token = format!("{AGENT_TOKEN_PREFIX}{}", token::generate());
-        reject_reparse_ancestors(&self.agent_token_path)
-            .map_err(|_| "Agent 令牌文件路径不可用".to_string())?;
-        token::save(&self.agent_token_path, &new_token)
-            .map_err(|_| "无法保存 Agent 令牌，原令牌仍有效".to_string())?;
-        protect(&new_token);
-        active.agent_token = Some(new_token);
-        self.invalidate_search(&mut active);
-        Ok(())
+        if active.tokens.len() >= MAX_AGENT_TOKENS {
+            return Err(format!("最多只能创建 {MAX_AGENT_TOKENS} 个 Muse 专用令牌"));
+        }
+        let (secret, token_hash, digest, token_hint) = agent_tokens::generate_secret();
+        let id = agent_tokens::generate_token_id();
+        let record = AgentTokenRecord {
+            id,
+            muse_name: None,
+            previous_muse_name: None,
+            muse_name_updated_at: None,
+            note,
+            token_hash,
+            token_hint,
+            enabled: true,
+            scopes: draft.scopes,
+            roots,
+            created_at: now_iso(),
+            last_used_at: None,
+        };
+        let mut next = active.tokens.clone();
+        next.push(LoadedAgentToken {
+            record: record.clone(),
+            digest,
+        });
+        agent_tokens::save_store(&self.agent_tokens_path, &next)
+            .map_err(|_| "无法保存 Agent 令牌，原配置仍有效".to_string())?;
+        protect(&secret);
+        self.pending_secrets
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), secret.clone());
+        active.tokens = next;
+        active.tokens_version = active.tokens_version.wrapping_add(1);
+        let view = self.build_token_view(active.policy.as_ref(), &record, global_exec_enabled);
+        Ok(IssuedAgentToken {
+            token: view,
+            secret,
+        })
     }
 
-    pub(crate) fn revoke_agent_token(&self) -> Result<(), String> {
+    pub(crate) fn update_agent_token(
+        &self,
+        id: &str,
+        update: AgentTokenUpdate,
+        global_exec_enabled: bool,
+    ) -> Result<AgentTokenView, String> {
+        let note = agent_tokens::sanitize_note(&update.note).map_err(str::to_owned)?;
+        let roots = agent_tokens::sanitize_roots(update.roots).map_err(str::to_owned)?;
+        if !update.scopes.any_enabled() {
+            return Err("请至少勾选一项令牌权限".into());
+        }
         let _requests = self.legacy_requests.write().unwrap();
         let mut active = self.active.write().unwrap();
-        match std::fs::remove_file(&self.agent_token_path) {
+        let mut next = active.tokens.clone();
+        let Some(entry) = next.iter_mut().find(|item| item.record.id == id) else {
+            return Err("未找到指定的 Muse 专用令牌".into());
+        };
+        let search_affected = entry.record.enabled != update.enabled
+            || entry.record.scopes.search != update.scopes.search
+            || entry.record.roots != roots;
+        entry.record.note = note;
+        entry.record.enabled = update.enabled;
+        entry.record.scopes = update.scopes;
+        entry.record.roots = roots;
+        let updated_record = entry.record.clone();
+        agent_tokens::save_store(&self.agent_tokens_path, &next)
+            .map_err(|_| "无法保存 Agent 令牌配置，原配置仍有效".to_string())?;
+        active.tokens = next;
+        active.tokens_version = active.tokens_version.wrapping_add(1);
+        if search_affected {
+            self.invalidate_search(&mut active);
+        }
+        Ok(self.build_token_view(active.policy.as_ref(), &updated_record, global_exec_enabled))
+    }
+
+    pub(crate) fn rotate_agent_token(
+        &self,
+        id: &str,
+        global_exec_enabled: bool,
+        protect: impl FnOnce(&str),
+    ) -> Result<IssuedAgentToken, String> {
+        let _requests = self.legacy_requests.write().unwrap();
+        let mut active = self.active.write().unwrap();
+        let mut next = active.tokens.clone();
+        let Some(entry) = next.iter_mut().find(|item| item.record.id == id) else {
+            return Err("未找到指定的 Muse 专用令牌".into());
+        };
+        let (secret, token_hash, digest, token_hint) = agent_tokens::generate_secret();
+        entry.record.token_hash = token_hash;
+        entry.record.token_hint = token_hint;
+        entry.digest = digest;
+        let updated_record = entry.record.clone();
+        agent_tokens::save_store(&self.agent_tokens_path, &next)
+            .map_err(|_| "无法轮换 Agent 令牌，原令牌仍有效".to_string())?;
+        protect(&secret);
+        self.pending_secrets
+            .lock()
+            .unwrap()
+            .insert(updated_record.id.clone(), secret.clone());
+        active.tokens = next;
+        active.tokens_version = active.tokens_version.wrapping_add(1);
+        self.invalidate_search(&mut active);
+        let view =
+            self.build_token_view(active.policy.as_ref(), &updated_record, global_exec_enabled);
+        Ok(IssuedAgentToken {
+            token: view,
+            secret,
+        })
+    }
+
+    pub(crate) fn pending_agent_token_secret(&self, id: &str) -> Option<String> {
+        self.pending_secrets.lock().unwrap().get(id).cloned()
+    }
+
+    pub(crate) fn clear_pending_secrets(&self) {
+        self.pending_secrets.lock().unwrap().clear();
+    }
+
+    pub(crate) fn revoke_agent_token_by_id(&self, id: &str) -> Result<bool, String> {
+        let _requests = self.legacy_requests.write().unwrap();
+        let mut active = self.active.write().unwrap();
+        let mut next = active.tokens.clone();
+        let before = next.len();
+        next.retain(|item| item.record.id != id);
+        if next.len() == before {
+            return Ok(false);
+        }
+        if next.is_empty() {
+            match std::fs::remove_file(&self.agent_tokens_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err("无法撤销 Agent 令牌，原令牌仍有效".into()),
+            }
+        } else {
+            agent_tokens::save_store(&self.agent_tokens_path, &next)
+                .map_err(|_| "无法撤销 Agent 令牌，原令牌仍有效".to_string())?;
+        }
+        self.pending_secrets.lock().unwrap().remove(id);
+        active.tokens = next;
+        active.tokens_version = active.tokens_version.wrapping_add(1);
+        self.invalidate_search(&mut active);
+        Ok(true)
+    }
+
+    pub(crate) fn revoke_all_agent_tokens(&self) -> Result<(), String> {
+        let _requests = self.legacy_requests.write().unwrap();
+        let mut active = self.active.write().unwrap();
+        match std::fs::remove_file(&self.agent_tokens_path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err("无法撤销 Agent 令牌，原令牌仍有效".into()),
         }
-        active.agent_token = None;
+        self.pending_secrets.lock().unwrap().clear();
+        active.tokens.clear();
+        active.tokens_version = active.tokens_version.wrapping_add(1);
         self.invalidate_search(&mut active);
         Ok(())
+    }
+
+    pub(crate) fn update_client_identity(
+        &self,
+        token_id: &str,
+        raw_name: &str,
+    ) -> Result<ClientIdentityResult, IdentityUpdateError> {
+        let name =
+            agent_tokens::sanitize_muse_name(raw_name).map_err(IdentityUpdateError::Invalid)?;
+        if !self
+            .identity_rate
+            .lock()
+            .unwrap()
+            .check(token_id, Instant::now())
+        {
+            return Err(IdentityUpdateError::RateLimited);
+        }
+        let _requests = self.legacy_requests.write().unwrap();
+        let mut active = self.active.write().unwrap();
+        let mut next = active.tokens.clone();
+        let Some(entry) = next.iter_mut().find(|item| item.record.id == token_id) else {
+            return Err(IdentityUpdateError::NotFound);
+        };
+        let previous = entry.record.muse_name.clone();
+        if previous.as_deref() == Some(name.as_str()) {
+            return Ok(ClientIdentityResult {
+                name,
+                previous_name: previous,
+                changed: false,
+            });
+        }
+        if let Some(prev) = previous.clone() {
+            entry.record.previous_muse_name = Some(prev);
+        }
+        entry.record.muse_name = Some(name.clone());
+        entry.record.muse_name_updated_at = Some(now_iso());
+        agent_tokens::save_store(&self.agent_tokens_path, &next)
+            .map_err(|_| IdentityUpdateError::SaveFailed)?;
+        active.tokens = next;
+        active.tokens_version = active.tokens_version.wrapping_add(1);
+        Ok(ClientIdentityResult {
+            name,
+            previous_name: previous,
+            changed: true,
+        })
+    }
+
+    pub(crate) fn principal_by_id(&self, token_id: &str) -> Option<AgentPrincipal> {
+        let active = self.active.read().unwrap();
+        active
+            .tokens
+            .iter()
+            .find(|item| item.record.enabled && item.record.id == token_id)
+            .map(|item| AgentPrincipal::from_record(&item.record))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn issue_agent_token(&self, protect: impl FnOnce(&str)) -> Result<String, String> {
+        let issued = self.create_agent_token(AgentTokenDraft::default(), false, protect)?;
+        Ok(issued.secret)
+    }
+
+    fn resolve_scoped_subdir(&self, base: &Path, sub: &str, op: Operation) -> Option<PathBuf> {
+        let candidate = base.join(sub.replace('/', std::path::MAIN_SEPARATOR_STR));
+        reject_reparse_ancestors(&candidate).ok()?;
+        let canonical_base = super::access::canonicalize_direct(base)?;
+        let canonical = super::access::canonicalize_direct(&candidate)?;
+        if !canonical.is_dir() || !inside(&canonical, &canonical_base) {
+            return None;
+        }
+        if !self.agent_listing_entry_allowed(&canonical) {
+            return None;
+        }
+        if op == Operation::Write && self.is_write_protected_path(&canonical) {
+            return None;
+        }
+        Some(canonical)
+    }
+
+    fn roots_for_policy_and_principal(
+        &self,
+        policy: &AccessPolicy,
+        principal: &AgentPrincipal,
+        op: Operation,
+    ) -> Option<BTreeMap<String, PathBuf>> {
+        if !principal.allows_operation(op) {
+            return None;
+        }
+        let local = self.operation_roots(policy, op);
+        let mut roots = policy.roots_for(op, &local)?;
+        let Some(entries) = principal.scope_entries() else {
+            roots.retain(|_, path| self.agent_listing_entry_allowed(path));
+            return (!roots.is_empty()).then_some(roots);
+        };
+        let mut scoped = BTreeMap::new();
+        for entry in entries {
+            let (alias, sub) = agent_tokens::split_root_scope(entry);
+            let Some(base) = roots.get(alias) else {
+                continue;
+            };
+            match sub {
+                None => {
+                    if self.agent_listing_entry_allowed(base) {
+                        scoped.insert(alias.to_owned(), base.clone());
+                    }
+                }
+                Some(rel) => {
+                    if let Some(sub_path) = self.resolve_scoped_subdir(base, rel, op) {
+                        scoped.insert(entry.clone(), sub_path);
+                    }
+                }
+            }
+        }
+        (!scoped.is_empty()).then_some(scoped)
     }
 
     pub(crate) fn agent_roots(&self, op: Operation) -> Option<BTreeMap<String, PathBuf>> {
@@ -297,6 +821,29 @@ impl AccessRuntime {
         let mut roots = policy.roots_for(op, &local)?;
         roots.retain(|_, path| self.agent_listing_entry_allowed(path));
         Some(roots)
+    }
+
+    pub(crate) fn agent_roots_for(
+        &self,
+        principal: &AgentPrincipal,
+        op: Operation,
+    ) -> Option<BTreeMap<String, PathBuf>> {
+        let active = self.active.read().unwrap();
+        let policy = active.policy.as_ref()?;
+        self.roots_for_policy_and_principal(policy, principal, op)
+    }
+
+    pub(crate) fn principal_can_exec(&self, principal: &AgentPrincipal) -> bool {
+        if !principal.allows_exec() {
+            return false;
+        }
+        let read = self
+            .agent_roots_for(principal, Operation::Read)
+            .unwrap_or_default();
+        self.agent_roots_for(principal, Operation::Write)
+            .unwrap_or_default()
+            .iter()
+            .any(|(alias, path)| read.get(alias) == Some(path))
     }
 
     pub(crate) fn resolve_agent_target(
@@ -333,6 +880,224 @@ impl AccessRuntime {
         )
     }
 
+    pub(crate) fn resolve_agent_file_for(
+        &self,
+        principal: &AgentPrincipal,
+        op: Operation,
+        alias: &str,
+        relative: &str,
+    ) -> Result<super::path_guard::Resolved, &'static str> {
+        if !principal.allows_operation(op) {
+            return Err(ERR_NOT_AUTHORIZED);
+        }
+        let Some(entries) = principal.scope_entries() else {
+            return self.resolve_agent_file(op, alias, relative);
+        };
+        if entries.contains(alias) {
+            let (root_alias, prefix) = agent_tokens::split_root_scope(alias);
+            let trimmed_rel = relative.trim_start_matches(['/', '\\']);
+            let combined = match prefix {
+                Some(prefix) if trimmed_rel.is_empty() => prefix.to_owned(),
+                Some(prefix) => format!("{prefix}/{trimmed_rel}"),
+                None => relative.to_owned(),
+            };
+            return self.resolve_agent_file(op, root_alias, &combined);
+        }
+        let norm_rel = relative.replace('\\', "/");
+        let norm_trimmed = norm_rel.trim_matches('/');
+        if norm_trimmed.is_empty()
+            || norm_trimmed
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return Err(ERR_NOT_AUTHORIZED);
+        }
+        let allowed_under_sub = entries.iter().any(|entry| {
+            let (root_alias, sub) = agent_tokens::split_root_scope(entry);
+            root_alias == alias
+                && sub.is_some_and(|prefix| {
+                    norm_trimmed == prefix
+                        || norm_trimmed
+                            .strip_prefix(prefix)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+        });
+        if !allowed_under_sub {
+            return Err(ERR_NOT_AUTHORIZED);
+        }
+        self.resolve_agent_file(op, alias, relative)
+    }
+
+    fn all_global_authorized_roots(&self) -> BTreeMap<String, PathBuf> {
+        let mut combined = BTreeMap::new();
+        for op in [Operation::Read, Operation::Search, Operation::Write] {
+            if let Some(roots) = self.agent_roots(op) {
+                for (alias, path) in roots {
+                    combined.entry(alias).or_insert(path);
+                }
+            }
+        }
+        combined
+    }
+
+    fn dir_has_visible_subdirs(&self, dir: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten().take(64) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if self.agent_listing_entry_allowed(&path) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn list_authorized_roots(&self) -> Vec<AuthorizedFolderNode> {
+        self.all_global_authorized_roots()
+            .into_iter()
+            .map(|(alias, path)| {
+                let has_children = self.dir_has_visible_subdirs(&path);
+                let display = clean_display_path(&path);
+                AuthorizedFolderNode {
+                    name: alias.clone(),
+                    scope: alias.clone(),
+                    alias,
+                    relative: String::new(),
+                    path: display,
+                    has_children,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn list_authorized_subfolders(
+        &self,
+        alias: &str,
+        relative: Option<&str>,
+    ) -> Result<Vec<AuthorizedFolderNode>, String> {
+        const MAX_SUBFOLDERS: usize = 200;
+        let roots = self.all_global_authorized_roots();
+        let Some(base) = roots.get(alias) else {
+            return Err("未找到对应的已授权目录".into());
+        };
+        let norm_parent = relative
+            .map(|r| r.replace('\\', "/"))
+            .unwrap_or_default()
+            .trim_matches('/')
+            .to_owned();
+        let target = if norm_parent.is_empty() {
+            base.clone()
+        } else {
+            if norm_parent
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            {
+                return Err("子目录路径无效".into());
+            }
+            self.resolve_scoped_subdir(base, &norm_parent, Operation::Read)
+                .ok_or_else(|| "无法访问该子目录".to_string())?
+        };
+        let read_dir =
+            std::fs::read_dir(&target).map_err(|_| "无法读取该目录的子文件夹".to_string())?;
+        let mut children = Vec::new();
+        for entry in read_dir.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() || ft.is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.is_empty() || name.contains(['/', '\\', ':']) {
+                continue;
+            }
+            let path = entry.path();
+            if reject_reparse_ancestors(&path).is_err() || !self.agent_listing_entry_allowed(&path)
+            {
+                continue;
+            }
+            let child_rel = if norm_parent.is_empty() {
+                name.clone()
+            } else {
+                format!("{norm_parent}/{name}")
+            };
+            let scope = format!("{alias}/{child_rel}");
+            let has_children = self.dir_has_visible_subdirs(&path);
+            let display = clean_display_path(&path);
+            children.push(AuthorizedFolderNode {
+                name,
+                alias: alias.to_owned(),
+                relative: child_rel,
+                scope,
+                path: display,
+                has_children,
+            });
+            if children.len() >= MAX_SUBFOLDERS {
+                break;
+            }
+        }
+        children.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(children)
+    }
+
+    pub(crate) fn validate_openable_folder(
+        &self,
+        raw: &str,
+        extra_allowed: &[PathBuf],
+    ) -> Result<PathBuf, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("目录路径为空".into());
+        }
+        let target = PathBuf::from(trimmed);
+        reject_reparse_ancestors(&target)
+            .map_err(|_| "该目录包含受限链接，无法打开".to_string())?;
+        let canonical = super::access::canonicalize_direct(&target)
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| "目录不存在或无法访问".to_string())?;
+        if self.is_protected_path(&canonical) {
+            return Err("受保护目录不允许直接打开".into());
+        }
+        let in_authorized = self
+            .all_global_authorized_roots()
+            .values()
+            .filter_map(|root| super::access::canonicalize_direct(root))
+            .any(|root| inside(&canonical, &root));
+        let in_extra = extra_allowed
+            .iter()
+            .filter_map(|p| super::access::canonicalize_direct(p))
+            .any(|allowed| inside(&canonical, &allowed));
+        if !in_authorized && !in_extra {
+            return Err("仅支持打开已授权目录".into());
+        }
+        Ok(canonical)
+    }
+}
+
+fn clean_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{stripped}");
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return stripped.to_owned();
+        }
+    }
+    raw.into_owned()
+}
+
+impl AccessRuntime {
     pub(crate) fn is_protected_path(&self, path: &Path) -> bool {
         protected_path(path, &self.protected)
     }
@@ -347,7 +1112,22 @@ impl AccessRuntime {
                 .is_some_and(|canonical| !protected_path(&canonical, &self.protected))
     }
 
+    #[cfg(test)]
     pub(crate) fn agent_desktop(&self) -> Option<AgentDesktopLocation> {
+        self.agent_desktop_inner(None)
+    }
+
+    pub(crate) fn agent_desktop_for(
+        &self,
+        principal: &AgentPrincipal,
+    ) -> Option<AgentDesktopLocation> {
+        self.agent_desktop_inner(Some(principal))
+    }
+
+    fn agent_desktop_inner(
+        &self,
+        principal: Option<&AgentPrincipal>,
+    ) -> Option<AgentDesktopLocation> {
         let path = match &self.development_home {
             Some(home) => home.join("files"),
             None => dirs::desktop_dir()?,
@@ -358,7 +1138,11 @@ impl AccessRuntime {
             .filter(|path| path.is_dir())?;
         let absolute_path = path.to_str()?.to_owned();
         for op in [Operation::Read, Operation::Search] {
-            let Some(roots) = self.agent_roots(op) else {
+            let roots = match principal {
+                Some(p) => self.agent_roots_for(p, op),
+                None => self.agent_roots(op),
+            };
+            let Some(roots) = roots else {
                 continue;
             };
             for (root, base) in roots {
@@ -375,10 +1159,13 @@ impl AccessRuntime {
                 let Some(relative) = relative.to_str().map(|value| value.replace('\\', "/")) else {
                     continue;
                 };
-                if self
-                    .resolve_agent_target(op, &root, &relative)
-                    .is_ok_and(|resolved| same_path(&resolved, &desktop))
-                {
+                let resolved = match principal {
+                    Some(p) => self
+                        .resolve_agent_file_for(p, op, &root, &relative)
+                        .map(|r| r.path),
+                    None => self.resolve_agent_target(op, &root, &relative),
+                };
+                if resolved.is_ok_and(|resolved| same_path(&resolved, &desktop)) {
                     return Some(AgentDesktopLocation {
                         root,
                         path: relative,
@@ -883,7 +1670,7 @@ impl AccessRuntime {
         header: &str,
         request: SearchRequest,
     ) -> Result<SearchResponse, AgentSearchError> {
-        if !self.agent_auth(Some(header)) {
+        if self.authenticate_agent_readonly(Some(header)).is_none() {
             return Err(AgentSearchError::Unauthorized);
         }
         self.search(request, Some(header.to_owned())).await
@@ -902,21 +1689,38 @@ impl AccessRuntime {
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
             let lifecycle = self.index_lifecycle.lock().unwrap();
-            let (policy, cancel) = {
+            let (policy, principal, cancel) = {
                 let active = self.active.read().unwrap();
-                if let Some(header) = agent_header.as_deref()
-                    && !agent_auth(&active, Some(header))
-                {
-                    return Err(AgentSearchError::Unauthorized);
-                }
+                let principal = match agent_header.as_deref() {
+                    Some(header) => {
+                        let idx = agent_tokens::authenticate_index(&active.tokens, Some(header))
+                            .ok_or(AgentSearchError::Unauthorized)?;
+                        Some(AgentPrincipal::from_record(&active.tokens[idx].record))
+                    }
+                    None => None,
+                };
                 let policy = active.policy.clone().ok_or(AgentSearchError::Forbidden)?;
-                (policy, active.cancel.clone())
+                (policy, principal, active.cancel.clone())
             };
+            if principal
+                .as_ref()
+                .is_some_and(|p| !p.allows_operation(Operation::Search))
+            {
+                return Err(AgentSearchError::Forbidden);
+            }
             let local_roots = self.operation_roots(&policy, Operation::Search);
-            let mut roots = policy
+            let global_roots = policy
                 .roots_for(Operation::Search, &local_roots)
                 .filter(|roots| !roots.is_empty())
                 .ok_or(AgentSearchError::Forbidden)?;
+            let mut roots = global_roots.clone();
+            if let Some(p) = principal.as_ref() {
+                roots.retain(|alias, _| p.allows_root(alias));
+                if roots.is_empty() {
+                    return Err(AgentSearchError::Forbidden);
+                }
+            }
+            let full_global_scope = roots.len() == global_roots.len();
             let authorized_roots: Vec<_> = roots.values().cloned().collect();
             if let Some(root) = request.root.as_ref() {
                 let path = roots
@@ -930,9 +1734,14 @@ impl AccessRuntime {
             if lifecycle.stopped {
                 return Err(AgentSearchError::Search(SearchError::Cancelled));
             }
-            let index = self.scoped_index(&roots, request.root.as_deref());
+            let index_scope_key = request
+                .root
+                .as_deref()
+                .or((!full_global_scope).then_some("__scoped_token__"));
+            let index = self.scoped_index(&roots, index_scope_key);
             let allows = |alias: &str, relative: &str| {
                 !cancel.load(Ordering::Acquire)
+                    && principal.as_ref().is_none_or(|p| p.allows_root(alias))
                     && policy
                         .resolve(
                             Operation::Search,
@@ -953,16 +1762,20 @@ impl AccessRuntime {
                 &allows,
             );
             let _requests = self.legacy_requests.read().unwrap();
-            if let Some(header) = agent_header.as_deref()
-                && !self.agent_auth(Some(header))
-            {
-                return Err(AgentSearchError::Unauthorized);
+            if let Some(header) = agent_header.as_deref() {
+                let Some(current) = self.authenticate_agent_readonly(Some(header)) else {
+                    return Err(AgentSearchError::Unauthorized);
+                };
+                if !current.allows_operation(Operation::Search) {
+                    return Err(AgentSearchError::Forbidden);
+                }
             }
             if cancel.load(Ordering::Acquire) {
                 return Err(AgentSearchError::Search(SearchError::Cancelled));
             }
             let result = result.map_err(AgentSearchError::Search)?;
-            if request.root.is_none()
+            if full_global_scope
+                && request.root.is_none()
                 && request.cursor.is_none()
                 && (result.complete || result.scanning)
             {
@@ -1409,13 +2222,6 @@ fn production_protection(env: &SensitiveRoots) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (protected, write_protected)
 }
 
-fn agent_auth(active: &ActiveAccess, header: Option<&str>) -> bool {
-    active
-        .agent_token
-        .as_deref()
-        .is_some_and(|secret| token::check_auth_header(header, secret))
-}
-
 fn has_agent_grant(policy: &AccessPolicy) -> bool {
     [Operation::Search, Operation::Read, Operation::Write]
         .into_iter()
@@ -1427,30 +2233,6 @@ fn has_agent_grant(policy: &AccessPolicy) -> bool {
                 .any(|alias| policy.permits_folder(alias, operation)),
             GrantScope::AllLocal => policy.mode == ScopeMode::Full,
         })
-}
-
-fn load_agent_token(path: &Path) -> io::Result<String> {
-    if path
-        .symlink_metadata()
-        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-    {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    reject_reparse_ancestors(path).map_err(io::Error::other)?;
-    let secret = token::load_limited(path, 64)?;
-    if secret
-        .strip_prefix(AGENT_TOKEN_PREFIX)
-        .is_some_and(|value| {
-            value.len() == 43
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-    {
-        Ok(secret)
-    } else {
-        Err(io::Error::other("invalid Agent credential"))
-    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -1465,6 +2247,7 @@ fn inside(path: &Path, root: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::agent_tokens::AgentTokenScopes;
     use super::*;
     use crate::profile::ProfileKind;
 
@@ -1574,8 +2357,8 @@ mod tests {
             Arc::get_mut(&mut access).unwrap().everything = None;
         }
         access.save(Fixture::full_search(), false).unwrap();
-        access.issue_agent_token(|_| {}).unwrap();
-        let author = format!("Bearer {}", access.agent_token().unwrap());
+        let secret = access.issue_agent_token(|_| {}).unwrap();
+        let author = format!("Bearer {secret}");
         let path = fixture.0.home.join("file-name-index.json");
         access.prewarm_search();
         assert!(path.is_file());
@@ -1626,24 +2409,72 @@ mod tests {
         assert!(!runtime.agent_ready());
         assert!(!fixture.open().agent_enabled());
         let mut redaction = String::new();
-        runtime
-            .issue_agent_token(|secret| redaction = secret.into())
+        let issued = runtime
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "backend".into(),
+                    scopes: AgentTokenScopes::default(),
+                    roots: None,
+                },
+                false,
+                |secret| redaction = secret.into(),
+            )
             .unwrap();
         let first = format!("Bearer {redaction}");
         assert!(runtime.agent_ready());
         assert!(runtime.agent_auth(Some(&first)));
         assert!(fixture.open().agent_auth(Some(&first)));
         assert!(!runtime.agent_auth(Some(&format!("Bearer {}", token::generate()))));
+        // Store must never contain plaintext secret on disk
+        let raw_store = std::fs::read_to_string(runtime.agent_tokens_path()).unwrap();
+        assert!(!raw_store.contains(&redaction));
         let generation = runtime.agent_search_generation();
-        runtime.issue_agent_token(|_| {}).unwrap();
+        let rotated = runtime
+            .rotate_agent_token(&issued.token.id, false, |_| {})
+            .unwrap();
         assert!(generation.load(Ordering::Acquire));
         assert!(!runtime.agent_auth(Some(&first)));
-        let second = format!("Bearer {}", runtime.agent_token().unwrap());
+        let second = format!("Bearer {}", rotated.secret);
         assert!(fixture.open().agent_auth(Some(&second)));
-        runtime.revoke_agent_token().unwrap();
+        runtime.revoke_all_agent_tokens().unwrap();
         assert!(!runtime.agent_enabled());
         assert!(!runtime.agent_auth(Some(&second)));
         assert!(!fixture.open().agent_enabled());
+    }
+
+    #[test]
+    fn legacy_plaintext_agent_token_migrates_to_hashed_store_and_deletes_old_file() {
+        let fixture = Fixture::new();
+        let legacy_secret = format!("mfa_{}", token::generate());
+        let legacy_path = fixture.0.home.join(LEGACY_AGENT_TOKEN_FILE);
+        token::save(&legacy_path, &legacy_secret).unwrap();
+
+        let runtime = fixture.open();
+        assert!(
+            !legacy_path.exists(),
+            "old plaintext file should be removed"
+        );
+        assert!(runtime.agent_tokens_path().is_file());
+        assert_eq!(
+            runtime.take_migrated_legacy_secret().as_deref(),
+            Some(legacy_secret.as_str())
+        );
+        assert!(runtime.take_migrated_legacy_secret().is_none());
+
+        let raw_store = std::fs::read_to_string(runtime.agent_tokens_path()).unwrap();
+        assert!(!raw_store.contains(&legacy_secret));
+        let header = format!("Bearer {legacy_secret}");
+        let principal = runtime.authenticate_agent_readonly(Some(&header)).unwrap();
+        assert_eq!(principal.token_id, "legacy-default");
+
+        // Reopening loads hashed store without needing legacy file
+        let reopened = fixture.open();
+        assert!(reopened.take_migrated_legacy_secret().is_none());
+        assert!(
+            reopened
+                .authenticate_agent_readonly(Some(&header))
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -1651,8 +2482,8 @@ mod tests {
         let fixture = Fixture::new();
         let runtime = fixture.open();
         runtime.save(Fixture::full_search(), false).unwrap();
-        runtime.issue_agent_token(|_| {}).unwrap();
-        let header = format!("Bearer {}", runtime.agent_token().unwrap());
+        let secret = runtime.issue_agent_token(|_| {}).unwrap();
+        let header = format!("Bearer {secret}");
         assert!(runtime.agent_roots(Operation::Read).is_none());
         assert!(runtime.agent_roots(Operation::Write).is_none());
         assert_eq!(
@@ -1685,7 +2516,7 @@ mod tests {
             runtime.clone().search_agent(&header, request.clone()).await,
             Err(AgentSearchError::Forbidden)
         ));
-        runtime.revoke_agent_token().unwrap();
+        runtime.revoke_all_agent_tokens().unwrap();
         assert!(matches!(
             runtime.clone().search_agent(&header, request).await,
             Err(AgentSearchError::Unauthorized)
@@ -1740,12 +2571,14 @@ mod tests {
         runtime.validate(&policy).unwrap();
         runtime.save(policy, false).unwrap();
         runtime.issue_agent_token(|_| {}).unwrap();
-        assert!(!runtime.agent_listing_entry_allowed(runtime.agent_token_path()));
-        for operation in [Operation::Read, Operation::Write] {
-            assert_eq!(
-                runtime.resolve_agent_target(operation, "profile", AGENT_TOKEN_FILE),
-                Err(super::super::access::ERR_PROTECTED)
-            );
+        assert!(!runtime.agent_listing_entry_allowed(runtime.agent_tokens_path()));
+        for file in [AGENT_TOKENS_FILE, LEGACY_AGENT_TOKEN_FILE] {
+            for operation in [Operation::Read, Operation::Write] {
+                assert_eq!(
+                    runtime.resolve_agent_target(operation, "profile", file),
+                    Err(super::super::access::ERR_PROTECTED)
+                );
+            }
         }
     }
 
@@ -2143,5 +2976,144 @@ mod tests {
         assert!(!protected_path(&project.join("main.rs"), &write_protected));
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_secret_clears_on_first_use_and_subfolder_scopes_enforce_isolation() {
+        let base = std::env::temp_dir().join(format!("muse-subscope-{}", token::generate()));
+        let home = base.join("home");
+        let work = base.join("workspace");
+        let frontend = work.join("frontend");
+        let nested = frontend.join("components");
+        let secret_dir = work.join("secret");
+        let outside = base.join("outside");
+        for dir in [&home, &nested, &secret_dir, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(frontend.join("index.ts"), b"export const ok = 1;").unwrap();
+        std::fs::write(secret_dir.join("key.txt"), b"top-secret").unwrap();
+
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (runtime, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: BTreeMap::from([("workspace".into(), work.clone())]),
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            folder_grants: None,
+            disks: None,
+        };
+        runtime.save(policy, false).unwrap();
+
+        // Root listing, lazy subfolder listing, and openable-folder guard
+        let roots = runtime.list_authorized_roots();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].alias, "workspace");
+        assert!(roots[0].has_children);
+        let subs = runtime
+            .list_authorized_subfolders("workspace", None)
+            .unwrap();
+        let names: Vec<_> = subs.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, vec!["frontend", "secret"]);
+        assert!(subs[0].has_children);
+        assert!(
+            runtime
+                .validate_openable_folder(frontend.to_str().unwrap(), &[])
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .validate_openable_folder(outside.to_str().unwrap(), &[])
+                .is_err()
+        );
+
+        // Create a subfolder-scoped token and verify pending secret lifecycle
+        let issued = runtime
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "前端专用".into(),
+                    scopes: AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: false,
+                        exec: false,
+                    },
+                    roots: Some(BTreeSet::from(["workspace/frontend".into()])),
+                },
+                false,
+                |_| {},
+            )
+            .unwrap();
+        assert!(issued.token.has_pending_secret);
+        assert_eq!(
+            runtime
+                .pending_agent_token_secret(&issued.token.id)
+                .as_deref(),
+            Some(issued.secret.as_str())
+        );
+        // Verify plaintext secret is NEVER persisted to disk
+        let raw_store = std::fs::read_to_string(runtime.agent_tokens_path()).unwrap();
+        assert!(!raw_store.contains(&issued.secret));
+
+        // First real authentication clears the in-memory pending secret
+        let bearer = format!("Bearer {}", issued.secret);
+        let principal = runtime.authenticate_agent(Some(&bearer)).unwrap();
+        assert!(
+            runtime
+                .pending_agent_token_secret(&issued.token.id)
+                .is_none()
+        );
+        let views = runtime.agent_token_views(false);
+        assert!(!views[0].has_pending_secret);
+
+        // Subfolder scope enforces strict containment
+        let scoped_roots = runtime
+            .agent_roots_for(&principal, Operation::Read)
+            .unwrap();
+        assert!(scoped_roots.contains_key("workspace/frontend"));
+        assert!(!scoped_roots.contains_key("workspace"));
+        assert!(
+            runtime
+                .resolve_agent_file_for(
+                    &principal,
+                    Operation::Read,
+                    "workspace/frontend",
+                    "index.ts"
+                )
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .resolve_agent_file_for(
+                    &principal,
+                    Operation::Read,
+                    "workspace",
+                    "frontend/index.ts"
+                )
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .resolve_agent_file_for(&principal, Operation::Read, "workspace", "secret/key.txt")
+                .is_err()
+        );
+        assert!(
+            runtime
+                .resolve_agent_file_for(
+                    &principal,
+                    Operation::Read,
+                    "workspace",
+                    "frontend/../secret/key.txt"
+                )
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

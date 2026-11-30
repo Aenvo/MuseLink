@@ -202,8 +202,7 @@ async fn verify_agent_search(engine: Everything, home: &Path, needle: &str, expe
             false,
         )
         .unwrap();
-    access.issue_agent_token(|_| {}).unwrap();
-    let token = access.agent_token().unwrap();
+    let token = access.issue_agent_token(|_| {}).unwrap();
     let (state, _events) = ApiState::new(
         BridgeConfig::default(),
         crate::core::token::generate(),

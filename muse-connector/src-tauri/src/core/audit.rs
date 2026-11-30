@@ -54,6 +54,12 @@ pub struct AuditEntry {
     pub search_backend: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct LogRecord {

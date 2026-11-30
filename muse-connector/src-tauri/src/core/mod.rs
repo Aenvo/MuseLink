@@ -1,5 +1,6 @@
 pub mod access;
 pub(crate) mod access_runtime;
+pub(crate) mod agent_tokens;
 pub mod api;
 pub mod audit;
 pub mod config;

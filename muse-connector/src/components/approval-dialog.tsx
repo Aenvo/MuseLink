@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Clock, FolderOpen, ShieldAlert, Terminal } from "lucide-react";
+import { Check, Clock, Copy, FolderOpen, KeyRound, ShieldAlert, Terminal } from "lucide-react";
+import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ApprovalDecision, ApprovalView, BridgeModel } from "@/lib/use-bridge";
 
 const riskTagLabels = {
@@ -42,16 +44,22 @@ function modeLabel(mode: ApprovalView["mode"]) {
   return "直调程序";
 }
 
+function isMacOS() {
+  return typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+}
+
 export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
   const { t } = useLanguage();
   const approvals = bridge.snapshot?.pending_approvals ?? [];
   const current = approvals[0] ?? null;
   const [now, setNow] = useState(() => Date.now());
   const [submitting, setSubmitting] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState(false);
 
   useEffect(() => {
     if (!current) return;
     setNow(Date.now());
+    setCopiedCommand(false);
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [current?.id]);
@@ -62,6 +70,7 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
   const expired = remaining <= 0;
   const highRisk = current.tier === "always" || !current.sandboxed;
   const disabled = submitting || !!bridge.busy || expired;
+  const openFolderTip = isMacOS() ? t("点击在访达中打开") : t("点击在文件管理器中打开");
 
   const decide = async (decision: ApprovalDecision) => {
     if (disabled) return;
@@ -74,11 +83,32 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
         decision === "deny"
           ? t("已拒绝该命令执行")
           : decision === "allow_session"
-            ? t("已允许并在本会话记住此项目")
+            ? t("已临时允许此项目")
             : t("已允许本次命令执行"),
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openWorkspaceFolder = () => {
+    void bridge.run(
+      t("正在打开项目目录"),
+      "open_authorized_folder",
+      { path: current.workspace_path },
+      undefined,
+      false,
+    );
+  };
+
+  const copyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(current.command);
+      setCopiedCommand(true);
+      toast.success(t("命令已复制"));
+      setTimeout(() => setCopiedCommand(false), 2000);
+    } catch {
+      toast.error(t("复制命令失败"));
     }
   };
 
@@ -91,24 +121,24 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
           void decide("deny");
         }}
         onPointerDownOutside={(event) => event.preventDefault()}
-        className="max-w-lg"
+        className="max-w-lg gap-4 rounded-xl"
       >
-        <DialogHeader>
+        <DialogHeader className="gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="size-4 shrink-0" />
-            <DialogTitle>
+            <DialogTitle className="text-base font-bold">
               {highRisk ? t("允许执行高风险命令？") : t("允许 Muse 运行此命令？")}
             </DialogTitle>
             {approvals.length > 1 ? (
               <Badge variant="outline">1 / {approvals.length}</Badge>
             ) : null}
           </div>
-          <DialogDescription>
+          <DialogDescription className="text-caption">
             {t("以下目录、命令与风险标签由本机直接解析。请核对后再决定是否放行。")}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-3 text-sm">
+        <div className="flex flex-col gap-4 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={highRisk ? "destructive" : "secondary"}>
               {current.sandboxed ? t("写受限沙箱") : t("无沙箱（高风险）")}
@@ -122,22 +152,67 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
             </span>
           </div>
 
+          <div className="flex flex-col gap-1.5 rounded-md border bg-muted/40 p-3">
+            <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
+              <KeyRound className="size-3.5" />
+              {t("发起请求的 Muse")}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-foreground">
+                {current.muse_name ?? t("未上报名称")}
+              </span>
+              {current.token_note ? (
+                <Badge variant="secondary">{t("备注：{0}", current.token_note)}</Badge>
+              ) : null}
+              <code className="font-mono text-caption text-muted-foreground">{current.token_hint}</code>
+            </div>
+            {current.previous_muse_name ? (
+              <span className="text-caption text-status-warning">
+                {t("提示：此令牌最近曾用名为「{0}」，请结合 Muse 备注核对身份。", current.previous_muse_name)}
+              </span>
+            ) : null}
+          </div>
+
           <div className="flex flex-col gap-1 rounded-md border bg-muted/40 p-3">
             <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
               <FolderOpen className="size-3.5" />
               {t("目标项目目录")}
             </span>
-            <code className="break-all text-caption text-foreground">
-              {current.workspace_path}
-            </code>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={openWorkspaceFolder}
+                  className="w-fit max-w-full cursor-pointer break-all text-left font-mono text-caption text-foreground underline decoration-foreground/50 underline-offset-4 transition-colors hover:text-primary hover:decoration-primary focus-visible:outline focus-visible:outline-ring"
+                >
+                  {current.workspace_path}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{openFolderTip}</TooltipContent>
+            </Tooltip>
           </div>
 
           <div className="flex flex-col gap-1 rounded-md border bg-muted/40 p-3">
-            <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
-              <Terminal className="size-3.5" />
-              {t("实际执行命令")}
-            </span>
-            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-caption text-foreground">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-caption text-muted-foreground">
+                <Terminal className="size-3.5" />
+                {t("实际执行命令")}
+              </span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t("复制命令")}
+                    onClick={() => void copyCommand()}
+                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-ring"
+                  >
+                    {copiedCommand ? <Check className="size-4 text-status-success" /> : <Copy className="size-4" />}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>{copiedCommand ? t("已复制命令") : t("复制命令")}</TooltipContent>
+              </Tooltip>
+            </div>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-caption text-foreground">
               {current.command}
             </pre>
           </div>
@@ -175,14 +250,21 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
             {t("拒绝")}
           </Button>
           {current.allow_session ? (
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={disabled}
-              onClick={() => void decide("allow_session")}
-            >
-              {t("本会话允许此项目")}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => void decide("allow_session")}
+                >
+                  {t("临时允许此项目")}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-72">
+                {t("4 小时内，当前 Muse 在此项目内运行此类中风险命令时无需再次确认；高风险命令仍需单独确认")}
+              </TooltipContent>
+            </Tooltip>
           ) : null}
           <Button
             type="button"
