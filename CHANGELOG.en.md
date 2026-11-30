@@ -4,6 +4,14 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
+## [v0.4.0] - 2026-11-30
+
+### Added
+- **Multiple dedicated Muse tokens, fine-grained scopes, and synced Muse names** (fixes [#5](https://github.com/Aenvo/MuseLink/issues/5)): A single host can now issue separate tokens for multiple Muses with per-token operation/folder scopes, independent enable/rotate/revoke without disrupting other Muses, and automatic Muse name syncing via `POST /agent/v1/client/identity` paired with AI-immutable local notes for approval and audit verification.
+  - **Hash-only storage & in-memory pending copy**: Added `core/agent_tokens.rs` and `agent-tokens.json` (protected from agent access with `0600` permissions on Unix), storing only SHA-256 digests and masked hints (`mfa_ab12…xy89`). Newly created or rotated secrets stay available in process memory only (never written to disk) via a row-level **Copy token** action using the privacy clipboard until the Muse connects for the first time or the app restarts; legacy plaintext `agent-token` files migrate automatically on startup and are removed after persistence without breaking existing connectors; local and public health probes now use 30-second memory-only nonces restricted strictly to `GET /agent/v1/health`.
+  - **Scoped permission intersection, folder-tree subsets & per-token isolation**: Each token configures `search` / `read` / `write` / `exec` switches (globally disabled switches appear disabled with hover tooltips) and an optional tree-selected subset of authorized folders and subfolders (with clickable paths to open in Explorer/Finder/file manager); `/agent/v1/roots`, `locations/desktop`, file reads/writes, and searches intersect with the calling token (using isolated scoped search caches). Command jobs, approval dialogs (showing synced Muse name, local note, previous-name notice, clickable workspace path, one-click command copy, and tooltip for **Allow project temporarily**), and session grants are isolated per `token_id`, so disabling, rotating, or revoking one token only cancels its own jobs and sessions.
+  - **Muse name sync & source auditing**: Added `POST /agent/v1/client/identity` (sanitizing control/BiDi spoofing characters with 5/min rate limiting) and tailored setup instructions per token's effective capabilities so Muse registers its name on first connect and asks before syncing renames. Audit logs and CSV exports now record `token_name` / `token_id` and reserve approval actor fields, backed by a full token-list manager under **Connection** and quick links in **Settings → Data** across all three locales.
+
 ## [v0.3.4] - 2026-11-29
 
 ### Added

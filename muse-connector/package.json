@@ -1,8 +1,8 @@
 {
   "name": "muse-connector",
   "private": true,
-  "version": "0.3.4",
-  "description": "MuseLink desktop UI for remotely connecting Muse to authorized files across multiple Windows, Linux, and macOS devices, plus optional Windows sandboxed commands.",
+  "version": "0.4.0",
+  "description": "MuseLink desktop UI for remotely connecting multiple Muses to authorized files across Windows, Linux, and macOS devices with per-Muse tokens, folder-tree scoping, and optional Windows sandboxed commands.",
   "license": "MIT",
   "homepage": "https://github.com/Aenvo/MuseLink",
   "repository": {
