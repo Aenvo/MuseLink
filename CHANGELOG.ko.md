@@ -11,6 +11,10 @@
   - 프런트엔드(`i18n.tsx`, `messages.ts`, `agent-setup.ts`, `settings.tsx`, `logs.tsx`, `changelog-dialog.tsx`)와 Rust 백엔드(`profile.rs`, `tray.rs`, `lib.rs`, `updater.rs`)에 `ko`를 연결하고, `README.ko.md`와 `CHANGELOG.ko.md`를 추가했으며, `generate-release-notes.ps1`에 한국어 우선순위와 macOS 첫 실행 안내를 설정했습니다.
   - 원어민 검수로 UI 문자열 911개와 주요 화면 7개를 모두 확인하고 266개를 다듬었습니다. 설명과 알림은 `~합니다`, 요청은 `~해 주세요`, 확인은 `~하시겠습니까?`로 어조를 통일하고, 딱딱한 `~하십시오` 91곳을 바꿨으며, "선택한 폴더를 열 수 없습니다", "Cloudflare 에지에 연결되었습니다" 등의 오역을 바로잡고 `메인 창`, `일시 중지`, `데스크톱`, `인덱스` 등 용어를 통일했습니다.
 
+### 수정 및 개선
+- **Linux AppImage 파일명 표준화 및 AppImageUpdate(`.zsync`) 지원**: Linux AppImage 배포 파일명을 `MuseLink-<version>-x86_64.AppImage`로 변경하고 표준 `gh-releases-zsync` 업데이트 정보를 내장했으며 `.zsync` 파일을 함께 배포합니다.
+  - `.github/workflows/release.yml`, `generate-updater-manifest.ps1`, `generate-release-notes.ps1` 및 모든 언어의 `README*.md`를 업데이트하여 `.upd_info` 섹션을 검증·내장하고 필요 시 Minisign `.sig`를 재서명한 뒤 `MuseLink-<version>-x86_64.AppImage.zsync`를 생성해 `SHA256SUMS.txt`와 릴리스 파일에 포함했습니다.
+
 ## [v0.4.0] - 2026-11-30
 
 ### 추가됨

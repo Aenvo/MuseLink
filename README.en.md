@@ -90,7 +90,7 @@ Choose a Windows x64, Linux x64, or macOS Universal (Apple Silicon & Intel) buil
 | --- | --- |
 | Windows Portable | Download `MuseLink-<version>-windows-x64-portable.zip`, extract the entire archive, and run `muse-connector.exe` (supports update alerts with a direct download link). |
 | Windows Installer | Download `MuseLink-<version>-windows-x64-setup.exe` and run the installer (supports Minisign-verified in-app updates with automatic restart under **About → Check for updates**). |
-| Linux AppImage | Download `MuseLink-<version>-linux-x64.AppImage`, make it executable, and run it directly (supports Minisign-verified in-app updates with automatic restart). |
+| Linux AppImage | Download `MuseLink-<version>-x86_64.AppImage`, make it executable, and run it directly (supports Minisign-verified in-app updates with automatic restart, plus embedded update info and `.zsync` for AppImageUpdate). |
 | Linux deb | Download `MuseLink-<version>-linux-x64.deb` and install via your package manager (supports update alerts, release notes, and direct download links). |
 | macOS Installer (Universal) | Download `MuseLink-<version>-macos-universal.dmg`, open it, and drag `MuseLink.app` into `Applications` (Apple Silicon & Intel; supports update alerts and direct download links). |
 | macOS Portable (Universal) | Download `MuseLink-<version>-macos-universal.app.zip` and extract `MuseLink.app` directly. |

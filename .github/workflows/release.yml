@@ -190,7 +190,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential pkg-config file patchelf \
+            build-essential pkg-config file patchelf zsync \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev \
             libsoup-3.0-dev libxdo-dev libssl-dev
@@ -225,11 +225,16 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          UPDATE_INFORMATION: "gh-releases-zsync|Aenvo|MuseLink|latest|MuseLink-*-x86_64.AppImage.zsync"
         run: pnpm -C muse-connector tauri build --bundles appimage,deb --ci
 
       - name: Stage Linux release assets
         id: linux_pack
         shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_UPDATE_INFO: "gh-releases-zsync|Aenvo|MuseLink|latest|MuseLink-*-x86_64.AppImage.zsync"
         run: |
           set -euo pipefail
           version="${{ needs.source.outputs.version }}"
@@ -245,8 +250,66 @@ jobs:
             echo "Missing Linux .deb package." >&2
             exit 1
           fi
-          cp "$appimage" "${out_dir}/MuseLink-${version}-linux-x64.AppImage"
-          cp "${appimage}.sig" "${out_dir}/MuseLink-${version}-linux-x64.AppImage.sig"
+          final_appimage="${out_dir}/MuseLink-${version}-x86_64.AppImage"
+          final_sig="${final_appimage}.sig"
+          final_zsync="${final_appimage}.zsync"
+          cp "$appimage" "$final_appimage"
+          cp "${appimage}.sig" "$final_sig"
+
+          # Ensure AppImageUpdate .upd_info is embedded in-place without touching the trailing SquashFS image.
+          patched=$(python3 - "$final_appimage" "$APPIMAGE_UPDATE_INFO" <<'PY'
+          import struct, sys
+
+          path, info = sys.argv[1], sys.argv[2]
+          payload = info.encode("utf-8") + b"\x00"
+          with open(path, "r+b") as f:
+              hdr = f.read(64)
+              if hdr[:4] != b"\x7fELF" or hdr[4] != 2 or hdr[5] != 1:
+                  raise SystemExit("Unsupported ELF format for AppImage")
+              e_shoff = struct.unpack_from("<Q", hdr, 40)[0]
+              e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", hdr, 58)
+              f.seek(e_shoff)
+              sections = [struct.unpack("<IIQQQQIIQQ", f.read(e_shentsize)) for _ in range(e_shnum)]
+              shstr_off, shstr_size = sections[e_shstrndx][4], sections[e_shstrndx][5]
+              f.seek(shstr_off)
+              shstrtab = f.read(shstr_size)
+              target = None
+              for sec in sections:
+                  name_off = sec[0]
+                  end = shstrtab.find(b"\x00", name_off)
+                  if shstrtab[name_off:end] == b".upd_info":
+                      target = (sec[4], sec[5])
+                      break
+              if target is None:
+                  raise SystemExit("Missing .upd_info section in AppImage runtime")
+              off, size = target
+              if len(payload) > size:
+                  raise SystemExit(f"Update info ({len(payload)} bytes) exceeds .upd_info section ({size} bytes)")
+              f.seek(off)
+              current = f.read(size).split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+              if current == info:
+                  print("0")
+              else:
+                  f.seek(off)
+                  f.write(payload + b"\x00" * (size - len(payload)))
+                  print("1")
+          PY
+          )
+
+          readelf -p .upd_info "$final_appimage" | grep -F "$APPIMAGE_UPDATE_INFO"
+          if [ "$patched" = "1" ]; then
+            echo "Embedded .upd_info in-place; re-signing AppImage for Tauri updater..."
+            rm -f "$final_sig"
+            pnpm -C muse-connector tauri signer sign "$final_appimage"
+          fi
+          if [ ! -s "$final_sig" ]; then
+            echo "Missing or empty AppImage .sig after embedding update info." >&2
+            exit 1
+          fi
+
+          (cd "$out_dir" && zsyncmake -u "MuseLink-${version}-x86_64.AppImage" -o "$final_zsync" "MuseLink-${version}-x86_64.AppImage")
+          grep -F "Filename: MuseLink-${version}-x86_64.AppImage" "$final_zsync"
+
           cp "$deb" "${out_dir}/MuseLink-${version}-linux-x64.deb"
           echo "out_dir=${out_dir}" >> "$GITHUB_OUTPUT"
           ls -lh "$out_dir"
@@ -400,8 +463,9 @@ jobs:
             -InstallerPath (Join-Path $winDir "MuseLink-$version-windows-x64-setup.exe") `
             -SignaturePath (Join-Path $winDir "MuseLink-$version-windows-x64-setup.exe.sig") `
             -PortableZipPath (Join-Path $winDir "MuseLink-$version-windows-x64-portable.zip") `
-            -LinuxAppImagePath (Join-Path $linuxDir "MuseLink-$version-linux-x64.AppImage") `
-            -LinuxSignaturePath (Join-Path $linuxDir "MuseLink-$version-linux-x64.AppImage.sig") `
+            -LinuxAppImagePath (Join-Path $linuxDir "MuseLink-$version-x86_64.AppImage") `
+            -LinuxSignaturePath (Join-Path $linuxDir "MuseLink-$version-x86_64.AppImage.sig") `
+            -LinuxZsyncPath (Join-Path $linuxDir "MuseLink-$version-x86_64.AppImage.zsync") `
             -LinuxDebPath (Join-Path $linuxDir "MuseLink-$version-linux-x64.deb") `
             -MacosDmgPath (Join-Path $macosDir "MuseLink-$version-macos-universal.dmg") `
             -MacosZipPath (Join-Path $macosDir "MuseLink-$version-macos-universal.app.zip") `

@@ -11,6 +11,10 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - Wired `ko` across frontend (`i18n.tsx`, `messages.ts`, `agent-setup.ts`, `settings.tsx`, `logs.tsx`, `changelog-dialog.tsx`) and Rust backend (`profile.rs`, `tray.rs`, `lib.rs`, `updater.rs`), added `README.ko.md` and `CHANGELOG.ko.md`, and configured Korean locale priority and macOS first-launch notice in `generate-release-notes.ps1`.
   - Native Korean review covered all 911 UI strings and 7 main screens, refining 266 strings: unified tone (`~합니다` for descriptions/alerts, `~해 주세요` for requests, `~하시겠습니까?` for confirmations), replaced 91 overly formal `~하십시오` strings, fixed mistranslations such as "Couldn't open the selected folder" and "Connected to the Cloudflare edge", and standardized terms like `메인 창`, `일시 중지`, `데스크톱`, and `인덱스`.
 
+### Fixes & Improvements
+- **Standardized Linux AppImage naming and added AppImageUpdate (`.zsync`) support**: Renamed the Linux AppImage asset to `MuseLink-<version>-x86_64.AppImage`, embedded standard `gh-releases-zsync` update information, and published the companion `.zsync` file alongside each release.
+  - Updated `.github/workflows/release.yml`, `generate-updater-manifest.ps1`, `generate-release-notes.ps1`, and all `README*.md` files to embed/verify `.upd_info` in-place, re-sign the Tauri Minisign `.sig` when patched, and generate `MuseLink-<version>-x86_64.AppImage.zsync` included in `SHA256SUMS.txt` and Release assets.
+
 ## [v0.4.0] - 2026-11-30
 
 ### Added

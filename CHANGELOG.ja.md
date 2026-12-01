@@ -11,6 +11,10 @@
   - フロントエンド（`i18n.tsx`・`messages.ts`・`agent-setup.ts`・`settings.tsx`・`logs.tsx`・`changelog-dialog.tsx`）と Rust 側（`profile.rs`・`tray.rs`・`lib.rs`・`updater.rs`）に `ko` ロケールを組み込み、`README.ko.md`・`CHANGELOG.ko.md` を追加するとともに `generate-release-notes.ps1` の韓国語優先度と macOS 案内を整備しました。
   - 韓国語ネイティブ校正で全 911 件の UI 文言と主要 7 画面を確認し、266 件を改善しました。説明・通知は `~합니다`、依頼は `~해 주세요`、確認は `~하시겠습니까?` に統一し、硬い印象の `~하십시오` 91 件を置き換え、「選択したフォルダーを開けません」「Cloudflare エッジに接続しました」などの誤訳を修正、`메인 창`・`일시 중지`・`데스크톱`・`인덱스` などの用語を統一しました。
 
+### 不具合修正と改善
+- **Linux AppImage のファイル名標準化と AppImageUpdate（`.zsync`）対応**：Linux AppImage の公開ファイル名を `MuseLink-<version>-x86_64.AppImage` に改め、標準の `gh-releases-zsync` 更新情報を埋め込むとともに `.zsync` ファイルを同時配布するようにしました。
+  - `.github/workflows/release.yml`・`generate-updater-manifest.ps1`・`generate-release-notes.ps1` および各言語 `README*.md` を更新し、`.upd_info` セクションの検証／埋め込み後に Minisign `.sig` を整合させたうえで `MuseLink-<version>-x86_64.AppImage.zsync` を生成し、`SHA256SUMS.txt` とリリース資産へ追加しました。
+
 ## [v0.4.0] - 2026-11-30
 
 ### 新機能

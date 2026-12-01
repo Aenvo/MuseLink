@@ -90,7 +90,7 @@
 | --- | --- |
 | Windows 免安装版 | 下载 `MuseLink-<version>-windows-x64-portable.zip`，完整解压后运行 `muse-connector.exe`（支持新版本提醒与一键跳转下载）。 |
 | Windows 安装版 | 下载 `MuseLink-<version>-windows-x64-setup.exe`，运行安装程序（支持在「关于 → 检查更新」应用内验签下载并自动重启升级）。 |
-| Linux AppImage | 下载 `MuseLink-<version>-linux-x64.AppImage`，赋予执行权限后直接运行（支持应用内验签下载并自动重启升级）。 |
+| Linux AppImage | 下载 `MuseLink-<version>-x86_64.AppImage`，赋予执行权限后直接运行（支持应用内验签下载并自动重启升级，并附带 `.zsync` 支持 AppImageUpdate 增量更新）。 |
 | Linux deb | 下载 `MuseLink-<version>-linux-x64.deb` 使用包管理器安装（支持新版本提醒、查看更新详情与跳转下载）。 |
 | macOS 安装镜像（通用版） | 下载 `MuseLink-<version>-macos-universal.dmg`，打开后将 `MuseLink.app` 拖入 `Applications`（支持 Apple Silicon 与 Intel，支持新版本提醒与跳转下载）。 |
 | macOS 便携包（通用版） | 下载 `MuseLink-<version>-macos-universal.app.zip`，解压后即可得到 `MuseLink.app`（免挂载镜像）。 |

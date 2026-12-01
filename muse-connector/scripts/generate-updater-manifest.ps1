@@ -7,6 +7,7 @@ param(
     [string]$PortableZipPath,
     [string]$LinuxAppImagePath,
     [string]$LinuxSignaturePath,
+    [string]$LinuxZsyncPath,
     [string]$LinuxDebPath,
     [string]$MacosDmgPath,
     [string]$MacosZipPath,
@@ -120,7 +121,7 @@ if ($hasLinuxUpdater) {
     if ([string]::IsNullOrWhiteSpace($linuxSignature)) {
         throw "Linux signature file is empty: $($linuxSigFile.FullName)"
     }
-    $linuxAssetName = "MuseLink-$version-linux-x64.AppImage"
+    $linuxAssetName = "MuseLink-$version-x86_64.AppImage"
     $linuxSigAssetName = "$linuxAssetName.sig"
     $linuxDownloadUrl = "$baseUrl/$linuxAssetName"
     $stagedLinuxAppImage = Join-Path $outDir $linuxAssetName
@@ -132,6 +133,18 @@ if ($hasLinuxUpdater) {
         Copy-Item -LiteralPath $linuxSigFile.FullName -Destination $stagedLinuxSig -Force
     }
     $checksumTargets += @($stagedLinuxAppImage, $stagedLinuxSig)
+    if (-not [string]::IsNullOrWhiteSpace($LinuxZsyncPath)) {
+        $zsyncItem = Get-Item -LiteralPath $LinuxZsyncPath
+        if ($zsyncItem.PSIsContainer -or $zsyncItem.Extension -ne '.zsync') {
+            throw 'LinuxZsyncPath must point to a .zsync file.'
+        }
+        $zsyncAssetName = "$linuxAssetName.zsync"
+        $stagedZsync = Join-Path $outDir $zsyncAssetName
+        if ($zsyncItem.FullName -ne $stagedZsync) {
+            Copy-Item -LiteralPath $zsyncItem.FullName -Destination $stagedZsync -Force
+        }
+        $checksumTargets += $stagedZsync
+    }
     $platforms['linux-x86_64'] = [ordered]@{
         url = $linuxDownloadUrl
         signature = $linuxSignature

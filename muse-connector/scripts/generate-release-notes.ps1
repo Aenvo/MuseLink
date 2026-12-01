@@ -558,7 +558,7 @@ $blocks += @"
 | --- | --- |
 | ``MuseLink-$version-windows-x64-setup.exe`` | **Windows 安装版**（NSIS）。安装后支持「关于 → 检查更新」应用内 Minisign 验签更新与自动重启。 |
 | ``MuseLink-$version-windows-x64-portable.zip`` | **Windows 免安装便携版**。完整解压后运行 ``muse-connector.exe``（支持新版本提醒与直达下载）。 |
-| ``MuseLink-$version-linux-x64.AppImage`` | **Linux x64 AppImage**。赋予执行权限后直接运行（支持应用内 Minisign 验签更新与自动重启）。 |
+| ``MuseLink-$version-x86_64.AppImage`` | **Linux x86_64 AppImage**。赋予执行权限后直接运行（支持应用内 Minisign 验签更新与自动重启，并附带 ``.zsync`` 支持 AppImageUpdate 增量更新）。 |
 | ``MuseLink-$version-linux-x64.deb`` | **Linux x64 ``.deb``**。通过包管理器安装（支持新版本提醒与更新详情）。 |
 | ``MuseLink-$version-macos-universal.dmg`` | **macOS 安装镜像（Apple Silicon & Intel 通用版）**。打开后将 ``MuseLink.app`` 拖入 ``Applications``。 |
 | ``MuseLink-$version-macos-universal.app.zip`` | **macOS 便携包（Apple Silicon & Intel 通用版）**。直接解压即可得到 ``MuseLink.app``。 |
