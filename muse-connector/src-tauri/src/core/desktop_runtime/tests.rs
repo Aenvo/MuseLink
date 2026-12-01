@@ -1,0 +1,388 @@
+use super::*;
+use crate::core::agent_tokens::AgentTokenScopes;
+
+#[test]
+fn old_token_scopes_do_not_gain_desktop_access() {
+    let old = json!({ "search": true, "read": true, "write": true, "exec": true });
+    let scopes: AgentTokenScopes = serde_json::from_value(old.clone()).unwrap();
+    assert!(!scopes.computer_use);
+    assert_eq!(serde_json::to_value(scopes).unwrap(), old);
+}
+
+#[test]
+fn lost_engine_response_cannot_be_treated_as_a_safe_retry() {
+    let receipt = Receipt::from_engine(Err(DesktopError::INTERRUPTED));
+    assert_eq!(receipt.delivery, "delivery_uncertain");
+    assert_eq!(receipt.retry, "unsafe");
+    let receipt = Receipt::from_engine(Ok(json!({
+        "ok": false, "error": { "disposition": { "delivery": "not_delivered" } }
+    })));
+    assert_eq!(receipt.delivery, "not_delivered");
+    assert_eq!(receipt.retry, "safe");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows {
+    use super::*;
+    use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenUpdate};
+    use crate::profile::{ProfileKind, RuntimeProfile};
+
+    struct Harness {
+        runtime: Arc<DesktopRuntime>,
+        home: tempfile::TempDir,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let profile = RuntimeProfile {
+                kind: ProfileKind::Development,
+                home: home.path().into(),
+                onboarding_qa: false,
+            };
+            let (access, error) = AccessRuntime::open(&profile);
+            assert!(error.is_none());
+            let (audit, _) = Audit::new(home.path().join("audit.log"), 64 * 1024, 2);
+            let runtime = DesktopRuntime::new(access, Arc::new(audit), profile.home);
+            runtime.set_online(true);
+            Self { runtime, home }
+        }
+
+        fn issue(&self, note: &str) -> AgentPrincipal {
+            let issued = self
+                .runtime
+                .access
+                .create_agent_token(
+                    AgentTokenDraft {
+                        note: note.into(),
+                        scopes: desktop_only(),
+                        roots: None,
+                    },
+                    false,
+                    |_| {},
+                )
+                .unwrap();
+            self.runtime
+                .access
+                .authenticate_agent_readonly(Some(&format!("Bearer {}", issued.secret)))
+                .unwrap()
+        }
+    }
+
+    fn desktop_only() -> AgentTokenScopes {
+        AgentTokenScopes {
+            search: false,
+            read: false,
+            write: false,
+            exec: false,
+            computer_use: true,
+        }
+    }
+
+    fn pending(principal: AgentPrincipal) -> Session {
+        Session {
+            id: token::generate(),
+            request_id: "test-request".into(),
+            purpose: "test-purpose".into(),
+            principal,
+            until: Instant::now() + PENDING_TTL,
+            status: "awaiting_approval",
+            cancelled: watch::channel(false).0,
+            picker: None,
+            active: None,
+            refs: HashMap::new(),
+            receipts: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_only_token_and_permission_lifecycle() {
+        let harness = Harness::new();
+        let runtime = &harness.runtime;
+        let owner = harness.issue("desktop only");
+        let other = harness.issue("other Muse");
+        assert!(runtime.access.policy().is_none());
+        assert!(runtime.access.agent_ready());
+        assert!(!runtime.access.file_agent_ready());
+        assert!(!owner.allows_exec());
+
+        let session = pending(owner.clone());
+        let id = session.id.clone();
+        let cancelled = session.cancelled.subscribe();
+        runtime.state.lock().unwrap().current = Some(session);
+        assert_eq!(runtime.status(&id, &other), Err(DesktopError::MISSING));
+        assert_eq!(runtime.end(&id, Some(&other)), Err(DesktopError::MISSING));
+        assert_eq!(
+            runtime.observe(&id, &owner).await,
+            Err(DesktopError::INACTIVE)
+        );
+        assert_eq!(
+            runtime.status(&id, &owner).unwrap()["status"],
+            "awaiting_approval"
+        );
+
+        runtime
+            .access
+            .rotate_agent_token(&owner.token_id, false, |_| {})
+            .unwrap();
+        runtime.reconcile();
+        assert_eq!(runtime.status(&id, &owner), Err(DesktopError::FORBIDDEN));
+        assert!(*cancelled.borrow());
+        assert!(runtime.local_state().is_none());
+    }
+
+    #[test]
+    fn denial_expiry_and_pause_release_the_approval_slot() {
+        let harness = Harness::new();
+        let runtime = &harness.runtime;
+        let owner = harness.issue("desktop only");
+        for expected in ["denied", "expired", "connection_paused"] {
+            let mut session = pending(owner.clone());
+            let id = session.id.clone();
+            let cancelled = session.cancelled.subscribe();
+            if expected == "expired" {
+                session.until = Instant::now();
+            }
+            runtime.state.lock().unwrap().current = Some(session);
+            match expected {
+                "denied" => runtime.end(&id, None).unwrap(),
+                "expired" => runtime.reconcile(),
+                _ => runtime.set_online(false),
+            }
+            assert_eq!(runtime.status(&id, &owner).unwrap()["status"], expected);
+            assert!(runtime.local_state().is_none());
+            assert!(*cancelled.borrow());
+        }
+    }
+
+    fn node<'a>(tree: &'a Value, role: &str, name: &str) -> Option<&'a Value> {
+        if tree["role"] == role && tree["name"] == name {
+            return Some(tree);
+        }
+        tree["children"]
+            .as_array()?
+            .iter()
+            .find_map(|child| node(child, role, name))
+    }
+
+    async fn wait_fixture(path: &std::path::Path, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Ok(contents) = tokio::fs::read(path).await
+                    && let Ok(state) = serde_json::from_slice(&contents)
+                    && predicate(&state)
+                {
+                    return state;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("fixture state did not settle")
+    }
+
+    async fn choose_fixture(
+        runtime: &Arc<DesktopRuntime>,
+        owner: &AgentPrincipal,
+        request_id: &str,
+        hwnd: u64,
+        mode: DesktopMode,
+    ) -> String {
+        let (_, response) = runtime
+            .request(
+                owner.clone(),
+                SessionRequest {
+                    request_id: request_id.into(),
+                    purpose: "Disposable WPF fixture".into(),
+                },
+            )
+            .unwrap();
+        let id = response["session_id"].as_str().unwrap().to_owned();
+        runtime.choices(&id).await.unwrap();
+        let choice = {
+            let state = runtime.state.lock().unwrap();
+            let picker = state.current.as_ref().unwrap().picker.as_ref().unwrap();
+            picker
+                .windows
+                .iter()
+                .find(|(_, window)| window.id == format!("w-{hwnd}"))
+                .expect("fixture window is missing from local picker")
+                .0
+                .clone()
+        };
+        runtime.approve(&id, &choice, mode).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the Windows interactive desktop, pinned engine and an explicit disposable fixture"]
+    async fn windows_live_single_window_fixture() {
+        let fixture =
+            std::env::var_os("MUSELINK_DESKTOP_FIXTURE").expect("set the WPF fixture path");
+        let harness = Harness::new();
+        let runtime = &harness.runtime;
+        let owner = harness.issue("desktop only");
+        let state_path = harness.home.path().join("fixture.json");
+        let mut worker = Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File"])
+            .arg(fixture)
+            .arg("-StatePath")
+            .arg(&state_path)
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let fixture = wait_fixture(&state_path, |state| state["generation"] == 1).await;
+        let hwnd = fixture["target"]["handle"].as_u64().unwrap();
+
+        let view = choose_fixture(runtime, &owner, "view", hwnd, DesktopMode::View).await;
+        let observation = runtime.observe(&view, &owner).await.unwrap();
+        assert!(
+            node(&observation["tree"], "textfield", "Fixture input").unwrap()["reference"]
+                .is_null()
+        );
+        let forbidden = ActionRequest {
+            request_id: "view-write".into(),
+            reference: "fake".into(),
+            operation: Operation::Click,
+            value: None,
+        };
+        assert_eq!(
+            runtime.action(view.clone(), owner.clone(), forbidden).await,
+            Err(DesktopError(403, "session_is_view_only"))
+        );
+        runtime.end(&view, None).unwrap();
+
+        let control = choose_fixture(runtime, &owner, "control", hwnd, DesktopMode::Control).await;
+        for (index, (role, name, operation, value)) in [
+            (
+                "textfield",
+                "Fixture input",
+                Operation::SetValue,
+                Some("muse-qa-value"),
+            ),
+            ("group", "First row", Operation::Check, None),
+            ("button", "Show choices", Operation::Click, None),
+            ("button", "Select option", Operation::Click, None),
+            ("button", "Submit fixture", Operation::Click, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let observation = runtime.observe(&control, &owner).await.unwrap();
+            let found = node(&observation["tree"], role, name)
+                .or_else(|| {
+                    observation["popovers"]
+                        .as_array()?
+                        .iter()
+                        .find_map(|tree| node(tree, role, name))
+                })
+                .unwrap_or_else(|| panic!("missing fixture control {name}"));
+            let found = if name == "First row" {
+                node(found, "checkbox", "Include").unwrap()
+            } else {
+                found
+            };
+            let reference = found["reference"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing actionable {name} {found}"));
+            let request_id = format!("step-{index}");
+            let action = || ActionRequest {
+                request_id: request_id.clone(),
+                reference: reference.into(),
+                operation,
+                value: value.map(str::to_owned),
+            };
+            let (_, response) = runtime
+                .action(control.clone(), owner.clone(), action())
+                .await
+                .unwrap();
+            let actual = response["disposition"]["delivery"].as_str().unwrap();
+            assert!(actual.starts_with("delivered_"), "{name}: {response}");
+            let (_, replay) = runtime
+                .action(control.clone(), owner.clone(), action())
+                .await
+                .unwrap();
+            assert_eq!(replay["replayed"], true);
+            assert_eq!(replay["disposition"], response["disposition"]);
+            let mut conflict = action();
+            conflict.reference = "different".into();
+            assert_eq!(
+                runtime
+                    .action(control.clone(), owner.clone(), conflict)
+                    .await,
+                Err(DesktopError(409, "request_id_conflict"))
+            );
+        }
+        let final_state =
+            wait_fixture(&state_path, |state| state["target"]["submissions"] == 1).await;
+        assert_eq!(final_state["cover"]["submissions"], 0);
+        assert_eq!(final_state["cover"]["inputSet"], false);
+        let audit = std::fs::read_to_string(harness.home.path().join("audit.log")).unwrap();
+        assert!(audit.contains("approved_control"));
+        assert!(!audit.contains("muse-qa-value"));
+
+        let observation = runtime.observe(&control, &owner).await.unwrap();
+        let replace = node(&observation["tree"], "button", "Recreate fixture window").unwrap();
+        let old_reference = replace["reference"].as_str().unwrap().to_owned();
+        runtime
+            .action(
+                control.clone(),
+                owner.clone(),
+                ActionRequest {
+                    request_id: "replace-window".into(),
+                    reference: old_reference.clone(),
+                    operation: Operation::Click,
+                    value: None,
+                },
+            )
+            .await
+            .unwrap();
+        let replacement = wait_fixture(&state_path, |state| state["generation"] == 2).await;
+        assert_eq!(
+            runtime.status(&control, &owner).unwrap()["status"],
+            "window_changed"
+        );
+        let replacement = choose_fixture(
+            runtime,
+            &owner,
+            "replacement",
+            replacement["target"]["handle"].as_u64().unwrap(),
+            DesktopMode::Control,
+        )
+        .await;
+        assert_eq!(
+            runtime
+                .action(
+                    replacement.clone(),
+                    owner.clone(),
+                    ActionRequest {
+                        request_id: "stale-action".into(),
+                        reference: old_reference,
+                        operation: Operation::Click,
+                        value: None,
+                    }
+                )
+                .await,
+            Err(DesktopError(409, "reference_stale_or_action_unavailable"))
+        );
+
+        let update = AgentTokenUpdate {
+            note: "".into(),
+            enabled: false,
+            scopes: desktop_only(),
+            roots: None,
+        };
+        runtime
+            .access
+            .update_agent_token(&owner.token_id, update, false)
+            .unwrap();
+        runtime.reconcile();
+        assert_eq!(
+            runtime.observe(&replacement, &owner).await,
+            Err(DesktopError::FORBIDDEN)
+        );
+        assert!(runtime.local_state().is_none());
+        worker.kill().await.unwrap();
+    }
+}

@@ -36,6 +36,7 @@ use super::access_runtime::{AccessRuntime, AgentSearchError};
 use super::agent_tokens::{AgentPrincipal, IdentityUpdateError};
 use super::audit::{Audit, AuditEntry, now_iso};
 use super::config::BridgeConfig;
+use super::desktop_runtime::{ActionRequest, DesktopError, DesktopRuntime, SessionRequest};
 use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
 use super::handle;
@@ -193,7 +194,7 @@ struct Inner {
     file_commits: RwLock<()>,
     token_update: RwLock<()>,
     legacy_enabled: AtomicBool,
-    audit: Audit,
+    audit: Arc<Audit>,
     options: ApiOptions,
     rate: Mutex<HashMap<String, (Instant, u64)>>,
     stats: Stats,
@@ -202,6 +203,7 @@ struct Inner {
     control_jobs: Arc<Semaphore>,
     access: std::sync::OnceLock<Arc<AccessRuntime>>,
     exec: std::sync::OnceLock<Arc<ExecRuntime>>,
+    computer_use: std::sync::OnceLock<Arc<DesktopRuntime>>,
     device_names: std::sync::OnceLock<std::sync::Weak<crate::service::ServiceController>>,
 }
 
@@ -228,7 +230,7 @@ impl ApiState {
                     file_commits: RwLock::new(()),
                     token_update: RwLock::new(()),
                     legacy_enabled: AtomicBool::new(false),
-                    audit,
+                    audit: Arc::new(audit),
                     options: ApiOptions::default(),
                     rate: Mutex::new(HashMap::new()),
                     stats: Stats::default(),
@@ -237,6 +239,7 @@ impl ApiState {
                     control_jobs: Arc::new(Semaphore::new(4)),
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
+                    computer_use: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -263,7 +266,7 @@ impl ApiState {
                     file_commits: RwLock::new(()),
                     token_update: RwLock::new(()),
                     legacy_enabled: AtomicBool::new(false),
-                    audit,
+                    audit: Arc::new(audit),
                     options,
                     rate: Mutex::new(HashMap::new()),
                     stats: Stats::default(),
@@ -272,6 +275,7 @@ impl ApiState {
                     control_jobs: Arc::new(Semaphore::new(4)),
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
+                    computer_use: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -318,6 +322,15 @@ impl ApiState {
     }
     pub(crate) fn attach_exec(&self, exec: Arc<ExecRuntime>) {
         let _ = self.inner.exec.set(exec);
+    }
+    pub(crate) fn attach_computer_use(
+        &self,
+        access: Arc<AccessRuntime>,
+        home: PathBuf,
+    ) -> Arc<DesktopRuntime> {
+        let desktop = DesktopRuntime::new(access, self.inner.audit.clone(), home);
+        let _ = self.inner.computer_use.set(desktop.clone());
+        desktop
     }
     pub(crate) fn attach_device_names(
         &self,
@@ -600,10 +613,15 @@ fn record_response(
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
 ) {
-    let endpoint = parts
+    let original = parts
         .extensions
         .get::<OriginalUri>()
         .map_or(parts.uri.path(), |original| original.0.path());
+    let endpoint = if original.starts_with("/agent/v1/computer-use/") {
+        "/agent/v1/computer-use"
+    } else {
+        original
+    };
     state.stats().complete(endpoint, code, bytes);
     let is_active_file_endpoint = matches!(
         endpoint,
@@ -697,6 +715,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/exec", post(agent_exec_submit))
         .route("/exec/{job_id}", get(agent_exec_status))
         .route("/exec/{job_id}/cancel", post(agent_exec_cancel))
+        .route("/computer-use/sessions", post(desktop_request))
+        .route("/computer-use/sessions/{id}", get(desktop_status))
+        .route("/computer-use/sessions/{id}/observe", get(desktop_observe))
+        .route("/computer-use/sessions/{id}/actions", post(desktop_action))
+        .route("/computer-use/sessions/{id}/end", post(desktop_end))
         .route("/device-name/confirm", post(confirm_device_name))
         .route("/client/identity", post(agent_client_identity))
         .fallback(not_found)
@@ -868,6 +891,7 @@ pub(crate) fn matches_agent_health(body: &Value) -> bool {
 
 async fn agent_roots(State(state): State<ApiState>, request: Request) -> Response {
     let exec = state.inner.exec.get().cloned();
+    let desktop = state.inner.computer_use.get().cloned();
     agent_metadata(state, request, move |access, principal| {
         let aliases = |operation| {
             access
@@ -876,7 +900,7 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 .into_keys()
                 .collect::<Vec<_>>()
         };
-        Some(json!({
+        let mut result = json!({
             "exec": exec.as_ref().is_some_and(|e| e.available_for(principal)),
             "version": "1",
             "roots": {
@@ -884,9 +908,145 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 "read": aliases(Operation::Read),
                 "write": aliases(Operation::Write),
             },
-        }))
+        });
+        if desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.available_for(principal))
+        {
+            result["computer_use"] = json!(true);
+        }
+        Some(result)
     })
     .await
+}
+
+type DesktopCredentials = (Arc<DesktopRuntime>, AgentPrincipal);
+
+fn desktop_credentials(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+) -> Result<DesktopCredentials, Response> {
+    let principal = state
+        .agent_principal(auth_header(parts))
+        .ok_or_else(|| unauthorized_response(state, parts))?;
+    match state.inner.computer_use.get() {
+        Some(runtime) if principal.scopes.computer_use && DesktopRuntime::supported() => {
+            Ok((runtime.clone(), principal))
+        }
+        _ => Err(desktop_response(
+            state,
+            parts,
+            Err(DesktopError(403, "computer_use_not_granted")),
+        )),
+    }
+}
+
+fn desktop_response(
+    state: &ApiState,
+    parts: &axum::http::request::Parts,
+    result: Result<(u16, Value), DesktopError>,
+) -> Response {
+    let (code, data) =
+        result.unwrap_or_else(|DesktopError(code, error)| (code, json!({ "error": error })));
+    respond(state, parts, code, data, true, None, None, None)
+}
+
+async fn desktop_request(State(state): State<ApiState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    let result = serde_json::from_value::<SessionRequest>(body)
+        .map_err(|_| DesktopError(400, "invalid_computer_use_request"))
+        .and_then(|request| runtime.request(principal, request));
+    desktop_response(&state, &parts, result)
+}
+
+async fn desktop_action(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    let result = match serde_json::from_value::<ActionRequest>(body) {
+        Ok(action) => runtime.action(id, principal, action).await,
+        Err(_) => Err(DesktopError(400, "invalid_computer_use_request")),
+    };
+    desktop_response(&state, &parts, result)
+}
+
+async fn desktop_status(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    if let Some(response) = get_auth_failure(&state, &parts) {
+        return response;
+    }
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    desktop_response(
+        &state,
+        &parts,
+        runtime.status(&id, &principal).map(|data| (200, data)),
+    )
+}
+
+async fn desktop_observe(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    if let Some(response) = get_auth_failure(&state, &parts) {
+        return response;
+    }
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    let result = runtime.observe(&id, &principal).await;
+    desktop_response(&state, &parts, result.map(|data| (200, data)))
+}
+
+async fn desktop_end(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    let result = if body == json!({}) {
+        runtime
+            .end(&id, Some(&principal))
+            .map(|_| (200, json!({ "ok": true })))
+    } else {
+        Err(DesktopError(400, "invalid_computer_use_request"))
+    };
+    desktop_response(&state, &parts, result)
 }
 
 async fn agent_desktop(State(state): State<ApiState>, request: Request) -> Response {
@@ -3803,6 +3963,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_routes_require_an_independent_agent_scope() {
+        let e = setup(false, default_opts());
+        let (_, file_token) = setup_agent_file_grant(&e);
+        e.state
+            .attach_computer_use(e.state.inner.access.get().unwrap().clone(), e.dir.clone());
+        let route = "/agent/v1/computer-use/sessions";
+        let body = r#"{"request_id":"try","purpose":"fixture"}"#;
+        assert_eq!(
+            call(&e.app, "POST", route, Some(&e.token), body).await.0,
+            401
+        );
+        let (status, result, _) = call(&e.app, "POST", route, Some(&file_token), body).await;
+        assert_eq!(status, 403);
+        assert_eq!(result["error"], "computer_use_not_granted");
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/roots", Some(&file_token), "")
+                .await
+                .0,
+            200
+        );
+    }
+
+    #[tokio::test]
     async fn explicit_content_is_required_on_both_write_routes() {
         for agent in [false, true] {
             let e = setup(false, default_opts());
@@ -4314,6 +4497,7 @@ mod tests {
                         read: true,
                         write: false,
                         exec: false,
+                        computer_use: false,
                     },
                     roots: Some(["work".into()].into()),
                 },

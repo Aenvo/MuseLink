@@ -1,0 +1,206 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState } from "react";
+import { Monitor } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useLanguage } from "@/lib/i18n";
+
+type Mode = "view" | "control";
+
+interface Session {
+  session_id: string;
+  requester: string;
+  token_hint: string;
+  purpose: string;
+  status: "awaiting_approval" | "active";
+  remaining_seconds: number;
+  mode: Mode | null;
+  window_title: string | null;
+  application: string | null;
+}
+
+interface WindowChoice {
+  id: string;
+  title: string;
+  application: string;
+  process_id: number;
+  position: string | null;
+}
+
+const errorLabels = {
+  computer_use_engine_unavailable: "桌面协助需要 Windows x64 版 agent-desktop 1.4.0。",
+  computer_use_engine_interrupted: "暂时无法读取窗口。请刷新后重试。",
+  desktop_not_interactive: "请先解锁并返回 Windows 桌面。",
+  window_changed: "窗口已变化，请刷新并重新选择。",
+  computer_use_busy: "桌面协助正忙，请稍后重试。",
+} as const;
+
+function errorLabel(error: unknown) {
+  return errorLabels[error as keyof typeof errorLabels] ?? "操作未完成";
+}
+
+function DesktopApproval({ session }: { session: Session }) {
+  const { t } = useLanguage();
+  const [windows, setWindows] = useState<WindowChoice[] | null>(null);
+  const [selected, setSelected] = useState("");
+  const [mode, setMode] = useState<Mode>("view");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const sessionId = session.session_id;
+
+  async function refresh() {
+    setBusy(true);
+    setSelected("");
+    setWindows(null);
+    setError(null);
+    try {
+      setWindows(await invoke<WindowChoice[]>("computer_use_windows", { sessionId }));
+    } catch (error) {
+      setError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function decide(allow: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke(allow ? "approve_computer_use" : "end_computer_use",
+        allow ? { sessionId, choice: selected, mode } : { sessionId });
+    } catch (error) {
+      setError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open>
+      <DialogContent showCloseButton={false} onEscapeKeyDown={event => event.preventDefault()}
+        onPointerDownOutside={event => event.preventDefault()} className="gap-4">
+        <DialogHeader className="gap-2">
+          <DialogTitle>{t("允许 Muse 查看或操作一个窗口？")}</DialogTitle>
+          <DialogDescription>
+            {t("请求来自 {0}", session.requester)}
+            {" · "}{session.token_hint}
+            {" · "}{t("剩余 {0} 秒", session.remaining_seconds)}
+          </DialogDescription>
+        </DialogHeader>
+        <p className="max-h-24 overflow-y-auto break-words rounded-md border p-3 text-sm" dir="auto">
+          {session.purpose}
+        </p>
+        <Field>
+          <FieldLabel htmlFor="desktop-target">{t("授权窗口")}</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={selected} onValueChange={setSelected} disabled={busy || !windows?.length}>
+              <SelectTrigger id="desktop-target" className="min-w-0 flex-1">
+                <SelectValue placeholder={t("选择窗口")} />
+              </SelectTrigger>
+              <SelectContent>
+                {windows?.map(window => (
+                  <SelectItem key={window.id} value={window.id}>
+                    {window.title || window.application} · {window.application} · {window.process_id}
+                    {window.position && " · " + window.position}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button type="button" variant="outline" onClick={() => void refresh()} disabled={busy}>
+              {t(windows ? "刷新窗口列表" : "读取窗口列表")}
+            </Button>
+          </div>
+          {windows?.length === 0 && <p className="text-sm text-muted-foreground">{t("没有可授权的窗口。")}</p>}
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="desktop-mode">{t("桌面权限")}</FieldLabel>
+          <Select value={mode} onValueChange={value => setMode(value as Mode)} disabled={busy}>
+            <SelectTrigger id="desktop-mode" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="view">{t("仅查看控件")}</SelectItem>
+              <SelectItem value="control">{t("查看和操作控件")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>{t("拒绝")}</Button>
+          <Button disabled={!selected || busy || session.remaining_seconds <= 0} onClick={() => void decide(true)}>
+            {t("允许 10 分钟")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function ComputerUseSession({ approvalBlocked }: { approvalBlocked: boolean }) {
+  const { t } = useLanguage();
+  const [session, setSession] = useState<Session | null>(null);
+  const [ending, setEnding] = useState(false);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let revision = 0;
+    const refresh = async () => {
+      const current = ++revision;
+      try {
+        const next = await invoke<Session | null>("computer_use_state");
+        if (!disposed && current === revision) setSession(next);
+      } catch {
+        // The next window event or active-session refresh covers a failed poll.
+      }
+    };
+    const subscription = listen("computer-use-changed", () => void refresh());
+    void subscription.then(() => { if (!disposed) void refresh(); });
+    const interval = session ? window.setInterval(() => void refresh(), 1000) : null;
+    return () => {
+      disposed = true;
+      if (interval !== null) window.clearInterval(interval);
+      void subscription.then(unlisten => unlisten()).catch(() => {});
+    };
+  }, [session?.session_id]);
+
+  if (!session) return null;
+  if (session.status === "awaiting_approval") {
+    return approvalBlocked ? null : <DesktopApproval key={session.session_id} session={session} />;
+  }
+
+  async function end(sessionId: string) {
+    setEnding(true);
+    try {
+      await invoke("end_computer_use", { sessionId });
+    } catch (error) {
+      toast.error(t(errorLabel(error)));
+    } finally {
+      setEnding(false);
+    }
+  }
+
+  return (
+    <div className="app-shell flex shrink-0 items-center justify-between gap-2 border-b bg-muted/40 py-2 text-sm">
+      <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
+          <Monitor className="size-4 shrink-0" aria-hidden="true" />
+          <span className="truncate" title={session.window_title ?? undefined}>
+            {session.requester} · {session.window_title || session.application}
+          </span>
+        </div>
+        <div className="text-caption text-muted-foreground">
+          {t(session.mode === "view" ? "仅查看控件" : "查看和操作控件")}
+          {" · "}{t("剩余 {0} 秒", session.remaining_seconds)}
+        </div>
+      </div>
+      <Button size="sm" variant="outline" disabled={ending} onClick={() => void end(session.session_id)}>
+        {t("结束桌面协助")}
+      </Button>
+    </div>
+  );
+}

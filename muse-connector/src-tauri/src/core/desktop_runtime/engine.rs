@@ -1,0 +1,379 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+
+use super::{DesktopError, DesktopResult};
+
+const BINARY: &str = "agent-desktop-win32-x64.exe";
+const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
+const ENGINE_TIMEOUT: Duration = Duration::from_secs(9);
+
+// Keep the verified file open. On Windows the sharing mode prevents writes
+// and replacement while a session can launch this executable.
+pub(super) struct Engine {
+    path: PathBuf,
+    _file: std::fs::File,
+    home: tempfile::TempDir,
+}
+
+impl Engine {
+    fn candidates() -> impl Iterator<Item = PathBuf> {
+        let beside_app = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|parent| parent.join(BINARY)));
+        let npm =
+            dirs::data_dir().map(|dir| dir.join("npm/node_modules/agent-desktop/bin").join(BINARY));
+        beside_app.into_iter().chain(npm)
+    }
+
+    pub(super) fn installed() -> bool {
+        cfg!(all(windows, target_arch = "x86_64")) && Self::candidates().any(|path| path.is_file())
+    }
+
+    pub(super) fn open(home: &Path) -> DesktopResult<Self> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+            let home = home.join("computer-use");
+            super::super::access::reject_reparse_ancestors(&home)
+                .map_err(|_| DesktopError::UNAVAILABLE)?;
+            std::fs::create_dir_all(&home).map_err(|_| DesktopError::UNAVAILABLE)?;
+            super::super::access::reject_reparse_ancestors(&home)
+                .map_err(|_| DesktopError::UNAVAILABLE)?;
+
+            // Native Windows x64 artifact from agent-desktop 1.4.0.
+            const HASH: &str = "0a07be6eb122c0a27e3a21e559fe060feedf78178facb98ea8d55db7d2a9f8ff";
+            for path in Self::candidates() {
+                let Ok(path) = path.canonicalize() else {
+                    continue;
+                };
+                let Ok(mut file) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .open(&path)
+                else {
+                    continue;
+                };
+                if !file
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.len() <= 64 * 1024 * 1024)
+                {
+                    continue;
+                }
+                let mut hash = Sha256::new();
+                let mut buffer = [0; 64 * 1024];
+                loop {
+                    match file.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => hash.update(&buffer[..read]),
+                        Err(_) => break,
+                    }
+                }
+                if format!("{:x}", hash.finalize()) != HASH {
+                    continue;
+                }
+                let home = tempfile::Builder::new()
+                    .prefix("desktop-")
+                    .tempdir_in(&home)
+                    .map_err(|_| DesktopError::UNAVAILABLE)?;
+                return Ok(Self {
+                    path,
+                    _file: file,
+                    home,
+                });
+            }
+        }
+        let _ = home;
+        Err(DesktopError::UNAVAILABLE)
+    }
+
+    pub(super) async fn run(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        mut cancelled: watch::Receiver<bool>,
+        launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
+    ) -> DesktopResult<Value> {
+        let mut command = Command::new(&self.path);
+        command
+            .args(args)
+            .current_dir(self.home.path())
+            .env_clear()
+            // The engine must create this directory to apply its private DACL.
+            .env("AGENT_DESKTOP_HOME", self.home.path().join("engine"))
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        for key in [
+            "SystemRoot",
+            "WINDIR",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "LOCALAPPDATA",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+
+        let mut child = launch(&mut command)?;
+        let stdout = child.stdout.take().ok_or(DesktopError::INTERRUPTED)?;
+        let mut stdin = child.stdin.take();
+        let wait = async {
+            let write = async {
+                if let (Some(mut writer), Some(input)) = (stdin.take(), input) {
+                    writer.write_all(input.as_bytes()).await?;
+                }
+                Ok::<(), std::io::Error>(())
+            };
+            let read = async {
+                let mut bytes = Vec::new();
+                stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).await?;
+                Ok::<_, std::io::Error>(bytes)
+            };
+            let (_, bytes, _) = tokio::try_join!(write, read, child.wait())?;
+            Ok::<_, std::io::Error>(bytes)
+        };
+        let bytes = tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|stop| *stop) => None,
+            result = tokio::time::timeout(ENGINE_TIMEOUT, wait) => result.ok().and_then(Result::ok),
+        };
+        let Some(bytes) = bytes else {
+            let _ = child.kill().await;
+            return Err(DesktopError::INTERRUPTED);
+        };
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(DesktopError::INTERRUPTED);
+        }
+        let envelope: Value =
+            serde_json::from_slice(&bytes).map_err(|_| DesktopError::INTERRUPTED)?;
+        if envelope["version"] != "2.7" || !envelope["ok"].is_boolean() {
+            return Err(DesktopError::INTERRUPTED);
+        }
+        Ok(envelope)
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub(super) struct Window {
+    pub id: String,
+    pub title: String,
+    pub app_name: String,
+    pub pid: u32,
+    pub process_instance: String,
+}
+
+impl Window {
+    fn handle(&self) -> Option<usize> {
+        parse_handle(&self.id)
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.pid != std::process::id()
+            && self
+                .handle()
+                .is_some_and(|handle| platform::visible_process(handle) == Some(self.pid))
+            && platform::process_instance(self.pid).as_deref() == Some(&self.process_instance)
+    }
+}
+
+fn parse_handle(id: &str) -> Option<usize> {
+    id.strip_prefix("w-")?
+        .parse::<usize>()
+        .ok()
+        .filter(|id| *id != 0)
+}
+
+// A property belongs to the HWND instance and disappears when it is
+// destroyed, including when the same process later reuses its numeric HWND.
+pub(super) struct WindowPin {
+    pub window: Window,
+    handle: usize,
+    marker: Vec<u16>,
+    owner: Option<Arc<WindowPin>>,
+}
+
+impl WindowPin {
+    pub(super) fn new(window: Window, owner: Option<Arc<Self>>) -> DesktopResult<Self> {
+        let handle = window.handle().ok_or(DesktopError::WINDOW_CHANGED)?;
+        let marker = format!("MuseLink.{}", super::token::generate())
+            .encode_utf16()
+            .chain([0])
+            .collect::<Vec<_>>();
+        let pin = Self {
+            window,
+            handle,
+            marker,
+            owner,
+        };
+        if !pin.matches_window() || !platform::set_marker(pin.handle, &pin.marker) || !pin.is_live()
+        {
+            return Err(DesktopError::WINDOW_CHANGED);
+        }
+        Ok(pin)
+    }
+
+    fn matches_window(&self) -> bool {
+        self.window.is_live()
+            && self.owner.as_ref().is_none_or(|owner| {
+                owner.is_live()
+                    && self.window.pid == owner.window.pid
+                    && platform::owner(self.handle) == owner.handle
+            })
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.matches_window() && platform::has_marker(self.handle, &self.marker)
+    }
+
+    pub(super) fn popover(self: &Arc<Self>, id: &str) -> Option<Arc<Self>> {
+        let mut window = self.window.clone();
+        window.id = id.to_owned();
+        Self::new(window, Some(self.clone())).ok().map(Arc::new)
+    }
+}
+
+impl Drop for WindowPin {
+    fn drop(&mut self) {
+        if platform::has_marker(self.handle, &self.marker) {
+            platform::remove_marker(self.handle, &self.marker);
+        }
+    }
+}
+
+pub(super) use platform::on_input_desktop;
+
+#[cfg(windows)]
+mod platform {
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_READOBJECTS, GetThreadDesktop, GetUserObjectInformationW,
+        OpenInputDesktop, UOI_NAME,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThreadId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GW_OWNER, GetPropW, GetWindow, GetWindowThreadProcessId, IsWindowVisible, RemovePropW,
+        SetPropW,
+    };
+
+    pub(in super::super) fn on_input_desktop() -> bool {
+        fn default_name(desktop: HANDLE) -> bool {
+            let mut name = [0u16; 64];
+            let ok = unsafe {
+                GetUserObjectInformationW(
+                    desktop,
+                    UOI_NAME,
+                    name.as_mut_ptr().cast(),
+                    size_of_val(&name) as u32,
+                    ptr::null_mut(),
+                )
+            };
+            ok != 0
+                && name
+                    .iter()
+                    .copied()
+                    .take_while(|unit| *unit != 0)
+                    .eq("Default".encode_utf16())
+        }
+        let input = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+        if input.is_null() {
+            return false;
+        }
+        let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        let matches = default_name(input) && default_name(desktop);
+        unsafe { CloseDesktop(input) };
+        matches
+    }
+
+    pub(super) fn visible_process(handle: usize) -> Option<u32> {
+        let mut pid = 0;
+        let window = handle as HWND;
+        let thread = unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        (thread != 0 && unsafe { IsWindowVisible(window) } != 0).then_some(pid)
+    }
+
+    pub(super) fn process_instance(pid: u32) -> Option<String> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut created = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        let ok =
+            unsafe { GetProcessTimes(process, &mut created, &mut exit, &mut kernel, &mut user) };
+        unsafe { CloseHandle(process) };
+        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        (ok != 0 && ticks != 0).then(|| {
+            format!(
+                "windows-proc-v1:{}:{}",
+                ticks / 10_000_000,
+                ticks % 10_000_000
+            )
+        })
+    }
+
+    pub(super) fn owner(handle: usize) -> usize {
+        unsafe { GetWindow(handle as HWND, GW_OWNER) as usize }
+    }
+
+    pub(super) fn set_marker(handle: usize, marker: &[u16]) -> bool {
+        unsafe { SetPropW(handle as HWND, marker.as_ptr(), std::ptr::dangling_mut()) != 0 }
+    }
+
+    pub(super) fn has_marker(handle: usize, marker: &[u16]) -> bool {
+        unsafe { GetPropW(handle as HWND, marker.as_ptr()) == std::ptr::dangling_mut() }
+    }
+
+    pub(super) fn remove_marker(handle: usize, marker: &[u16]) {
+        unsafe { RemovePropW(handle as HWND, marker.as_ptr()) };
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    pub(in super::super) fn on_input_desktop() -> bool {
+        false
+    }
+    pub(super) fn visible_process(_: usize) -> Option<u32> {
+        None
+    }
+    pub(super) fn process_instance(_: u32) -> Option<String> {
+        None
+    }
+    pub(super) fn owner(_: usize) -> usize {
+        0
+    }
+    pub(super) fn set_marker(_: usize, _: &[u16]) -> bool {
+        false
+    }
+    pub(super) fn has_marker(_: usize, _: &[u16]) -> bool {
+        false
+    }
+    pub(super) fn remove_marker(_: usize, _: &[u16]) {}
+}

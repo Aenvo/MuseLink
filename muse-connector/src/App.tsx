@@ -13,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/status-badge";
 import { ConfirmAction, Notice, type Confirmation } from "@/components/feedback";
 import ApprovalDialog from "@/components/approval-dialog";
+import ComputerUseSession from "@/components/computer-use-session";
 import ChangelogDialog from "@/components/changelog-dialog";
 import UpdateNotice from "@/components/update-notice";
 import { useBridge, type BridgeModel, type TunnelStatus } from "@/lib/use-bridge";
@@ -222,6 +223,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
         {transitional ? <Spinner data-icon="inline-start" aria-hidden="true" role="presentation" /> : paused ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}{transitional ? stopping ? t("正在暂停…") : t("正在开启…") : paused ? t("开启连接") : t("暂停连接")}
       </Button> : null}
     </header>
+    {s?.computer_use_supported && <ComputerUseSession approvalBlocked={!!s.pending_approvals.length} />}
     <Tabs value={page} onValueChange={navigate} className="min-h-0 flex-1 gap-0">
       <nav className="app-shell app-navigation shrink-0" aria-label={t("主导航")}><TabsList className="grid h-10 w-full grid-cols-6">{pages.map(([value, label]) => {
         const showUpdateDot = value === "about" && updater.hasUpdate;

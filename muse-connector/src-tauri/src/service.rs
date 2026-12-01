@@ -65,6 +65,8 @@ pub struct Snapshot {
     pub exec_supported: bool,
     pub exec_enabled: bool,
     pub exec_available: bool,
+    pub computer_use_supported: bool,
+    pub computer_use_engine_installed: bool,
     pub legacy_api_enabled: bool,
     pub legacy_api_can_enable: bool,
     pub pending_approvals: Vec<ApprovalView>,
@@ -108,6 +110,7 @@ pub struct ServiceController {
     pub logs: Arc<Audit>,
     access: Arc<AccessRuntime>,
     exec: Arc<ExecRuntime>,
+    pub(crate) computer_use: Arc<crate::core::desktop_runtime::DesktopRuntime>,
     access_update: Mutex<()>,
     desktop: RwLock<DesktopState>,
     runtime: Mutex<Runtime>,
@@ -206,6 +209,7 @@ impl ServiceController {
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
+        let computer_use = api.attach_computer_use(access.clone(), profile.home.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         logs.protect_secret(&api.token());
         if let Some(secret) = access.take_migrated_legacy_secret() {
@@ -231,6 +235,7 @@ impl ServiceController {
             logs,
             access,
             exec,
+            computer_use,
             access_update: Mutex::new(()),
             desktop: RwLock::new(desktop),
             runtime: Mutex::new(Runtime {
@@ -302,6 +307,9 @@ impl ServiceController {
             exec_supported: cfg!(windows),
             exec_enabled: self.exec.is_enabled(),
             exec_available,
+            computer_use_supported: crate::core::desktop_runtime::DesktopRuntime::supported(),
+            computer_use_engine_installed: crate::core::desktop_runtime::DesktopRuntime::installed(
+            ),
             legacy_api_enabled,
             legacy_api_can_enable,
             pending_approvals: self.exec.pending_approvals(),
@@ -319,7 +327,10 @@ impl ServiceController {
             status: self.status(),
             stats: self.api.stats_snapshot(),
             dependencies: self.tool_status(),
-            capabilities: crate::capabilities::file_tools_boundary(agent_ready, exec_available),
+            capabilities: crate::capabilities::file_tools_boundary(
+                self.access.file_agent_ready(),
+                exec_available,
+            ),
             version: env!("CARGO_PKG_VERSION"),
             log_bytes: self
                 .api
@@ -401,6 +412,7 @@ impl ServiceController {
         } else {
             self.exec.reconcile_access();
         }
+        self.computer_use.reconcile();
         self.reset_agent_public_result();
         self.status.send_modify(|_| {});
         Ok(view)
@@ -433,6 +445,7 @@ impl ServiceController {
         .await
         .map_err(|_| "轮换 Muse 专用令牌未完成".to_string())??;
         self.exec.abort_token(id, "Muse 专用令牌已轮换");
+        self.computer_use.reconcile();
         self.reset_agent_public_result();
         self.status.send_modify(|_| {});
         Ok(issued)
@@ -456,6 +469,7 @@ impl ServiceController {
             return Ok(());
         }
         self.exec.abort_token(id, "Muse 专用令牌已撤销");
+        self.computer_use.reconcile();
         self.after_tokens_cleared_if_empty().await?;
         self.status.send_modify(|_| {});
         Ok(())
@@ -473,6 +487,7 @@ impl ServiceController {
         .await
         .map_err(|_| "撤销 Muse 专用令牌未完成".to_string())??;
         self.exec.abort_all("Muse 专用令牌已全部撤销");
+        self.computer_use.reconcile();
         self.after_tokens_cleared_if_empty().await?;
         self.status.send_modify(|_| {});
         Ok(())
@@ -577,13 +592,20 @@ impl ServiceController {
 
     pub(crate) async fn agent_probe_context(
         &self,
-    ) -> Result<(String, HealthProbeGuard, Option<String>, AccessPolicy), String> {
+    ) -> Result<
+        (
+            String,
+            HealthProbeGuard,
+            Option<String>,
+            Option<AccessPolicy>,
+        ),
+        String,
+    > {
         let _update = self.access_update.lock().await;
-        let policy = self
-            .access
-            .policy()
-            .filter(|_| self.access.agent_ready())
-            .ok_or("请先保存文件授权并创建已启用的 Muse 专用令牌")?;
+        if !self.access.agent_ready() {
+            return Err("请先创建具有可用权限的 Muse 专用令牌".into());
+        }
+        let policy = self.access.policy();
         let token_version = self.access.agent_token_version();
         let (probe_secret, guard) = self.access.begin_health_probe();
         Ok((probe_secret, guard, token_version, policy))
@@ -920,6 +942,7 @@ impl ServiceController {
             return Err("请先保存文件授权并启用 Muse 文件工具".into());
         }
         if runtime.api_task.as_ref().is_some_and(|t| t.is_finished()) {
+            self.computer_use.set_online(false);
             runtime.api_task.take();
             runtime.shutdown.take();
             self.logs
@@ -966,6 +989,7 @@ impl ServiceController {
             runtime.actual_port = listener.local_addr().map_err(|e| e.to_string())?.port();
             let (tx, rx) = watch::channel(false);
             let api = self.api.clone();
+            self.computer_use.set_online(true);
             runtime.api_task = Some(tokio::spawn(async move {
                 api::serve_listener(api, listener, rx).await
             }));
@@ -1047,6 +1071,7 @@ impl ServiceController {
         }
     }
     async fn stop_api(&self, runtime: &mut Runtime) {
+        self.computer_use.set_online(false);
         if let Some(tx) = runtime.shutdown.take() {
             let _ = tx.send(true);
         }
@@ -1061,6 +1086,7 @@ impl ServiceController {
         }
     }
     async fn stop_locked(&self, runtime: &mut Runtime) -> Result<(), String> {
+        self.computer_use.set_online(false);
         self.access.cancel_search();
         self.exec.abort_all("连接已暂停");
         runtime.generation = runtime.generation.wrapping_add(1);
@@ -1507,11 +1533,11 @@ impl ServiceController {
         &self,
         expected: &TunnelStatus,
         token_version: Option<&str>,
-        policy: &AccessPolicy,
+        policy: &Option<AccessPolicy>,
         success: bool,
     ) -> Result<(), String> {
         let _update = self.access_update.lock().await;
-        if self.access.policy().as_ref() != Some(policy)
+        if self.access.policy().as_ref() != policy.as_ref()
             || !self.access.agent_ready()
             || self.access.agent_token_version().as_deref() != token_version
         {
@@ -3492,6 +3518,7 @@ mod tests {
                     read: true,
                     write: true,
                     exec: false,
+                    computer_use: false,
                 },
                 roots: None,
             })

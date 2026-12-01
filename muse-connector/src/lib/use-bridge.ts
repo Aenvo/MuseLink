@@ -39,6 +39,7 @@ export type ExecMode = "direct" | "powershell" | "cmd";
 export type RiskTier = "auto" | "session" | "always";
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
 export interface AgentTokenScopes {
+  computer_use?: boolean;
   search: boolean;
   read: boolean;
   write: boolean;
@@ -117,6 +118,8 @@ export interface Snapshot {
   agent_token_version?: string | null;
   agent_tokens: AgentTokenView[];
   exec_supported: boolean;
+  computer_use_supported: boolean;
+  computer_use_engine_installed: boolean;
   exec_enabled: boolean;
   exec_available: boolean;
   legacy_api_enabled: boolean;

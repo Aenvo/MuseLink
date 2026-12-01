@@ -33,6 +33,12 @@ pub struct AgentTokenScopes {
     pub read: bool,
     pub write: bool,
     pub exec: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub computer_use: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for AgentTokenScopes {
@@ -42,6 +48,7 @@ impl Default for AgentTokenScopes {
             read: true,
             write: true,
             exec: true,
+            computer_use: false,
         }
     }
 }
@@ -56,7 +63,11 @@ impl AgentTokenScopes {
     }
 
     pub fn any_enabled(self) -> bool {
-        self.search || self.read || self.write || self.exec
+        self.search
+            || self.read
+            || self.write
+            || self.exec
+            || (cfg!(all(windows, target_arch = "x86_64")) && self.computer_use)
     }
 }
 
@@ -99,6 +110,7 @@ pub(crate) struct LoadedAgentToken {
 #[derive(Debug, Clone)]
 pub(crate) struct AgentPrincipal {
     pub token_id: String,
+    pub(crate) credential_revision: Option<[u8; 32]>,
     pub muse_name: Option<String>,
     pub previous_muse_name: Option<String>,
     pub note: String,
@@ -111,6 +123,7 @@ impl AgentPrincipal {
     pub(crate) fn from_record(record: &AgentTokenRecord) -> Self {
         Self {
             token_id: record.id.clone(),
+            credential_revision: decode_hex_digest(&record.token_hash),
             muse_name: record.muse_name.clone(),
             previous_muse_name: record.previous_muse_name.clone(),
             note: record.note.clone(),

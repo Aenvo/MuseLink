@@ -150,6 +150,49 @@ async fn set_legacy_api_enabled(
     state.set_legacy_api_enabled(enabled).await
 }
 #[tauri::command]
+fn computer_use_state(
+    state: tauri::State<'_, Arc<ServiceController>>,
+) -> Option<core::desktop_runtime::DesktopStateView> {
+    state.computer_use.local_state()
+}
+
+#[tauri::command]
+async fn computer_use_windows(
+    state: tauri::State<'_, Arc<ServiceController>>,
+    session_id: String,
+) -> Result<Vec<core::desktop_runtime::DesktopChoice>, &'static str> {
+    state
+        .computer_use
+        .choices(&session_id)
+        .await
+        .map_err(|error| error.1)
+}
+
+#[tauri::command]
+async fn approve_computer_use(
+    state: tauri::State<'_, Arc<ServiceController>>,
+    session_id: String,
+    choice: String,
+    mode: core::desktop_runtime::DesktopMode,
+) -> Result<(), &'static str> {
+    state
+        .computer_use
+        .approve(&session_id, &choice, mode)
+        .map_err(|error| error.1)
+}
+
+#[tauri::command]
+fn end_computer_use(
+    state: tauri::State<'_, Arc<ServiceController>>,
+    session_id: String,
+) -> Result<(), &'static str> {
+    state
+        .computer_use
+        .end(&session_id, None)
+        .map_err(|error| error.1)
+}
+
+#[tauri::command]
 fn resolve_exec_approval(
     id: String,
     decision: core::exec_runtime::ApprovalDecision,
@@ -952,6 +995,23 @@ pub fn run() {
                     }
                 }
             });
+            if core::desktop_runtime::DesktopRuntime::supported() {
+                let desktop = startup.computer_use.clone();
+                let mut updates = desktop.subscribe();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    while updates.changed().await.is_ok() {
+                        let pending = desktop
+                            .local_state()
+                            .is_some_and(|state| state.status == "awaiting_approval");
+                        if pending {
+                            tray::show_main(&handle);
+                        }
+                        tray::refresh(&handle);
+                        let _ = handle.emit("computer-use-changed", ());
+                    }
+                });
+            }
             for mut receiver in [startup.api.audit().subscribe(), startup.logs.subscribe()] {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -1030,6 +1090,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            computer_use_state,
+            computer_use_windows,
+            approve_computer_use,
+            end_computer_use,
             get_snapshot,
             get_status,
             get_stats,

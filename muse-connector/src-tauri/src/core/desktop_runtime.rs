@@ -1,0 +1,1032 @@
+//! Approval and execution for a short-lived, single-window Windows session.
+mod engine;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::process::{Child, Command};
+use tokio::sync::{Semaphore, watch};
+
+use super::access_runtime::AccessRuntime;
+use super::agent_tokens::AgentPrincipal;
+use super::audit::{Audit, AuditEntry, now_iso};
+use super::token;
+use engine::{Engine, Window, WindowPin, on_input_desktop};
+
+const PENDING_TTL: Duration = Duration::from_secs(120);
+const ACTIVE_TTL: Duration = Duration::from_secs(600);
+const MAX_RECEIPTS: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DesktopError(pub u16, pub &'static str);
+type DesktopResult<T> = Result<T, DesktopError>;
+
+impl DesktopError {
+    const UNAVAILABLE: Self = Self(503, "computer_use_engine_unavailable");
+    const INTERRUPTED: Self = Self(503, "computer_use_engine_interrupted");
+    const NOT_INTERACTIVE: Self = Self(409, "desktop_not_interactive");
+    const WINDOW_CHANGED: Self = Self(409, "window_changed");
+    const INACTIVE: Self = Self(409, "session_inactive");
+    const BUSY: Self = Self(409, "computer_use_busy");
+    const MISSING: Self = Self(404, "session_not_found");
+    const FORBIDDEN: Self = Self(403, "computer_use_not_granted");
+    const INVALID: Self = Self(400, "invalid_computer_use_request");
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DesktopMode {
+    View,
+    Control,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct DesktopStateView {
+    pub session_id: String,
+    pub requester: String,
+    pub token_hint: String,
+    pub purpose: String,
+    pub status: &'static str,
+    pub remaining_seconds: u64,
+    pub mode: Option<DesktopMode>,
+    pub window_title: Option<String>,
+    pub application: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct DesktopChoice {
+    pub id: String,
+    pub title: String,
+    pub application: String,
+    pub process_id: u32,
+    pub position: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionRequest {
+    pub request_id: String,
+    pub purpose: String,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Click,
+    SetValue,
+    Check,
+    Uncheck,
+}
+
+impl Operation {
+    fn cli(self) -> &'static str {
+        match self {
+            Self::Click => "click",
+            Self::SetValue => "set-value",
+            Self::Check => "check",
+            Self::Uncheck => "uncheck",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ActionRequest {
+    request_id: String,
+    reference: String,
+    operation: Operation,
+    value: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Receipt {
+    delivery: &'static str,
+    retry: &'static str,
+    effect: &'static str,
+}
+
+impl Receipt {
+    const NOT_DELIVERED: Self = Self {
+        delivery: "not_delivered",
+        retry: "safe",
+        effect: "unknown",
+    };
+    const UNCERTAIN: Self = Self {
+        delivery: "delivery_uncertain",
+        retry: "unsafe",
+        effect: "unknown",
+    };
+    const RUNNING: Self = Self {
+        delivery: "in_progress",
+        retry: "unsafe",
+        effect: "unknown",
+    };
+
+    fn from_engine(result: DesktopResult<Value>) -> Self {
+        let Ok(result) = result else {
+            return Self::UNCERTAIN;
+        };
+        let payload = &result[if result["ok"] == true {
+            "data"
+        } else {
+            "error"
+        }];
+        let delivery = payload["disposition"]["delivery"].as_str();
+        let effect = match payload["effect"].as_str() {
+            Some("observed") => "observed",
+            Some("not_observed") => "not_observed",
+            Some("indeterminate") => "indeterminate",
+            _ => "unknown",
+        };
+        match delivery {
+            Some("not_delivered") => Self::NOT_DELIVERED,
+            Some("delivered_verified") => Self {
+                delivery: "delivered_verified",
+                retry: "unsafe",
+                effect,
+            },
+            Some("delivered_unverified") => Self {
+                delivery: "delivered_unverified",
+                retry: "unsafe",
+                effect,
+            },
+            _ => Self::UNCERTAIN,
+        }
+    }
+}
+
+struct StoredReceipt {
+    fingerprint: [u8; 32],
+    result: Receipt,
+}
+
+#[derive(Clone)]
+struct Reference {
+    target: Arc<WindowPin>,
+    engine_ref: String,
+    operations: Vec<Operation>,
+}
+
+struct Picker {
+    engine: Arc<Engine>,
+    windows: HashMap<String, Window>,
+    listed: Instant,
+}
+
+#[derive(Clone)]
+struct Active {
+    engine: Arc<Engine>,
+    target: Arc<WindowPin>,
+    mode: DesktopMode,
+}
+
+struct Session {
+    id: String,
+    request_id: String,
+    purpose: String,
+    principal: AgentPrincipal,
+    until: Instant,
+    status: &'static str,
+    cancelled: watch::Sender<bool>,
+    picker: Option<Picker>,
+    active: Option<Active>,
+    refs: HashMap<String, Reference>,
+    receipts: HashMap<String, StoredReceipt>,
+}
+
+impl Session {
+    fn remote(&self) -> Value {
+        json!({
+            "session_id": self.id,
+            "status": self.status,
+            "remaining_seconds": seconds_left(self.until),
+            "mode": self.active.as_ref().map(|active| active.mode),
+        })
+    }
+
+    fn local(&self) -> DesktopStateView {
+        DesktopStateView {
+            session_id: self.id.clone(),
+            requester: self.principal.display_label(),
+            token_hint: self.principal.token_hint.clone(),
+            purpose: self.purpose.clone(),
+            status: self.status,
+            remaining_seconds: seconds_left(self.until),
+            mode: self.active.as_ref().map(|active| active.mode),
+            window_title: self
+                .active
+                .as_ref()
+                .map(|active| active.target.window.title.clone()),
+            application: self
+                .active
+                .as_ref()
+                .map(|active| active.target.window.app_name.clone()),
+        }
+    }
+
+    fn owned_by(&self, principal: &AgentPrincipal) -> bool {
+        self.principal.token_id == principal.token_id
+            && self.principal.credential_revision == principal.credential_revision
+    }
+}
+
+#[derive(Default)]
+struct State {
+    online: bool,
+    current: Option<Session>,
+    recent: VecDeque<Session>,
+}
+
+impl State {
+    fn owned_mut(&mut self, id: &str, principal: &AgentPrincipal) -> DesktopResult<&mut Session> {
+        self.current
+            .iter_mut()
+            .chain(self.recent.iter_mut())
+            .find(|session| session.id == id && session.owned_by(principal))
+            .ok_or(DesktopError::MISSING)
+    }
+
+    fn current_mut(&mut self, id: &str) -> DesktopResult<&mut Session> {
+        self.current
+            .as_mut()
+            .filter(|session| session.id == id)
+            .ok_or(DesktopError::INACTIVE)
+    }
+}
+
+pub(crate) struct DesktopRuntime {
+    access: Arc<AccessRuntime>,
+    audit: Arc<Audit>,
+    home: PathBuf,
+    state: Mutex<State>,
+    engine_job: Arc<Semaphore>,
+    changes: watch::Sender<()>,
+}
+
+impl DesktopRuntime {
+    pub(crate) fn new(access: Arc<AccessRuntime>, audit: Arc<Audit>, home: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            access,
+            audit,
+            home,
+            state: Mutex::new(State::default()),
+            engine_job: Arc::new(Semaphore::new(1)),
+            changes: watch::channel(()).0,
+        })
+    }
+
+    pub(crate) fn supported() -> bool {
+        cfg!(all(windows, target_arch = "x86_64"))
+    }
+
+    pub(crate) fn installed() -> bool {
+        Engine::installed()
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
+        principal.scopes.computer_use && Self::installed()
+    }
+
+    pub(crate) fn set_online(&self, online: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.online = online;
+        if !online {
+            self.finish(&mut state, "connection_paused", "system");
+        }
+    }
+
+    pub(crate) fn reconcile(&self) {
+        let _access = self.access.legacy_requests.read().unwrap();
+        self.prune(&mut self.state.lock().unwrap());
+    }
+
+    pub(crate) fn request(
+        self: &Arc<Self>,
+        principal: AgentPrincipal,
+        mut request: SessionRequest,
+    ) -> DesktopResult<(u16, Value)> {
+        request.purpose = request.purpose.trim().to_owned();
+        if !valid_id(&request.request_id)
+            || request.purpose.is_empty()
+            || request.purpose.chars().count() > 240
+            || request.purpose.chars().any(char::is_control)
+        {
+            return Err(DesktopError::INVALID);
+        }
+        let _access = self.access.legacy_requests.read().unwrap();
+        self.check_grant(&principal)?;
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        if let Some(existing) = state
+            .current
+            .iter()
+            .chain(state.recent.iter())
+            .find(|existing| {
+                existing.owned_by(&principal) && existing.request_id == request.request_id
+            })
+        {
+            return if existing.purpose == request.purpose {
+                Ok((200, existing.remote()))
+            } else {
+                Err(DesktopError(409, "request_id_conflict"))
+            };
+        }
+        if !state.online || !Self::installed() {
+            return Err(DesktopError::UNAVAILABLE);
+        }
+        if state.current.is_some() {
+            return Err(DesktopError::BUSY);
+        }
+        let session = Session {
+            id: token::generate(),
+            request_id: request.request_id,
+            principal,
+            purpose: request.purpose,
+            until: Instant::now() + PENDING_TTL,
+            status: "awaiting_approval",
+            cancelled: watch::channel(false).0,
+            picker: None,
+            active: None,
+            refs: HashMap::new(),
+            receipts: HashMap::new(),
+        };
+        let response = session.remote();
+        self.audit(&session, "request", "awaiting_approval", "muse", 202);
+        state.current = Some(session);
+        self.changes.send_replace(());
+        self.expire_after(PENDING_TTL);
+        Ok((202, response))
+    }
+
+    pub(crate) fn status(&self, id: &str, principal: &AgentPrincipal) -> DesktopResult<Value> {
+        let _access = self.access.legacy_requests.read().unwrap();
+        self.check_grant(principal)?;
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        Ok(state.owned_mut(id, principal)?.remote())
+    }
+
+    pub(crate) fn local_state(&self) -> Option<DesktopStateView> {
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        state.current.as_ref().map(Session::local)
+    }
+
+    pub(crate) async fn choices(&self, id: &str) -> DesktopResult<Vec<DesktopChoice>> {
+        let _permit = self
+            .engine_job
+            .try_acquire()
+            .map_err(|_| DesktopError::BUSY)?;
+        let cancelled = self.pending(id)?;
+        let home = self.home.clone();
+        let engine = tokio::task::spawn_blocking(move || Engine::open(&home))
+            .await
+            .map_err(|_| DesktopError::UNAVAILABLE)??;
+        let response = engine
+            .run(&["list-windows"], None, cancelled, |command| {
+                self.launch(id, None, command)
+            })
+            .await?;
+        if response["ok"] != true {
+            return Err(DesktopError::INTERRUPTED);
+        }
+        let mut windows = HashMap::new();
+        let mut choices = Vec::new();
+        for entry in response["data"]
+            .as_array()
+            .ok_or(DesktopError::INTERRUPTED)?
+        {
+            if entry["accessible"] != true || entry["minimized"] == true {
+                continue;
+            }
+            let Ok(window) = serde_json::from_value::<Window>(entry.clone()) else {
+                continue;
+            };
+            if !window.is_live() {
+                continue;
+            }
+            let id = token::generate();
+            let position = entry["bounds"]["x"]
+                .as_f64()
+                .zip(entry["bounds"]["y"].as_f64())
+                .map(|(x, y)| format!("{x:.0}, {y:.0}"));
+            choices.push(DesktopChoice {
+                id: id.clone(),
+                title: window.title.clone(),
+                application: window.app_name.clone(),
+                process_id: window.pid,
+                position,
+            });
+            windows.insert(id, window);
+        }
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.current_mut(id)?;
+        if session.status != "awaiting_approval" {
+            return Err(DesktopError::INACTIVE);
+        }
+        session.picker = Some(Picker {
+            engine: Arc::new(engine),
+            windows,
+            listed: Instant::now(),
+        });
+        Ok(choices)
+    }
+
+    pub(crate) fn approve(
+        self: &Arc<Self>,
+        id: &str,
+        choice: &str,
+        mode: DesktopMode,
+    ) -> DesktopResult<()> {
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.current_mut(id)?;
+        if session.status != "awaiting_approval" || !on_input_desktop() {
+            return Err(DesktopError::INACTIVE);
+        }
+        let picker = session
+            .picker
+            .as_ref()
+            .filter(|picker| picker.listed.elapsed() < Duration::from_secs(30))
+            .ok_or(DesktopError::WINDOW_CHANGED)?;
+        let window = picker
+            .windows
+            .get(choice)
+            .ok_or(DesktopError::WINDOW_CHANGED)?;
+        let active = Active {
+            engine: picker.engine.clone(),
+            target: Arc::new(WindowPin::new(window.clone(), None)?),
+            mode,
+        };
+        session.status = "active";
+        session.until = Instant::now() + ACTIVE_TTL;
+        session.picker = None;
+        session.active = Some(active);
+        let event = match mode {
+            DesktopMode::View => "approved_view",
+            DesktopMode::Control => "approved_control",
+        };
+        self.audit(session, "approval", event, "desktop", 200);
+        self.changes.send_replace(());
+        self.expire_after(ACTIVE_TTL);
+        Ok(())
+    }
+
+    pub(crate) fn end(&self, id: &str, principal: Option<&AgentPrincipal>) -> DesktopResult<()> {
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let actor = if let Some(principal) = principal {
+            self.check_grant(principal)?;
+            state.owned_mut(id, principal)?;
+            "muse"
+        } else {
+            "desktop"
+        };
+        if let Ok(session) = state.current_mut(id) {
+            let reason = if principal.is_none() && session.status == "awaiting_approval" {
+                "denied"
+            } else {
+                "ended"
+            };
+            self.finish(&mut state, reason, actor);
+        } else if principal.is_none() {
+            return Err(DesktopError::MISSING);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn observe(
+        &self,
+        id: &str,
+        principal: &AgentPrincipal,
+    ) -> DesktopResult<Value> {
+        let _permit = self
+            .engine_job
+            .try_acquire()
+            .map_err(|_| DesktopError::BUSY)?;
+        let (active, cancelled) = {
+            let _access = self.access.legacy_requests.read().unwrap();
+            self.check_grant(principal)?;
+            let mut state = self.state.lock().unwrap();
+            self.prune(&mut state);
+            let session = state.owned_mut(id, principal)?;
+            let active = session.active.clone().ok_or(DesktopError::INACTIVE)?;
+            session.refs.clear();
+            (active, session.cancelled.subscribe())
+        };
+        self.capture_audited(id, principal, &active, cancelled, "observe")
+            .await
+    }
+
+    pub(crate) async fn action(
+        self: &Arc<Self>,
+        id: String,
+        principal: AgentPrincipal,
+        request: ActionRequest,
+    ) -> DesktopResult<(u16, Value)> {
+        if !valid_id(&request.request_id)
+            || !valid_id(&request.reference)
+            || (request.value.is_some() != (request.operation == Operation::SetValue))
+            || request
+                .value
+                .as_ref()
+                .is_some_and(|value| value.len() > 8192 || value.contains('\0'))
+        {
+            return Err(DesktopError::INVALID);
+        }
+        let fingerprint =
+            Sha256::digest(serde_json::to_vec(&request).map_err(|_| DesktopError::INVALID)?).into();
+        let (active, reference, cancelled, permit) = {
+            let _access = self.access.legacy_requests.read().unwrap();
+            self.check_grant(&principal)?;
+            let mut state = self.state.lock().unwrap();
+            self.prune(&mut state);
+            let session = state.owned_mut(&id, &principal)?;
+            if let Some(receipt) = session.receipts.get(&request.request_id) {
+                return if receipt.fingerprint == fingerprint {
+                    Ok(receipt_response(
+                        &request.request_id,
+                        receipt.result,
+                        true,
+                        None,
+                    ))
+                } else {
+                    Err(DesktopError(409, "request_id_conflict"))
+                };
+            }
+            let active = session.active.clone().ok_or(DesktopError::INACTIVE)?;
+            if active.mode != DesktopMode::Control {
+                return Err(DesktopError(403, "session_is_view_only"));
+            }
+            if session.receipts.len() >= MAX_RECEIPTS {
+                return Err(DesktopError(429, "session_action_limit"));
+            }
+            let permit = self
+                .engine_job
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| DesktopError::BUSY)?;
+            let reference = session
+                .refs
+                .get(&request.reference)
+                .filter(|reference| reference.operations.contains(&request.operation))
+                .cloned()
+                .ok_or(DesktopError(409, "reference_stale_or_action_unavailable"))?;
+            session.refs.clear();
+            session.receipts.insert(
+                request.request_id.clone(),
+                StoredReceipt {
+                    fingerprint,
+                    result: Receipt::RUNNING,
+                },
+            );
+            (active, reference, session.cancelled.subscribe(), permit)
+        };
+
+        // Complete the receipt even when the HTTPS client disconnects.
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let mut args = vec![
+                request.operation.cli(),
+                &reference.engine_ref,
+                "--timeout-ms",
+                "5000",
+            ];
+            if request.value.is_some() {
+                args.push("--stdin");
+            }
+            let mut dispatched = false;
+            let result = active
+                .engine
+                .run(
+                    &args,
+                    request.value.as_deref(),
+                    cancelled.clone(),
+                    |command| {
+                        let child = runtime.launch(&id, Some(&reference.target), command)?;
+                        dispatched = true;
+                        Ok(child)
+                    },
+                )
+                .await;
+            let receipt = if dispatched {
+                Receipt::from_engine(result)
+            } else {
+                Receipt::NOT_DELIVERED
+            };
+            {
+                let mut state = runtime.state.lock().unwrap();
+                if let Ok(session) = state.owned_mut(&id, &principal) {
+                    if let Some(stored) = session.receipts.get_mut(&request.request_id) {
+                        stored.result = receipt;
+                    }
+                    runtime.audit(
+                        session,
+                        request.operation.cli(),
+                        receipt.delivery,
+                        "muse",
+                        200,
+                    );
+                }
+            }
+            // A new snapshot is evidence for the caller to inspect. The
+            // application's intended outcome is never inferred from delivery.
+            let observation = if dispatched && receipt.delivery != "not_delivered" {
+                runtime
+                    .capture_audited(&id, &principal, &active, cancelled, "action_readback")
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            Ok(receipt_response(
+                &request.request_id,
+                receipt,
+                false,
+                observation,
+            ))
+        })
+        .await
+        .map_err(|_| DesktopError::INTERRUPTED)?
+    }
+
+    async fn capture_audited(
+        &self,
+        id: &str,
+        principal: &AgentPrincipal,
+        active: &Active,
+        cancelled: watch::Receiver<bool>,
+        operation: &str,
+    ) -> DesktopResult<Value> {
+        let result = self.capture(id, active, cancelled).await;
+        if let Ok(session) = self.state.lock().unwrap().owned_mut(id, principal) {
+            let (code, status) = match result.as_ref() {
+                Ok(_) => (200, "observed"),
+                Err(error) => (error.0, error.1),
+            };
+            self.audit(session, operation, status, "muse", code);
+        }
+        result
+    }
+
+    async fn capture(
+        &self,
+        id: &str,
+        active: &Active,
+        cancelled: watch::Receiver<bool>,
+    ) -> DesktopResult<Value> {
+        let data = self
+            .snapshot(id, active, &active.target, "window", cancelled.clone())
+            .await?;
+        let mut refs = HashMap::new();
+        let tree = sanitize_tree(&data["tree"], &active.target, active.mode, &mut refs)?;
+        let mut popovers = Vec::new();
+        let inventory = active
+            .engine
+            .run(
+                &["list-surfaces", "--app", &active.target.window.app_name],
+                None,
+                cancelled.clone(),
+                |command| self.launch(id, Some(&active.target), command),
+            )
+            .await;
+        if let Ok(inventory) = inventory {
+            let data = &inventory["data"];
+            if data["pid"] == active.target.window.pid {
+                for surface in data["surfaces"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|surface| surface["type"] == "popover")
+                    .take(3)
+                {
+                    let Some(target) = surface["id"]
+                        .as_str()
+                        .and_then(|id| active.target.popover(id))
+                    else {
+                        continue;
+                    };
+                    if let Ok(data) = self
+                        .snapshot(id, active, &target, "popover", cancelled.clone())
+                        .await
+                    {
+                        if let Ok(tree) =
+                            sanitize_tree(&data["tree"], &target, active.mode, &mut refs)
+                        {
+                            popovers.push(tree);
+                        }
+                    }
+                }
+            }
+        }
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.current_mut(id)?;
+        if !on_input_desktop() || !active.target.is_live() {
+            return Err(DesktopError::WINDOW_CHANGED);
+        }
+        session.refs = refs;
+        Ok(json!({ "complete": true, "tree": tree, "popovers": popovers }))
+    }
+
+    async fn snapshot(
+        &self,
+        id: &str,
+        active: &Active,
+        target: &WindowPin,
+        surface: &str,
+        cancelled: watch::Receiver<bool>,
+    ) -> DesktopResult<Value> {
+        let response = active
+            .engine
+            .run(
+                &[
+                    "snapshot",
+                    "--app",
+                    &target.window.app_name,
+                    "--window-id",
+                    &target.window.id,
+                    "--surface",
+                    surface,
+                    "--timeout-ms",
+                    "6500",
+                ],
+                None,
+                cancelled,
+                |command| self.launch(id, Some(target), command),
+            )
+            .await?;
+        let data = &response["data"];
+        if response["error"]["code"] == "PERM_DENIED" {
+            return Err(DesktopError(409, "desktop_access_denied"));
+        }
+        if response["ok"] != true
+            || data["window"]["id"] != target.window.id
+            || data["complete"] != true
+            || !target.is_live()
+        {
+            #[cfg(test)]
+            eprintln!(
+                "desktop snapshot: code={} complete={} window_matches={} window_alive={}",
+                response["error"]["code"],
+                data["complete"],
+                data["window"]["id"] == target.window.id,
+                target.is_live(),
+            );
+            return Err(DesktopError(409, "window_observation_incomplete"));
+        }
+        Ok(data.clone())
+    }
+
+    fn launch(
+        &self,
+        id: &str,
+        target: Option<&WindowPin>,
+        command: &mut Command,
+    ) -> DesktopResult<Child> {
+        // Keep both guards through spawn. Local stop, pause, and access edits
+        // can then linearize before dispatch, or cancel a child already started.
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.current_mut(id)?;
+        if !on_input_desktop() {
+            return Err(DesktopError::NOT_INTERACTIVE);
+        }
+        let allowed = match target {
+            None => session.status == "awaiting_approval",
+            Some(window) => session.status == "active" && window.is_live(),
+        };
+        if !allowed {
+            return Err(DesktopError::WINDOW_CHANGED);
+        }
+        command.spawn().map_err(|_| DesktopError::UNAVAILABLE)
+    }
+
+    fn pending(&self, id: &str) -> DesktopResult<watch::Receiver<bool>> {
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.current_mut(id)?;
+        if session.status != "awaiting_approval" {
+            return Err(DesktopError::INACTIVE);
+        }
+        Ok(session.cancelled.subscribe())
+    }
+
+    fn check_grant(&self, principal: &AgentPrincipal) -> DesktopResult<()> {
+        if principal.scopes.computer_use
+            && principal.credential_revision.is_some()
+            && self.access.computer_use_grant(&principal.token_id) == principal.credential_revision
+        {
+            Ok(())
+        } else {
+            Err(DesktopError::FORBIDDEN)
+        }
+    }
+
+    fn prune(&self, state: &mut State) {
+        let now = Instant::now();
+        state.recent.retain(|session| session.until > now);
+        let reason = state.current.as_ref().and_then(|session| {
+            if self.check_grant(&session.principal).is_err() {
+                Some("permission_revoked")
+            } else if session.until <= now {
+                Some("expired")
+            } else if session
+                .active
+                .as_ref()
+                .is_some_and(|active| !active.target.is_live())
+            {
+                Some("window_changed")
+            } else {
+                None
+            }
+        });
+        if let Some(reason) = reason {
+            self.finish(state, reason, "system");
+        }
+    }
+
+    fn finish(&self, state: &mut State, status: &'static str, actor: &str) {
+        if let Some(mut session) = state.current.take() {
+            session.cancelled.send_replace(true);
+            self.audit(&session, "end", status, actor, 200);
+            session.status = status;
+            session.active = None;
+            session.picker = None;
+            session.refs.clear();
+            session.until = Instant::now() + ACTIVE_TTL;
+            state.recent.push_back(session);
+            while state.recent.len() > 32 {
+                state.recent.pop_front();
+            }
+            self.changes.send_replace(());
+        }
+    }
+
+    fn expire_after(self: &Arc<Self>, duration: Duration) {
+        let runtime: Weak<Self> = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(duration).await;
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.reconcile();
+            }
+        });
+    }
+
+    fn audit(&self, session: &Session, operation: &str, status: &str, actor: &str, code: u16) {
+        self.audit.record(&AuditEntry {
+            ts: now_iso(),
+            client: actor.to_owned(),
+            method: operation.to_owned(),
+            endpoint: Some("/agent/v1/computer-use".to_owned()),
+            authed: true,
+            root: session
+                .active
+                .as_ref()
+                .map(|active| active.target.window.app_name.clone()),
+            path: Some(status.to_owned()),
+            code,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(session.principal.token_id.clone()),
+            token_name: Some(session.principal.display_label()),
+            actor: Some(actor.to_owned()),
+        });
+    }
+}
+
+fn seconds_left(until: Instant) -> u64 {
+    until.saturating_duration_since(Instant::now()).as_secs()
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
+}
+
+fn receipt_response(
+    id: &str,
+    receipt: Receipt,
+    replayed: bool,
+    observation: Option<Value>,
+) -> (u16, Value) {
+    (
+        if receipt.delivery == "in_progress" {
+            202
+        } else {
+            200
+        },
+        json!({
+            "request_id": id, "disposition": receipt, "replayed": replayed, "observation": observation,
+        }),
+    )
+}
+
+fn sanitize_tree(
+    node: &Value,
+    target: &Arc<WindowPin>,
+    mode: DesktopMode,
+    refs: &mut HashMap<String, Reference>,
+) -> DesktopResult<Value> {
+    let Some(role) = node["role"].as_str() else {
+        return Err(DesktopError(409, "window_observation_incomplete"));
+    };
+    let states = node["states"].as_array();
+    let has_state =
+        |value: &str| states.is_some_and(|states| states.iter().any(|state| state == value));
+    if has_state("secure") || role == "securetextfield" {
+        return Ok(json!({ "role": "protected" }));
+    }
+    let mut safe = json!({ "role": role });
+    for key in ["name", "value"] {
+        if let Some(text) = node[key].as_str() {
+            safe[key] = json!(text.chars().take(4096).collect::<String>());
+        }
+    }
+    if let Some(states) = states {
+        safe["states"] = json!(
+            states
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|state| matches!(
+                    *state,
+                    "checked"
+                        | "unchecked"
+                        | "mixed"
+                        | "disabled"
+                        | "readonly"
+                        | "selected"
+                        | "expanded"
+                        | "collapsed"
+                        | "offscreen"
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+    if mode == DesktopMode::Control && !has_state("disabled") && refs.len() < 2000 {
+        let available = |name: &str| {
+            node["available_actions"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item == name))
+        };
+        let mut operations = Vec::new();
+        if available("Click") {
+            operations.push(Operation::Click);
+        }
+        if role == "textfield" && !has_state("readonly") && available("SetValue") {
+            operations.push(Operation::SetValue);
+        }
+        if role == "checkbox" && available("Toggle") {
+            operations.extend([Operation::Check, Operation::Uncheck]);
+        }
+        if let Some(engine_ref) = node["ref_id"]
+            .as_str()
+            .filter(|value| value.starts_with('@') && value.contains(":e"))
+            && !operations.is_empty()
+        {
+            let id = token::generate();
+            safe["reference"] = json!(id);
+            safe["operations"] = json!(operations);
+            refs.insert(
+                id,
+                Reference {
+                    target: target.clone(),
+                    engine_ref: engine_ref.to_owned(),
+                    operations,
+                },
+            );
+        }
+    }
+    if let Some(children) = node["children"].as_array() {
+        let children = children
+            .iter()
+            .map(|node| sanitize_tree(node, target, mode, refs))
+            .collect::<DesktopResult<Vec<_>>>()?;
+        safe["children"] = json!(children);
+    }
+    Ok(safe)
+}

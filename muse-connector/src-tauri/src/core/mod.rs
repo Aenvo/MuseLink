@@ -4,6 +4,7 @@ pub(crate) mod agent_tokens;
 pub mod api;
 pub mod audit;
 pub mod config;
+pub(crate) mod desktop_runtime;
 pub(crate) mod env_scrub;
 #[cfg(windows)]
 mod everything;

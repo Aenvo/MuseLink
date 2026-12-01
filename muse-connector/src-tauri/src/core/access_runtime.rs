@@ -216,6 +216,7 @@ impl AccessRuntime {
                 "file-access.json",
                 "file-name-index.json",
                 "search-indexes",
+                "computer-use",
                 INDEX_MARKER,
                 "everything",
                 "audit.log",
@@ -321,14 +322,38 @@ impl AccessRuntime {
 
     pub(crate) fn agent_ready(&self) -> bool {
         let active = self.active.read().unwrap();
-        let Some(policy) = active.policy.as_ref() else {
-            return false;
-        };
-        if !has_agent_grant(policy) {
-            return false;
-        }
-        active.tokens.iter().any(|item| {
-            item.record.enabled && self.token_has_effective_grant_locked(policy, &item.record)
+        self.file_agent_ready_locked(&active)
+            || active
+                .tokens
+                .iter()
+                .any(|item| self.token_allows_computer_use(&item.record))
+    }
+
+    pub(crate) fn file_agent_ready(&self) -> bool {
+        self.file_agent_ready_locked(&self.active.read().unwrap())
+    }
+
+    fn file_agent_ready_locked(&self, active: &ActiveAccess) -> bool {
+        active
+            .policy
+            .as_ref()
+            .filter(|policy| has_agent_grant(policy))
+            .is_some_and(|policy| {
+                active.tokens.iter().any(|item| {
+                    item.record.enabled
+                        && self.token_has_effective_grant_locked(policy, &item.record)
+                })
+            })
+    }
+
+    fn token_allows_computer_use(&self, record: &AgentTokenRecord) -> bool {
+        cfg!(all(windows, target_arch = "x86_64")) && record.enabled && record.scopes.computer_use
+    }
+
+    pub(crate) fn computer_use_grant(&self, id: &str) -> Option<[u8; 32]> {
+        self.active.read().unwrap().tokens.iter().find_map(|item| {
+            (item.record.id == id && self.token_allows_computer_use(&item.record))
+                .then_some(item.digest)
         })
     }
 
@@ -394,7 +419,10 @@ impl AccessRuntime {
         {
             union.insert(alias.clone());
         }
-        let has_effective_grant = effective_search || effective_read || effective_write;
+        let has_effective_grant = effective_search
+            || effective_read
+            || effective_write
+            || self.token_allows_computer_use(record);
         let has_pending_secret = self
             .pending_secrets
             .lock()
@@ -538,7 +566,9 @@ impl AccessRuntime {
         }
         let _requests = self.legacy_requests.write().unwrap();
         let mut active = self.active.write().unwrap();
-        if !active.policy.as_ref().is_some_and(has_agent_grant) {
+        if !(cfg!(all(windows, target_arch = "x86_64")) && draft.scopes.computer_use)
+            && !active.policy.as_ref().is_some_and(has_agent_grant)
+        {
             return Err("请先保存至少一项文件权限".into());
         }
         if active.tokens.len() >= MAX_AGENT_TOKENS {
@@ -3043,6 +3073,7 @@ mod tests {
                         read: true,
                         write: false,
                         exec: false,
+                        computer_use: false,
                     },
                     roots: Some(BTreeSet::from(["workspace/frontend".into()])),
                 },

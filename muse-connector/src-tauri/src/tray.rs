@@ -12,6 +12,7 @@ struct TrayItems {
     status: MenuItem<tauri::Wry>,
     show: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
+    end_desktop: Option<MenuItem<tauri::Wry>>,
 }
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
@@ -19,12 +20,19 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "", true, None::<&str>)?;
+    let end_desktop = crate::core::desktop_runtime::DesktopRuntime::supported()
+        .then(|| MenuItem::with_id(app, "end-desktop", "", false, None::<&str>))
+        .transpose()?;
     let menu = Menu::with_items(app, &[&status, &toggle, &show, &sep, &quit])?;
+    if let Some(item) = &end_desktop {
+        menu.insert(item, 2)?;
+    }
     app.manage(TrayItems {
         toggle,
         status,
         show,
         quit,
+        end_desktop,
     });
     TrayIconBuilder::with_id("main")
         .icon(tauri::include_image!("icons/32x32.png"))
@@ -33,6 +41,12 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main(app),
             "quit" => app.exit(0),
+            "end-desktop" => {
+                let state = app.state::<Services>();
+                if let Some(session) = state.computer_use.local_state() {
+                    let _ = state.computer_use.end(&session.session_id, None);
+                }
+            }
             "toggle" => {
                 let state = app.state::<Services>().inner().clone();
                 tauri::async_runtime::spawn(async move {
@@ -105,6 +119,15 @@ pub fn refresh(app: &AppHandle) {
         "メインウィンドウを開く",
         "메인 창 열기",
     ));
+    if let Some(item) = &items.end_desktop {
+        let _ = item.set_text(language.text(
+            "结束桌面协助",
+            "End desktop assistance",
+            "デスクトップ支援を終了",
+            "데스크톱 지원 종료",
+        ));
+        let _ = item.set_enabled(state.computer_use.local_state().is_some());
+    }
     let _ = items
         .quit
         .set_text(language.text("退出", "Quit", "終了", "종료"));

@@ -93,6 +93,7 @@ function defaultScopesFromPolicy(snapshot: Snapshot): AgentTokenScopes {
     read: !!policy && policy.read !== "off",
     write: !!policy && policy.write !== "off",
     exec: !!snapshot.exec_supported && !!snapshot.desktop.exec_enabled,
+    computer_use: false,
   };
 }
 
@@ -178,8 +179,10 @@ export default function AgentConnection({
 
   const policy = snapshot.file_access;
   const tokens = snapshot.agent_tokens ?? [];
-  const hasPermission = hasFileGrant(policy) && !snapshot.setup_error;
-  const ready = hasPermission && snapshot.agent_ready;
+  const desktopSupported = !!snapshot.computer_use_supported;
+  const desktopInstalled = !!snapshot.computer_use_engine_installed;
+  const hasPermission = (hasFileGrant(policy) || desktopSupported) && !snapshot.setup_error;
+  const ready = !snapshot.setup_error && snapshot.agent_ready;
   const origin = ready ? publicAddress(snapshot) : null;
   const busy = !!bridge.busy;
   const canCreate = hasPermission && tokens.length < 32;
@@ -224,7 +227,7 @@ export default function AgentConnection({
       origin,
       trial.instruction,
       deviceName.saved,
-      tokenCapabilities(token),
+      tokenCapabilities(token, desktopInstalled),
       token.note,
     );
   };
@@ -286,20 +289,17 @@ export default function AgentConnection({
     read: !!policy && policy.read !== "off",
     write: !!policy && policy.write !== "off",
     exec: execSupported && execEnabled,
+    computer_use: desktopSupported,
   };
 
   const openCreateDialog = () => {
     setEditorError(null);
-    const defaults = defaultScopesFromPolicy(snapshot);
-    const ensured = defaults.search || defaults.read || defaults.write || defaults.exec
-      ? defaults
-      : { search: true, read: true, write: false, exec: false };
     setEditor({
       mode: "create",
       token: null,
       note: "",
       enabled: true,
-      scopes: ensured,
+      scopes: defaultScopesFromPolicy(snapshot),
       rootMode: "global",
       selectedRoots: [],
     });
@@ -387,12 +387,14 @@ export default function AgentConnection({
       read: globalAllows.read ? editor.scopes.read : false,
       write: globalAllows.write ? editor.scopes.write : false,
       exec: globalAllows.exec ? editor.scopes.exec : false,
+      computer_use: desktopSupported ? !!editor.scopes.computer_use : editor.scopes.computer_use,
     };
     if (
       !effectiveSubmittedScopes.search &&
       !effectiveSubmittedScopes.read &&
       !effectiveSubmittedScopes.write &&
-      !effectiveSubmittedScopes.exec
+      !effectiveSubmittedScopes.exec &&
+      !(desktopSupported && effectiveSubmittedScopes.computer_use)
     ) {
       setEditorError(t("请至少勾选一项令牌权限"));
       return;
@@ -498,7 +500,7 @@ export default function AgentConnection({
   };
 
   const description = tokens.length === 0
-    ? !policy
+    ? !policy && !desktopSupported
       ? t("在「文件权限」保存授权后，即可为不同的 Muse 分别创建独立专用令牌。")
       : !hasPermission
         ? t("保存至少一项访问权限后，即可创建 Muse 专用令牌。")
@@ -661,6 +663,7 @@ export default function AgentConnection({
                   if (token.effective_read) caps.push(t("读取"));
                   if (token.effective_write) caps.push(t("写入"));
                   if (token.effective_exec) caps.push(t("命令"));
+                  if (token.scopes.computer_use && desktopSupported) caps.push(t("桌面协助"));
 
                   const copyInstrButton = (
                     <Button
@@ -853,6 +856,7 @@ export default function AgentConnection({
                     ["read", t("读取与列目录"), globalAllows.read],
                     ["write", t("写入与建目录"), globalAllows.write],
                     ...(execSupported ? [["exec", t("执行本机命令"), globalAllows.exec] as const] : []),
+                    ...(desktopSupported ? [["computer_use", t("请求桌面协助"), globalAllows.computer_use] as const] : []),
                   ] as const).map(([key, label, globalOn]) => {
                     const rowContent = (
                       <label
@@ -866,7 +870,7 @@ export default function AgentConnection({
                           {label}
                         </span>
                         <Switch
-                          checked={globalOn ? editor.scopes[key] : false}
+                          checked={globalOn && !!editor.scopes[key]}
                           disabled={!globalOn}
                           onCheckedChange={(checked) => {
                             if (!globalOn) return;
@@ -887,6 +891,13 @@ export default function AgentConnection({
                     return rowContent;
                   })}
                 </div>
+                {desktopSupported ? (
+                  <FieldDescription>
+                    {t(desktopInstalled
+                      ? "桌面协助需要你在本机批准并选择窗口。"
+                      : "桌面协助需要 Windows x64 版 agent-desktop 1.4.0。")}
+                  </FieldDescription>
+                ) : null}
               </div>
 
               <Field className="gap-2">
