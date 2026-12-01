@@ -23,7 +23,7 @@
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
 </p>
 
-![연결 상태, 공개 엔드포인트, 파일 활동을 보여주는 MuseLink 개요 화면](assets/readme/en/overview.png)
+![연결 상태, 공개 엔드포인트, 파일 활동을 보여주는 MuseLink 개요 화면](assets/readme/ko/overview.png)
 
 ## 주요 특징
 
@@ -40,29 +40,29 @@
 <table>
   <tr>
     <td width="33%" align="center">
-      <a href="assets/readme/en/setup-guide.png"><img src="assets/readme/en/setup-guide.png" alt="Muse 연결 단계와 복사 버튼이 표시된 첫 설정 가이드 및 연결 탭"></a><br>
+      <a href="assets/readme/ko/setup-guide.png"><img src="assets/readme/ko/setup-guide.png" alt="Muse 연결 단계와 복사 버튼이 표시된 첫 설정 가이드 및 연결 탭"></a><br>
       <sub>초기 설정 · Muse 연결</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/file-access.png"><img src="assets/readme/en/file-access.png" alt="승인된 폴더와 쓰기 제한 명령 샌드박스 스위치가 표시된 파일 권한 탭"></a><br>
+      <a href="assets/readme/ko/file-access.png"><img src="assets/readme/ko/file-access.png" alt="승인된 폴더와 쓰기 제한 명령 샌드박스 스위치가 표시된 파일 권한 탭"></a><br>
       <sub>파일 권한 · 권한 범위 및 명령 샌드박스</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/settings.png"><img src="assets/readme/en/settings.png" alt="일반 시작/트레이 옵션과 데이터 관리가 표시된 설정 탭"></a><br>
+      <a href="assets/readme/ko/settings.png"><img src="assets/readme/ko/settings.png" alt="일반 시작/트레이 옵션과 데이터 관리가 표시된 설정 탭"></a><br>
       <sub>설정 · 일반 및 데이터 관리</sub>
     </td>
   </tr>
   <tr>
     <td width="33%" align="center">
-      <a href="assets/readme/en/multi-tokens.png"><img src="assets/readme/en/multi-tokens.png" alt="동기화된 이름, 메모, 첫 연결 대기 상태가 표시된 여러 Muse 전용 토큰 목록"></a><br>
+      <a href="assets/readme/ko/multi-tokens.png"><img src="assets/readme/ko/multi-tokens.png" alt="동기화된 이름, 메모, 첫 연결 대기 상태가 표시된 여러 Muse 전용 토큰 목록"></a><br>
       <sub>멀티 Muse · 전용 토큰 및 이름 동기화</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/token-editor.png"><img src="assets/readme/en/token-editor.png" alt="작업 범위 스위치, 비활성화 툴팁, 폴더 트리 체크박스가 표시된 Muse 토큰 편집 모달"></a><br>
+      <a href="assets/readme/ko/token-editor.png"><img src="assets/readme/ko/token-editor.png" alt="작업 범위 스위치, 비활성화 툴팁, 폴더 트리 체크박스가 표시된 Muse 토큰 편집 모달"></a><br>
       <sub>권한 범위 지정 · 작업 및 폴더 트리</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/approval-dialog.png"><img src="assets/readme/en/approval-dialog.png" alt="요청한 Muse 신원 카드, 클릭 가능한 작업 공간 경로, 원클릭 명령 복사가 표시된 명령 승인 대화상자"></a><br>
+      <a href="assets/readme/ko/approval-dialog.png"><img src="assets/readme/ko/approval-dialog.png" alt="요청한 Muse 신원 카드, 클릭 가능한 작업 공간 경로, 원클릭 명령 복사가 표시된 명령 승인 대화상자"></a><br>
       <sub>명령 승인 · 요청 Muse 신원 확인</sub>
     </td>
   </tr>
