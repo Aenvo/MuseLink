@@ -82,12 +82,18 @@ pub fn refresh(app: &AppHandle) {
     let _ = items.status.set_text(match language {
         Language::English => format!("Status: {health}"),
         Language::Japanese => format!("ステータス：{health}"),
+        Language::Korean => format!("상태: {health}"),
         Language::Chinese => format!("状态：{health}"),
     });
     let _ = items.toggle.set_text(if status.enabled {
-        language.text("暂停连接", "Pause connection", "接続を一時停止")
+        language.text(
+            "暂停连接",
+            "Pause connection",
+            "接続を一時停止",
+            "연결 일시 중지",
+        )
     } else {
-        language.text("开启连接", "Start connection", "接続を開始")
+        language.text("开启连接", "Start connection", "接続を開始", "연결 시작")
     });
     let _ = items.toggle.set_enabled(!matches!(
         status.health,
@@ -97,24 +103,35 @@ pub fn refresh(app: &AppHandle) {
         "打开主窗口",
         "Open main window",
         "メインウィンドウを開く",
+        "메인 창 열기",
     ));
-    let _ = items.quit.set_text(language.text("退出", "Quit", "終了"));
+    let _ = items
+        .quit
+        .set_text(language.text("退出", "Quit", "終了", "종료"));
 }
 
 fn health_label(health: &Health, language: Language) -> &'static str {
     match health {
-        Health::Up => language.text("连接已配置", "Connection configured", "接続が設定済み"),
-        Health::Degraded => language.text("需要检查", "Needs attention", "確認が必要です"),
+        Health::Up => language.text(
+            "连接已配置",
+            "Connection configured",
+            "接続が設定済み",
+            "연결 구성됨",
+        ),
+        Health::Degraded => {
+            language.text("需要检查", "Needs attention", "確認が必要です", "확인 필요")
+        }
         Health::Down => language.text(
             "文件服务异常",
             "File service error",
             "ファイルサービスエラー",
+            "파일 서비스 오류",
         ),
-        Health::Paused => language.text("本应用已暂停", "Paused", "一時停止済み"),
-        Health::Unknown => language.text("尚未探测", "Unchecked", "未確認"),
-        Health::Starting => language.text("正在开启", "Starting", "開始中"),
-        Health::Stopping => language.text("正在暂停", "Pausing", "一時停止中"),
-        Health::Conflict => language.text("端口冲突", "Port conflict", "ポートの競合"),
+        Health::Paused => language.text("本应用已暂停", "Paused", "一時停止済み", "일시 중지됨"),
+        Health::Unknown => language.text("尚未探测", "Unchecked", "未確認", "확인 전"),
+        Health::Starting => language.text("正在开启", "Starting", "開始中", "시작 중"),
+        Health::Stopping => language.text("正在暂停", "Pausing", "一時停止中", "일시 중지 중"),
+        Health::Conflict => language.text("端口冲突", "Port conflict", "ポートの競合", "포트 충돌"),
     }
 }
 pub fn show_main(app: &AppHandle) {

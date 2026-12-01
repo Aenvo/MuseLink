@@ -78,6 +78,7 @@ export default function Settings({
                   <SelectItem value="zh-CN"><span lang="zh-CN">简体中文</span></SelectItem>
                   <SelectItem value="en"><span lang="en">English</span></SelectItem>
                   <SelectItem value="ja"><span lang="ja">日本語</span></SelectItem>
+                  <SelectItem value="ko"><span lang="ko">한국어</span></SelectItem>
                 </SelectContent>
               </Select>
             </Field>

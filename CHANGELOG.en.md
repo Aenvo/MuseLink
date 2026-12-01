@@ -1,8 +1,15 @@
 # Changelog
 
-[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [Back to README](README.en.md)
+[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [한국어](CHANGELOG.ko.md) · [Back to README](README.en.md)
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
+
+## [Unreleased]
+
+### Added
+- **Korean (`한국어`) UI and documentation support** ([#19](https://github.com/Aenvo/MuseLink/pull/19), native review by [@mingyu_wtf](https://x.com/mingyu_wtf)): Added Korean display language selection in **Settings → General**, automatic system locale detection for Korean, and paired Korean README and changelog files.
+  - Wired `ko` across frontend (`i18n.tsx`, `messages.ts`, `agent-setup.ts`, `settings.tsx`, `logs.tsx`, `changelog-dialog.tsx`) and Rust backend (`profile.rs`, `tray.rs`, `lib.rs`, `updater.rs`), added `README.ko.md` and `CHANGELOG.ko.md`, and configured Korean locale priority and macOS first-launch notice in `generate-release-notes.ps1`.
+  - Native Korean review covered all 911 UI strings and 7 main screens, refining 266 strings: unified tone (`~합니다` for descriptions/alerts, `~해 주세요` for requests, `~하시겠습니까?` for confirmations), replaced 91 overly formal `~하십시오` strings, fixed mistranslations such as "Couldn't open the selected folder" and "Connected to the Cloudflare edge", and standardized terms like `메인 창`, `일시 중지`, `데스크톱`, and `인덱스`.
 
 ## [v0.4.0] - 2026-11-30
 

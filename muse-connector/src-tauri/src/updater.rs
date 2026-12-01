@@ -32,13 +32,17 @@ const CHANGELOG_RAW_EN_URL: &str =
     "https://raw.githubusercontent.com/Aenvo/MuseLink/main/CHANGELOG.en.md";
 const CHANGELOG_RAW_JA_URL: &str =
     "https://raw.githubusercontent.com/Aenvo/MuseLink/main/CHANGELOG.ja.md";
+const CHANGELOG_RAW_KO_URL: &str =
+    "https://raw.githubusercontent.com/Aenvo/MuseLink/main/CHANGELOG.ko.md";
 const CHANGELOG_WEB_ZH_URL: &str = "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.md";
 const CHANGELOG_WEB_EN_URL: &str = "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.en.md";
 const CHANGELOG_WEB_JA_URL: &str = "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.ja.md";
+const CHANGELOG_WEB_KO_URL: &str = "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.ko.md";
 
 const BUNDLED_CHANGELOG_ZH: &str = include_str!("../../../CHANGELOG.md");
 const BUNDLED_CHANGELOG_EN: &str = include_str!("../../../CHANGELOG.en.md");
 const BUNDLED_CHANGELOG_JA: &str = include_str!("../../../CHANGELOG.ja.md");
+const BUNDLED_CHANGELOG_KO: &str = include_str!("../../../CHANGELOG.ko.md");
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -280,6 +284,12 @@ fn changelog_urls(language: Language) -> (&'static str, &'static str, &'static s
             BUNDLED_CHANGELOG_JA,
             CHANGELOG_RAW_JA_URL,
             CHANGELOG_WEB_JA_URL,
+        ),
+        Language::Korean => (
+            "ko",
+            BUNDLED_CHANGELOG_KO,
+            CHANGELOG_RAW_KO_URL,
+            CHANGELOG_WEB_KO_URL,
         ),
     }
 }
@@ -820,6 +830,7 @@ mod tests {
         assert!(BUNDLED_CHANGELOG_ZH.contains("## [v0.2."));
         assert!(BUNDLED_CHANGELOG_EN.contains("## [v0.2."));
         assert!(BUNDLED_CHANGELOG_JA.contains("## [v0.2."));
+        assert!(BUNDLED_CHANGELOG_KO.contains("## [v0.2."));
         assert_eq!(
             changelog_urls(Language::Japanese),
             (
@@ -827,6 +838,15 @@ mod tests {
                 BUNDLED_CHANGELOG_JA,
                 CHANGELOG_RAW_JA_URL,
                 CHANGELOG_WEB_JA_URL,
+            )
+        );
+        assert_eq!(
+            changelog_urls(Language::Korean),
+            (
+                "ko",
+                BUNDLED_CHANGELOG_KO,
+                CHANGELOG_RAW_KO_URL,
+                CHANGELOG_WEB_KO_URL,
             )
         );
     }

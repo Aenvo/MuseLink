@@ -42,6 +42,7 @@ const fallbackRemoteUrls = {
   "zh-CN": "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.md",
   en: "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.en.md",
   ja: "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.ja.md",
+  ko: "https://github.com/Aenvo/MuseLink/blob/main/CHANGELOG.ko.md",
 } as const;
 
 function normalizeVersion(version: string) {
@@ -66,7 +67,9 @@ function isUnreleasedHeading(version: string) {
     normalized === "未发布" ||
     normalized === "未公開" ||
     normalized === "未リリース" ||
-    normalized === "未發布"
+    normalized === "未發布" ||
+    normalized === "미출시" ||
+    normalized === "미배포"
   );
 }
 

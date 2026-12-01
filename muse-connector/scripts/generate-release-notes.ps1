@@ -59,6 +59,7 @@ function Get-LocalePriority {
         'zh-CN' { return 0 }
         'en'    { return 1 }
         'ja'    { return 2 }
+        'ko'    { return 3 }
         default { return 100 }
     }
 }
@@ -126,7 +127,9 @@ function Get-LocaleMetadata {
                 Heading     = '한국어'
                 Subheading  = '{0} 변경 사항'
                 Footer      = "전체 변경 내역은 [$FileName]($changelogUrl), 사용 가이드는 [$ReadmeFileName]($readmeUrl)를 참고하세요."
-                MacosNotice = $null
+                MacosNotice = @"
+> ⚠️ **macOS 첫 실행 시 안내**: macOS 패키지는 Apple Developer ID 공증 없이 배포되므로, 처음 실행할 때 **시스템 설정 → 개인정보 보호 및 보안 → 보안**에서 **확인 없이 열기**를 선택해 주세요. "손상되었기 때문에 열 수 없습니다" 오류가 표시되면 터미널에서 ``xattr -dr com.apple.quarantine /Applications/MuseLink.app``을 한 번 실행하세요.
+"@
             }
         }
         'de' {

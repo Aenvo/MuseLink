@@ -1,8 +1,15 @@
 # 変更履歴
 
-[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [README に戻る](README.ja.md)
+[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [한국어](CHANGELOG.ko.md) · [README に戻る](README.ja.md)
 
 このファイルは MuseLink の機能追加、セキュリティ強化、不具合修正を記録し、リポジトリのプッシュおよびリリースと同期して更新されます。
+
+## [Unreleased]
+
+### 新機能
+- **韓国語（한국어）UI およびドキュメント対応を追加**（[#19](https://github.com/Aenvo/MuseLink/pull/19) · ネイティブ校正 [@mingyu_wtf](https://x.com/mingyu_wtf)）：「設定 → 一般 → 表示言語」から韓国語を選択できるようになり、OS ロケールが韓国語の場合は自動選択され、韓国語版の README・変更履歴も同期収録されました。
+  - フロントエンド（`i18n.tsx`・`messages.ts`・`agent-setup.ts`・`settings.tsx`・`logs.tsx`・`changelog-dialog.tsx`）と Rust 側（`profile.rs`・`tray.rs`・`lib.rs`・`updater.rs`）に `ko` ロケールを組み込み、`README.ko.md`・`CHANGELOG.ko.md` を追加するとともに `generate-release-notes.ps1` の韓国語優先度と macOS 案内を整備しました。
+  - 韓国語ネイティブ校正で全 911 件の UI 文言と主要 7 画面を確認し、266 件を改善しました。説明・通知は `~합니다`、依頼は `~해 주세요`、確認は `~하시겠습니까?` に統一し、硬い印象の `~하십시오` 91 件を置き換え、「選択したフォルダーを開けません」「Cloudflare エッジに接続しました」などの誤訳を修正、`메인 창`・`일시 중지`・`데스크톱`・`인덱스` などの用語を統一しました。
 
 ## [v0.4.0] - 2026-11-30
 
