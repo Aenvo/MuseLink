@@ -7,7 +7,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 ## [Unreleased]
 
 ### Fixes & Improvements
-- **Japanese localization polish** ([#20](https://github.com/Aenvo/MuseLink/pull/20)): Locale-aware font stacks for the Japanese UI, natural Japanese wording replacing Chinese-derived 「本機」 and the connector name 「Muse 本機ファイル」, and README.ja.md technical details realigned with the English README and the implementation.
+- **Japanese localization polish** ([#20](https://github.com/Aenvo/MuseLink/pull/20) by [@ozekimasaki](https://github.com/ozekimasaki)): Locale-aware font stacks for the Japanese UI, natural Japanese wording replacing Chinese-derived 「本機」 and the connector name 「Muse 本機ファイル」, and README.ja.md technical details realigned with the English README and the implementation.
   - Added `:lang(ja)` / `:lang(ko)` font stacks in `index.css`, fixing Japanese/Korean rendering with Microsoft YaHei's Chinese glyph shapes on Windows.
   - Renamed the connector display name in `agent-setup.ts` to 「Muse ローカルファイル」 (en: Muse Local Files); replaced 本機 with このコンピューター in 7 ja catalog strings, smoothed translationese, and unified Tailscale sign-in terminology to サインイン.
   - Restored the SHA-256-derived workspace SID, Windows JobObject-based child teardown, and the tunnel-reliability rationale for the 4 MiB chunk recommendation in `README.ja.md`.

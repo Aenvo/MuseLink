@@ -7,7 +7,7 @@
 ## [Unreleased]
 
 ### 问题修复与体验优化
-- **日语本地化质量改善**（[#20](https://github.com/Aenvo/MuseLink/pull/20)）：日语界面字体栈改为按语言区分的回退栈，修正中文直译的「本機」措辞与连接器名「Muse 本機ファイル」为自然日语，并补齐 README.ja.md 相对英文版与实现缺失的技术细节。
+- **日语本地化质量改善**（[#20](https://github.com/Aenvo/MuseLink/pull/20)，感谢 [@ozekimasaki](https://github.com/ozekimasaki)）：日语界面字体栈改为按语言区分的回退栈，修正中文直译的「本機」措辞与连接器名「Muse 本機ファイル」为自然日语，并补齐 README.ja.md 相对英文版与实现缺失的技术细节。
   - `index.css` 新增 `:lang(ja)` / `:lang(ko)` 字体栈，修复 Windows 上日语・韩语以 Microsoft YaHei 中文字形显示的问题。
   - `agent-setup.ts` 连接器显示名统一为「Muse ローカルファイル」（英文 Muse Local Files）；`messages.ts` 日语目录 7 处「本機」改为「このコンピューター」，调整翻译腔表述，Tailscale 登录用语统一为「サインイン」。
   - `README.ja.md` 补回 SHA-256 派生工作区 SID、Windows JobObject 回收托管子进程、4 MiB 分片建议的隧道稳定性理由。

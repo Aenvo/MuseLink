@@ -7,7 +7,7 @@
 ## [Unreleased]
 
 ### 不具合修正と改善
-- **日本語ローカライズの品質改善**（[#20](https://github.com/Aenvo/MuseLink/pull/20)）：日本語 UI のフォントスタックをロケール対応に修正し、中国語由来の「本機」表記とコネクタ名「Muse 本機ファイル」を自然な日本語に改め、README.ja.md の技術記述を英語版・実装と一致させました。
+- **日本語ローカライズの品質改善**（[#20](https://github.com/Aenvo/MuseLink/pull/20) · [@ozekimasaki](https://github.com/ozekimasaki)）：日本語 UI のフォントスタックをロケール対応に修正し、中国語由来の「本機」表記とコネクタ名「Muse 本機ファイル」を自然な日本語に改め、README.ja.md の技術記述を英語版・実装と一致させました。
   - `index.css` に `:lang(ja)` / `:lang(ko)` 別のフォントスタックを追加し、Windows で日本語・韓国語が Microsoft YaHei の中国語字形で表示される問題を修正しました。
   - `agent-setup.ts` のコネクタ表示名を「Muse ローカルファイル」（英語: Muse Local Files）に統一。`messages.ts` 日本語カタログの「本機」7 件を「このコンピューター」に修正し、翻訳調の表現を調整、Tailscale のサインイン用語を「サインイン」に統一しました。
   - `README.ja.md` に SHA-256 派生ワークスペース SID、Windows JobObject 経由の管理下子プロセス回収、4 MiB チャンク推奨のトンネル安定性理由を補完しました。

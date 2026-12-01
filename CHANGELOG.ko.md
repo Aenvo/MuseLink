@@ -7,7 +7,7 @@
 ## [Unreleased]
 
 ### 수정 및 개선
-- **일본어 로컬라이제이션 품질 개선** ([#20](https://github.com/Aenvo/MuseLink/pull/20)): 일본어 UI의 글꼴 스택을 로케일별로 수정하고, 중국어에서 유래한 「本機」 표현과 커넥터 이름 「Muse 本機ファイル」을 자연스러운 일본어로 고쳤으며, README.ja.md의 기술 설명을 영어판·구현과 일치시켰습니다.
+- **일본어 로컬라이제이션 품질 개선** ([#20](https://github.com/Aenvo/MuseLink/pull/20), [@ozekimasaki](https://github.com/ozekimasaki) 기여): 일본어 UI의 글꼴 스택을 로케일별로 수정하고, 중국어에서 유래한 「本機」 표현과 커넥터 이름 「Muse 本機ファイル」을 자연스러운 일본어로 고쳤으며, README.ja.md의 기술 설명을 영어판·구현과 일치시켰습니다.
   - `index.css`에 `:lang(ja)` / `:lang(ko)` 글꼴 스택을 추가해 Windows에서 일본어·한국어가 Microsoft YaHei의 중국어 자형으로 표시되던 문제를 수정했습니다.
   - `agent-setup.ts`의 커넥터 표시 이름을 「Muse ローカルファイル」(영어: Muse Local Files)로 통일하고, `messages.ts` 일본어 카탈로그의 「本機」 7건을 「このコンピューター」로 수정했으며 번역투 표현을 다듬고 Tailscale 용어를 「サインイン」으로 통일했습니다.
   - `README.ja.md`에 SHA-256 파생 워크스페이스 SID, Windows JobObject 기반 자식 프로세스 정리, 4 MiB 청크 권장 이유(터널 안정성)를 보완했습니다.
