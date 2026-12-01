@@ -1,0 +1,203 @@
+<p align="center">
+  <img src="assets/muselink-logo.png" alt="MuseLink 앱 아이콘" width="128">
+</p>
+
+<h1 align="center">MuseLink — Muse용 원격 및 멀티 디바이스 커넥터</h1>
+
+<p align="center">
+  어디서나 Muse를 Windows, Linux, macOS 컴퓨터에 원격으로 안전하게 연결합니다. 기기 이름으로 원하는 컴퓨터를 정확히 지정하고, 여러 Muse를 위한 개별 전용 토큰과 작업 범위·폴더 트리 권한을 세밀하게 제어하며, 승인된 파일을 안전하게 검색·읽기·쓰기하고, 필요 시 Windows의 쓰기 제한 샌드박스와 로컬 승인 대화상자를 통해 프로젝트 명령을 실행할 수 있습니다.
+</p>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <strong>한국어</strong> ·
+  <a href="https://github.com/Aenvo/MuseLink/releases/latest">최신 버전 다운로드</a> ·
+  <a href="#빠른-시작">빠른 시작</a> · <a href="#소스에서-빌드">소스에서 빌드</a> ·
+  <a href="CHANGELOG.ko.md">변경 로그</a>
+</p>
+
+<p align="center">
+  <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D4">
+  <img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&amp;logoColor=black">
+  <img alt="macOS Universal" src="https://img.shields.io/badge/macOS-Universal-181717?logo=apple&amp;logoColor=white">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&amp;logoColor=white">
+  <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
+</p>
+
+![연결 상태, 공개 엔드포인트, 파일 활동을 보여주는 MuseLink 개요 화면](assets/readme/en/overview.png)
+
+## 주요 특징
+
+- **어디서나 안전한 원격 연결**: 고정 공인 IP나 포트 포워딩 없이도 Tailscale Funnel(기본 공개 연결), Tailscale Serve(Tailnet 전용, 외부 비공개), 또는 본인 도메인 기반의 Cloudflare 네임드 터널을 통해 암호화된 HTTPS 엔드포인트를 구성하여 Muse가 네트워크 너머의 컴퓨터에 연결할 수 있습니다.
+- **멀티 디바이스 협업**: 집 데스크톱, 업무용 노트북, Mac, Linux 호스트에 동시에 배포할 수 있습니다. 각 컴퓨터는 고유한 기기 이름과 커넥터를 가지므로 기기 이름으로 대상을 정확히 지정해 기기 간 혼동을 방지할 수 있으며, 이름 변경 시 동기화 확인도 지원합니다.
+- **멀티 Muse 전용 토큰 및 폴더 트리 권한 범위**: 한 대의 호스트에서 여러 Muse를 위해 개별 토큰을 발급할 수 있으며(디스크에는 SHA-256 해시만 저장), 토큰별로 허용 작업과 승인된 폴더/하위 폴더 트리를 지정할 수 있습니다. 개별 활성화/교체/폐기, Muse 이름 자동 동기화, 그리고 로그 및 승인 대화상자에서 호출자 신원을 검증할 수 있는 AI 수정 불가 Muse 메모를 지원합니다.
+- **세밀한 파일 권한 제어 및 고속 전송**: 선택한 폴더 또는 로컬 고정 드라이브 단위로 권한을 부여하며, 자격 증명 및 시스템 경로 기본 보호, 경로 탈출 방지를 위한 OS 핸들 검증, 고속 색인 검색, 대용량 파일 청크 읽기, 원본 바이너리 스트리밍을 제공합니다.
+- **로컬 승인을 갖춘 샌드박스 명령 실행(Windows)**: 기본값은 비활성화이며, 활성화하면 Muse가 작업 공간별 쓰기 제한 샌드박스 내에서 프로젝트 명령을 원격 실행할 수 있습니다. 중요 작업은 자동으로 전면에 표시되는 로컬 승인 대화상자와 실시간 롱 폴링 피드백으로 안전하게 제어합니다.
+
+## 화면 미리보기
+
+오른쪽 하단의 설정 가이드에 따라 파일 권한 부여, 공개 연결 준비, Muse 연결, 첫 연결 테스트까지 순서대로 진행할 수 있습니다. 이후 **파일 권한**에서 승인된 폴더나 드라이브 및 로컬 명령 실행 여부를 조정하거나, **연결**에서 Muse별 전용 토큰·작업 범위·폴더 트리를 관리하고, **설정 → 데이터**에서 로컬 파일 색인, 로그, 토큰을 관리할 수 있습니다.
+
+<table>
+  <tr>
+    <td width="33%" align="center">
+      <a href="assets/readme/en/setup-guide.png"><img src="assets/readme/en/setup-guide.png" alt="Muse 연결 단계와 복사 버튼이 표시된 첫 설정 가이드 및 연결 탭"></a><br>
+      <sub>초기 설정 · Muse 연결</sub>
+    </td>
+    <td width="33%" align="center">
+      <a href="assets/readme/en/file-access.png"><img src="assets/readme/en/file-access.png" alt="승인된 폴더와 쓰기 제한 명령 샌드박스 스위치가 표시된 파일 권한 탭"></a><br>
+      <sub>파일 권한 · 권한 범위 및 명령 샌드박스</sub>
+    </td>
+    <td width="33%" align="center">
+      <a href="assets/readme/en/settings.png"><img src="assets/readme/en/settings.png" alt="일반 시작/트레이 옵션과 데이터 관리가 표시된 설정 탭"></a><br>
+      <sub>설정 · 일반 및 데이터 관리</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center">
+      <a href="assets/readme/en/multi-tokens.png"><img src="assets/readme/en/multi-tokens.png" alt="동기화된 이름, 메모, 첫 연결 대기 상태가 표시된 여러 Muse 전용 토큰 목록"></a><br>
+      <sub>멀티 Muse · 전용 토큰 및 이름 동기화</sub>
+    </td>
+    <td width="33%" align="center">
+      <a href="assets/readme/en/token-editor.png"><img src="assets/readme/en/token-editor.png" alt="작업 범위 스위치, 비활성화 툴팁, 폴더 트리 체크박스가 표시된 Muse 토큰 편집 모달"></a><br>
+      <sub>권한 범위 지정 · 작업 및 폴더 트리</sub>
+    </td>
+    <td width="33%" align="center">
+      <a href="assets/readme/en/approval-dialog.png"><img src="assets/readme/en/approval-dialog.png" alt="요청한 Muse 신원 카드, 클릭 가능한 작업 공간 경로, 원클릭 명령 복사가 표시된 명령 승인 대화상자"></a><br>
+      <sub>명령 승인 · 요청 Muse 신원 확인</sub>
+    </td>
+  </tr>
+</table>
+
+위 스크린샷은 샘플 폴더, 데모 주소, 샘플 파일 활동을 사용하여 촬영한 MuseLink 인터페이스 예시입니다.
+
+## 주요 기능
+
+| 기능 | 설명 |
+| --- | --- |
+| 원격 보안 연결 | 고정 공인 IP나 포트 포워딩 없이 기본 Tailscale Funnel을 사용하며, Tailscale Serve(Tailnet 전용, 외부 비공개)와 본인 도메인의 Cloudflare 네임드 터널도 지원하여 암호화된 Muse 연결을 제공합니다. |
+| 멀티 디바이스 협업 | 여러 대의 Windows, Linux, macOS 컴퓨터를 동시에 연결할 수 있습니다. 각 기기마다 고유한 이름, 커넥터, 전용 토큰을 부여해 Muse에서 기기 이름으로 정확히 지정할 수 있으며, 온라인 이름 변경 및 확인 동기화를 지원합니다. |
+| 파일 권한 | 선택한 폴더와 그 하위 폴더 또는 로컬 고정 드라이브를 승인 범위로 지정할 수 있으며, 자격 증명과 민감한 시스템 경로를 기본으로 보호합니다. |
+| 원격 파일 도구 | Muse가 파일 이름으로 빠르게 검색하고 폴더 목록 조회, 파일 읽기·쓰기, 폴더 생성을 수행할 수 있으며, 대용량 파일 청크 읽기와 `raw=1` 원본 바이너리 스트리밍을 지원합니다. |
+| 제어된 명령 실행 | 기본값은 비활성화입니다. 활성화하면 작업 공간별 Windows 쓰기 제한 샌드박스와 3단계 로컬 승인 대화상자 아래에서 승인된 프로젝트 하위 폴더 내 개발 도구 및 제어된 PowerShell/cmd를 원격 실행할 수 있습니다. |
+| 전용 토큰 | **연결**에서 여러 Muse를 위한 개별 토큰을 발급할 수 있으며(SHA-256 해시만 저장, 평문은 1회만 표시), 토큰별 작업과 폴더 범위를 제한하고 맞춤형 설정 안내 복사, 개별 활성화/교체/폐기, Muse 이름 자동 동기화, 토큰 자동 마스킹 기반 호출자 감사를 지원합니다. |
+| 데스크톱 제어 | 시간 범위, 결과, 범위, 키워드로 로그를 필터링하고 검색할 수 있으며, **설정 → 데이터**에서 디스크 사용량 확인, 로그 삭제·내보내기(`JSONL`/`CSV`), 로컬 파일 색인 관리를 수행할 수 있습니다. 앱 내 업데이트 확인, 닫을 수 있는 업데이트 알림, 동기화된 앱 내 변경 로그/릴리스 노트 모달, 시작 시 백그라운드 자동 실행, 닫기 시 시스템 트레이로 최소화 설정, 종료 시 하위 프로세스 깔끔한 정리, 그리고 简体中文 / English / 日本語 / 한국어 UI를 지원합니다. |
+
+## 다운로드 및 설치
+
+[GitHub Releases](https://github.com/Aenvo/MuseLink/releases/latest)에서 Windows x64, Linux x64, 또는 macOS Universal(Apple Silicon 및 Intel) 빌드를 선택해 다운로드하세요(Windows 빌드는 WebView2가 필요합니다).
+
+| 배포 형식 | 다운로드 및 실행 |
+| --- | --- |
+| Windows 포터블 | `MuseLink-<version>-windows-x64-portable.zip`을 다운로드해 압축을 모두 푼 뒤 `muse-connector.exe`를 실행합니다(업데이트 알림 및 직접 다운로드 링크 지원). |
+| Windows 설치 프로그램 | `MuseLink-<version>-windows-x64-setup.exe`를 다운로드해 설치 프로그램을 실행합니다(**정보 → 업데이트 확인**에서 Minisign 서명 검증 기반 앱 내 업데이트 및 자동 재시작 지원). |
+| Linux AppImage | `MuseLink-<version>-linux-x64.AppImage`를 다운로드해 실행 권한을 부여한 뒤 바로 실행합니다(Minisign 서명 검증 기반 앱 내 업데이트 및 자동 재시작 지원). |
+| Linux deb | `MuseLink-<version>-linux-x64.deb`를 다운로드해 패키지 관리자로 설치합니다(업데이트 알림, 릴리스 노트, 직접 다운로드 링크 지원). |
+| macOS 설치 이미지(Universal) | `MuseLink-<version>-macos-universal.dmg`를 열고 `MuseLink.app`을 `Applications` 폴더로 드래그합니다(Apple Silicon 및 Intel 지원, 업데이트 알림 및 직접 다운로드 링크 지원). |
+| macOS 포터블(Universal) | `MuseLink-<version>-macos-universal.app.zip`의 압축을 풀어 `MuseLink.app`을 바로 사용합니다. |
+
+같은 릴리스의 `SHA256SUMS.txt`를 사용해 다운로드한 파일의 무결성을 검증할 수 있습니다. MuseLink 실행 파일과 설치 프로그램은 코드 서명이 되어 있지 않으므로 Windows에서 알 수 없는 게시자 경고가 표시될 수 있습니다.
+
+> **macOS 첫 실행 시 중요 안내:** 현재 macOS 빌드는 임시(ad-hoc) 서명만 되어 있으며 Apple Developer ID로 공증(Notarization)되지 않았기 때문에, 브라우저에서 다운로드한 빌드를 처음 실행할 때 Gatekeeper가 실행을 차단합니다.
+> 1. `MuseLink.app`을 한 번 실행해 본 뒤, **시스템 설정 → 개인정보 보호 및 보안**에서 **보안** 섹션으로 스크롤하여 **확인 없이 열기**를 클릭합니다.
+> 2. macOS Sequoia(15 이상)에서 앱이 "손상되었기 때문에 열 수 없습니다"라고 계속 표시되는 경우, 터미널에서 다운로드 격리 속성을 한 번 제거합니다.
+>    ```bash
+>    xattr -dr com.apple.quarantine /Applications/MuseLink.app
+>    ```
+> (아래의 [소스에서 빌드 → Linux](#linux) / [macOS](#macos) 안내를 따라 로컬에서 직접 빌드할 수도 있습니다.)
+
+## 빠른 시작
+
+기본 연결 방식을 사용하려면 [Tailscale](https://tailscale.com/download)을 설치하고 로그인하세요.
+
+1. **개요** 또는 **연결**에서 **설정 가이드 시작**을 선택합니다.
+2. 승인할 폴더 또는 드라이브를 선택합니다. 드라이브 모드에서는 사용 가능한 모든 로컬 고정 드라이브가 기본으로 선택되며, 메뉴를 열어 범위를 좁힐 수 있습니다.
+3. Muse 토큰을 생성하고 선택한 연결 방식을 준비합니다(Funnel은 공개 접근 승인, Serve는 Muse 요청을 보내는 기기가 같은 Tailnet에 접근 가능한지 확인, Cloudflare는 **연결**에서 도메인 및 네임드 터널 구성). 그다음 연결을 시작하고 엔드포인트를 확인합니다.
+4. 이 컴퓨터의 기기 이름을 저장하고 연결 안내를 Muse에 전송합니다. Muse가 해당 이름으로 커넥터를 생성하거나 업데이트했는지 확인한 뒤, Muse가 회신한 보안 카드에 토큰을 붙여넣습니다.
+5. 승인된 범위 내의 민감하지 않은 파일을 선택해 Muse가 반환하는 내용을 확인합니다.
+
+여러 대의 컴퓨터를 연결할 때는 각 컴퓨터에 고유한 기기 이름, 개별 커넥터, 개별 토큰을 부여하세요. Muse에 요청할 때는 예를 들어 "노트북에서 `hello.txt` 찾아줘"처럼 기기 이름을 지정할 수 있습니다. 연결된 기기의 이름을 바꾸려면 **연결**에서 새 이름을 저장한 뒤 이름 변경 안내를 복사해 Muse에 붙여넣으세요. Muse가 확인을 보내면 대기 상태가 자동으로 해제되며, Muse에서 새 이름을 직접 확인한 뒤 **연결**에서 수동으로 확인 처리할 수도 있습니다.
+
+처음 파일 권한을 저장하면 백그라운드에서 파일 색인이 시작됩니다(Windows는 사용 가능한 경우 내장 Everything을 사용하며, macOS는 시스템 Spotlight를 사용하고 Spotlight가 다루지 않는 경로는 내장 디렉터리 색인으로 자동 전환합니다). 개별 Muse 토큰의 생성, 교체, 활성화/비활성화, 폐기 및 권한 범위 지정은 **연결**에서 수행하고, 로컬 데이터, 파일 색인 사용량/재구축, 로그 정리/내보내기, 전체 토큰 일괄 폐기는 **설정 → 데이터**에서 관리합니다. 표시 언어(첫 실행 시 시스템 로캘을 자동 감지하며, 중국어·일본어·한국어 외의 로캘에서는 영어를 기본으로 사용), 시작 시 백그라운드 자동 실행, 닫기 시 시스템 트레이로 최소화 설정은 **설정 → 일반**에서 변경할 수 있습니다. 초기 File Bridge(`/api/*`) 호환성이 필요한 경우 **설정 → 호환성**에서 레거시 `/api` 인터페이스를 켜고 별도 토큰을 관리할 수 있습니다(MuseLink v0.1.0 이상 사용자는 필요하지 않습니다).
+
+## 권한 및 연결 경계
+
+- **파일 및 민감 경로 보호**: Muse의 파일 작업은 저장된 접근 범위와 현재 OS 계정의 권한을 따릅니다. 폴더 선택 시 파일 시스템의 디렉터리 식별자를 기준으로 중복을 제거하므로 대소문자를 구분하는 볼륨에서는 대소문자만 다른 폴더를 개별적으로 승인할 수 있습니다. 자격 증명 디렉터리, 토큰이 포함된 설정 파일, 브라우저 자격 증명 저장소(`~/.muse-bridge`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.docker`, `~/.kube`, `~/.azure`, gcloud, `~/.npmrc`, `~/.pypirc`, macOS `~/Library/Keychains`, Chrome / Edge / Firefox 자격 증명 컨테이너 등)는 기본으로 제외되며, 시스템 폴더, 시작 프로그램/자동 실행 폴더, 셸 프로필, `.gitconfig`, 앱 디렉터리(macOS `.app` 번들 포함)는 기본으로 쓰기 보호됩니다. 읽기 및 원자적 쓰기는 열린 OS 핸들을 통해 검증됩니다.
+- **작업 공간별 쓰기 제한 샌드박스**: 로컬 명령 실행은 Windows 전용이며 기본값은 비활성화입니다. **파일 권한**에서 이 기능을 활성화하고 읽기/쓰기가 가능한 승인 범위를 하나 이상 설정해야 Muse 설정 안내에 명령 도구가 포함됩니다(활성화 후 설정 안내를 다시 복사하세요). 명령은 작업 공간별 고유 SHA-256 파생 SID가 적용된 Windows 쓰기 제한 샌드박스(`CreateRestrictedToken(WRITE_RESTRICTED)` + `JobObject` 메모리 및 프로세스 수 하드 제한, 실행 시간 초과는 Job Object 시간 제한이 아닌 런타임 폴링으로 적용) 내에서 실행됩니다. 쓰기는 대상 프로젝트 하위 폴더와 작업별 격리 임시 디렉터리로만 제한됩니다(드라이브 루트 자체는 거부되며, 형제 폴더나 상위 폴더 간에는 서로 쓸 수 없습니다). 단, 제한 토큰에는 `Everyone`(S-1-1-0) 및 `RESTRICTED`(S-1-5-12) SID도 포함되므로 해당 SID에 쓰기 권한이 부여된 위치(누구나 쓰기 가능한 공유 폴더나 사용자 지정 ACL 디렉터리 등)에는 쓰기가 가능합니다. 샌드박스는 쓰기만 제한하며 읽기는 격리되지 않고 실행 사용자의 권한으로 수행됩니다. 내부 및 자격 증명 관련 환경 변수는 제거되며, 샌드박스 초기화에 실패하면 비샌드박스 실행으로 조용히 전환하지 않고 즉시 실패 처리(fail-closed)합니다.
+- **3단계 위험 모델 및 자동 전면 승인 대화상자**:
+  - **자동 허용**: 일반적인 읽기 전용 명령 및 프로젝트 빌드/테스트 명령(`git status`/`diff`/`log`, `cargo test`/`check`, `pnpm build`, `pytest` 등)은 사용자를 방해하지 않고 실행되며, 빠르게 완료되면 HTTP 200을 즉시 반환합니다. 순수 읽기 전용 직접 명령은 작업 공간 쓰기 ACL을 전혀 건드리지 않습니다.
+  - **프로젝트별 세션 승인**: 프로젝트에서 처음 `powershell`/`cmd`를 사용하거나 패키지 설치/업데이트 또는 `git push`를 실행할 때는 MuseLink 창을 자동으로 전면에 띄워 승인 대화상자를 표시합니다(120초 시간 초과 시 기본 거부). `GET /agent/v1/exec/<job_id>?wait_ms=20000` 롱 폴링을 통해 수동 채팅 회신 없이도 승인과 출력이 Muse에 즉시 전달됩니다. **한 번만 허용** 또는 **이번 세션에서 이 프로젝트 허용**(4시간 유효, 폴더별 엄격 격리, **파일 권한**의 **세션 허용 취소**로 언제든 철회 가능) 중에서 선택할 수 있습니다.
+  - **항상 단일 확인**: 민감 경로, 상위 디렉터리 탐색(`..`), 강제 푸시, 재귀/강제 삭제, 시스템 관리 도구, 난독화된 스크립트, 다운로드 후 즉시 실행(download cradle), 또는 `unsandboxed` 요청은 세션 허용이 비활성화되며 항상 1회성 승인이 필요합니다.
+- **긴급 중단, 마스킹 및 깔끔한 종료**: 명령 실행을 비활성화하거나 연결을 일시 중지하면 실행 중인 모든 명령과 대기 중인 승인이 즉시 취소되고 하위 프로세스 트리가 종료됩니다. 개별 Muse 토큰을 비활성화·교체·폐기하면 다른 연결된 Muse에 영향을 주지 않고 해당 토큰의 작업과 세션 허용만 취소됩니다. 저장된 파일 권한 범위를 축소할 때도 접근 권한을 잃은 프로젝트의 실행 중인 명령(하위 프로세스 포함)을 중지하고 관련 승인과 세션을 취소합니다(이미 기록된 파일은 디스크에 유지되며 다른 승인 프로젝트는 계속 실행됩니다). 감사 및 런타임 로그는 `mfa_` 토큰을 자동으로 마스킹하고 호출 토큰 출처를 기록하며, **파일** 또는 **명령 실행**별로 필터링하고 `JSONL`/`CSV`로 내보낼 수 있습니다. MuseLink를 종료하면 Windows JobObject를 통해 관리 중인 `Everything.exe`, `cloudflared`, 명령 하위 프로세스를 깔끔하게 정리합니다.
+- **권한 변경 및 레거시 `/api` 호환성**: 처음 파일 권한을 승인하면 해당 범위에서 검색·읽기·쓰기가 허용됩니다. 선택한 폴더 모드로 전환하면 이전 권한에 포함되었던 작업만 유지되며, 폴더 모드에서 드라이브 모드로 전환할 때는 선택한 드라이브의 모든 작업 허용을 다시 확인해야 합니다. 초기 File Bridge 레거시 `/api` 인터페이스는 기본값으로 꺼져 있어(모든 `/api/*` 경로가 404를 반환하고 레거시 토큰을 자동 생성하지 않으며 `/agent/v1`만 유일한 공개 인터페이스로 유지됨, 순수 레거시 File Bridge 업그레이드 환경은 자동으로 활성화 유지) 필요 시 **설정 → 호환성**에서 켤 수 있습니다. 레거시 API는 선택한 폴더 또는 기존 레거시 설정 범위로만 제한되어 현재 Muse 드라이브 권한에 영향을 주지 않으며, 기존 레거시 읽기 전용 설정을 유지하고 레거시 `/api/write` 요청 시 명시적인 문자열 `content`를 필수로 요구합니다(빈 파일은 `"content": ""` 전송).
+- **멀티 Muse 토큰, 진단 및 터널**: 단일 호스트에서 여러 Muse용 개별 토큰을 발급할 수 있습니다(디스크에는 SHA-256 해시만 저장하며, 생성 또는 개별 교체 시 개인정보 보호 클립보드 복사와 함께 평문을 1회만 표시, 기존 `agent-token` 파일은 업그레이드 시 자동 마이그레이션). 각 토큰은 작업 및 폴더 하위 집합 범위를 지정하고 개별 활성화/교체/폐기할 수 있으며, `POST /agent/v1/client/identity`를 통해 Muse 이름을 자동 동기화하고 승인 대화상자 및 감사 로그에 표시되는 AI 수정 불가 로컬 메모와 함께 사용할 수 있습니다. Linux와 macOS에서는 개인 자격 증명 디렉터리(`0700`)와 토큰 파일(`0600`)에 소유자 전용 권한을 강제합니다. 로컬 및 엔드포인트 상태 확인은 승인된 폴더 수와 무관하게 `GET /agent/v1/health`로만 엄격히 제한된 단기 메모리 전용 프로브 자격 증명을 사용합니다. 일시적 장애는 최대 2분 간격의 제한된 백오프로 계속 재시도하며, 포트 또는 매핑 충돌 시 자동 재시도를 일시 중지하고 충돌 해결 후 **지금 다시 시도**로 복구할 수 있습니다. 관리형 Cloudflare 네임드 터널은 로컬 `/ready`를 통해 에지 준비 상태를 확인하고 프로세스 상태, 에지 연결, 엔드포인트 확인 시각, 분류된 진단 정보(원본 도구 출력은 기록하지 않음)를 표시합니다. Muse 앱을 실행하는 기기(Mac, 스마트폰, 태블릿 등)와 대상 컴퓨터가 동일한 Tailscale 계정을 사용하고 외부 공개를 원하지 않는 경우, **연결**에서 **Tailscale Serve(Tailnet 전용)**로 전환할 수 있습니다(제어 측 기기에는 MuseLink를 설치할 필요가 없습니다). Tailscale Funnel은 `443`(기본), `8443`, `10000` 포트를 지원하고, Tailscale Serve는 사용자 지정 HTTPS 포트(`1–65535`)를 지원해 `443` 포트를 사용하는 다른 서비스와 공존할 수 있습니다(선택한 포트에 이미 일치하는 `tailscale serve` 규칙이 있는 경우 Funnel 모드는 이를 공개 Funnel로 자동 승격하지 않고 전환을 안내하며, Serve 모드 역시 활성화된 공개 Funnel 엔드포인트를 임의로 인수하지 않습니다. 기존에 일치하는 수동 매핑은 대여 방식으로 동작하여 일시 중지나 종료 시 로컬 API만 중지하고 수동 규칙이나 외부에서 수정된 규칙을 보존합니다). Cloudflare 네임드 터널을 사용하려면 계정에 사용 가능한 도메인이 필요하며, 공급자나 포트를 변경해 엔드포인트 URL이 바뀐 경우 Muse 측 URL도 업데이트해야 합니다.
+- **파일 크기 제한, 대용량 읽기 및 조건부 쓰기**: `/agent/v1/read`는 최대 **10 MiB**까지의 전체 파일 JSON 읽기를 지원하며, 전체 파일 읽기와 `/agent/v1/write` 응답 모두에서 콘텐츠 해시 `edit_version`을 반환합니다. 기존 파일을 업데이트할 때 `if_version`을 전달하면 동일 MuseLink 인스턴스 내 동시 쓰기를 HTTP 412로 거부하여 호출자가 다시 읽고 병합할 수 있도록 합니다(외부 로컬 편집기는 이 커밋 잠금에 참여하지 않습니다). 또한 총 파일 크기 제한 없이 `offset`/`limit` 기반 청크 읽기(JSON 청크당 기본 2 MiB / 최대 4 MiB, `if_match` / `ETag` 일관성 검사 지원)와 `raw=1` 원본 바이너리 스트리밍(Base64 오버헤드 없음, 요청당 최대 32 MiB, 터널 안정성을 위해 4 MiB 초과는 4 MiB 청크 권장)을 지원합니다. 단일 파일 쓰기 제한은 **10 MiB**이며, 레거시 `/api/read`는 v0.3 호환성을 위해 **2 MiB**를 유지합니다.
+
+## 소스에서 빌드
+
+### Windows
+
+Windows, WebView2, Node.js 22.12 이상, pnpm, Rust MSVC 도구 체인, Visual Studio C++ Build Tools가 필요합니다. 저장소 루트에서 다음 명령을 실행하여 개발 환경을 시작하세요.
+
+```powershell
+pnpm -C muse-connector install --frozen-lockfile
+pnpm -C muse-connector tauri dev
+```
+
+개발 모드에서는 분리된 로컬 설정과 시뮬레이션 연결을 사용합니다. 다음 명령으로 프론트엔드를 빌드하고 테스트를 실행한 뒤 NSIS 설치 프로그램을 생성할 수 있습니다.
+
+```powershell
+pnpm -C muse-connector build
+cargo test --manifest-path muse-connector/src-tauri/Cargo.toml --locked
+pnpm -C muse-connector tauri build --bundles nsis
+```
+
+설치 프로그램은 `muse-connector/src-tauri/target/release/bundle/nsis/`에 생성됩니다. `TAURI_SIGNING_PRIVATE_KEY` 없이 서명되지 않은 로컬 설치 프로그램을 빌드하려면 `--config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'`를 추가하세요. 실행 파일 `muse-connector/src-tauri/target/release/muse-connector.exe`만 생성하려면 `pnpm -C muse-connector tauri build --no-bundle`을 실행하면 됩니다.
+
+### Linux
+
+Rust 도구 체인, Node.js 22.12 이상, pnpm 및 다음 시스템 패키지가 필요합니다: `build-essential`, `pkg-config`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libsoup-3.0-dev`, `libxdo-dev`, `libssl-dev`. Debian/Ubuntu에서는 다음 명령으로 설치합니다.
+
+```bash
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libxdo-dev libssl-dev
+```
+
+저장소 루트에서 다음을 실행하세요.
+
+```bash
+pnpm -C muse-connector install --frozen-lockfile
+pnpm -C muse-connector build
+cargo test --manifest-path muse-connector/src-tauri/Cargo.toml --locked
+pnpm -C muse-connector tauri build --no-bundle
+```
+
+릴리스 바이너리는 `muse-connector/src-tauri/target/release/muse-connector`에 생성됩니다. 로컬 UI 개발에는 Windows와 동일한 격리 구성을 사용하는 `pnpm -C muse-connector tauri dev`를 실행하세요.
+
+**설정 안내:** Linux용 Tailscale을 설치한 뒤 `sudo tailscale set --operator=$USER`를 한 번 실행해야 합니다. 그렇지 않으면 앱에서 Funnel을 구성할 수 없습니다(serve 설정 거부).
+
+**제한 사항:** 샌드박스 명령 실행(`exec`)은 Windows 전용이며, Linux에서는 비활성화 상태로 유지되고 fail-closed로 동작합니다.
+
+### macOS
+
+Rust 도구 체인, Node.js 22.12 이상, pnpm, Xcode Command Line Tools(`xcode-select --install`)가 필요합니다. 저장소 루트에서 다음을 실행하세요.
+
+```bash
+pnpm -C muse-connector install --frozen-lockfile
+pnpm -C muse-connector build
+cargo test --manifest-path muse-connector/src-tauri/Cargo.toml --locked
+pnpm -C muse-connector tauri build --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+앱 번들은 `muse-connector/src-tauri/target/release/bundle/macos/`에 생성됩니다. 바이너리만 생성하려면 `pnpm -C muse-connector tauri build --no-bundle`을 실행해 `muse-connector/src-tauri/target/release/muse-connector`를 얻을 수 있습니다. 로컬 UI 개발에는 Windows와 동일한 격리 구성을 사용하는 `pnpm -C muse-connector tauri dev`를 사용하세요.
+
+**설정 안내:** 공식 웹사이트 또는 Mac App Store에서 Tailscale 앱을 설치하고 로그인하세요. 앱은 번들 내부 CLI(`/Applications/Tailscale.app/Contents/MacOS/Tailscale`)와 Homebrew로 설치된 (`tailscale` / `cloudflared`, `/opt/homebrew/bin`)를 자동으로 탐지합니다. **로컬 드라이브 관리(전체 접근)**로 데스크톱, 문서, 다운로드 등 보호된 폴더에 접근할 때는 macOS 시스템 프롬프트를 허용하거나 **시스템 설정 → 개인정보 보호 및 보안**에서 `MuseLink`에 해당 권한(또는 **전체 디스크 접근 권한**)을 부여하세요.
+
+**제한 사항:** 샌드박스 명령 실행(`exec`)은 Windows 전용이며, macOS에서는 비활성화 상태로 유지되고 fail-closed로 동작합니다. 사전 빌드된 macOS 번들은 현재 임시(ad-hoc) 서명만 되어 있고 공증되지 않았으므로 브라우저에서 다운로드한 빌드를 처음 실행할 때 Gatekeeper 경고가 표시됩니다(위의 **다운로드 및 설치** 섹션에 안내된 2단계 절차를 따르거나 이 섹션의 명령으로 로컬에서 직접 빌드하세요).
+
+## 커뮤니티
+
+이 프로젝트는 공유 및 논의가 이루어지는 [LINUX DO](https://linux.do/) 커뮤니티와 연결되어 있습니다. 공개 버그 제보, 호환성 피드백, 기능 제안은 GitHub Issues를 통해 환영합니다.
+
+## 라이선스 및 감사
+
+MuseLink는 [MIT License](./LICENSE)에 따라 오픈 소스로 공개됩니다. 레거시 파일 API는 [muse-file-bridge](https://github.com/TTNAN/muse-file-bridge) v0.3 프로토콜을 기반으로 합니다. 서드파티 라이선스 및 내장 바이너리 고지는 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)를 참고하세요.

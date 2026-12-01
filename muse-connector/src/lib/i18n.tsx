@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, type ReactNode } from "react";
-import { english, japanese } from "@/lib/messages";
+import { english, japanese, korean } from "@/lib/messages";
 
-export type Language = "zh-CN" | "en" | "ja";
+export type Language = "zh-CN" | "en" | "ja" | "ko";
 type Message = keyof typeof english;
 export type Translate = (message: Message, ...values: (string | number)[]) => string;
 
@@ -12,13 +12,14 @@ export function detectBrowserLanguage(): Language {
     const primary = raw.trim().split(/[.@]/)[0]?.split(/[-_]/)[0]?.toLowerCase();
     if (primary === "zh" || primary === "zho" || primary === "chi") return "zh-CN";
     if (primary === "ja" || primary === "jpn") return "ja";
+    if (primary === "ko" || primary === "kor") return "ko";
     if (primary === "en" || primary === "eng" || primary === "c" || primary === "posix") return "en";
   }
   return "en";
 }
 
 const LanguageContext = createContext<Language>("en");
-const catalogs: Record<Exclude<Language, "zh-CN">, Record<Message, string>> = { en: english, ja: japanese };
+const catalogs: Record<Exclude<Language, "zh-CN">, Record<Message, string>> = { en: english, ja: japanese, ko: korean };
 const diagnosticPatterns = [
   [/^读取连接器状态失败：([\s\S]+)$/, "读取连接器状态失败：{0}"],
   [/^本地 API 正常，隧道不可用：([\s\S]+)$/, "本地 API 正常，隧道不可用：{0}"],

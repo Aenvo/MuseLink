@@ -1,8 +1,14 @@
 # 更新日志
 
-[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [返回 README](README.md)
+[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [한국어](CHANGELOG.ko.md) · [返回 README](README.md)
 
 本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
+
+## [Unreleased]
+
+### 新增功能
+- **新增韩语（한국어）界面与文档支持**：支持在「设置 → 常规 → 界面语言」切换韩语，系统语言为韩语时自动匹配，并同步补齐韩语 README 与更新日志。
+  - 前端 `i18n.tsx`、`messages.ts`、`agent-setup.ts`、`settings.tsx`、`logs.tsx`、`changelog-dialog.tsx` 与 Rust 侧 `profile.rs`、`tray.rs`、`lib.rs`、`updater.rs` 均接入 `ko` 语言，新增 `README.ko.md` 与 `CHANGELOG.ko.md`，并在 `generate-release-notes.ps1` 中补齐韩语发版说明优先级与 macOS 提示。
 
 ## [v0.4.0] - 2026-11-30
 

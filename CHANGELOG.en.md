@@ -1,8 +1,14 @@
 # Changelog
 
-[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [Back to README](README.en.md)
+[简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [한국어](CHANGELOG.ko.md) · [Back to README](README.en.md)
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
+
+## [Unreleased]
+
+### Added
+- **Korean (`한국어`) UI and documentation support**: Added Korean display language selection in **Settings → General**, automatic system locale detection for Korean, and paired Korean README and changelog files.
+  - Wired `ko` across frontend (`i18n.tsx`, `messages.ts`, `agent-setup.ts`, `settings.tsx`, `logs.tsx`, `changelog-dialog.tsx`) and Rust backend (`profile.rs`, `tray.rs`, `lib.rs`, `updater.rs`), added `README.ko.md` and `CHANGELOG.ko.md`, and configured Korean locale priority and macOS first-launch notice in `generate-release-notes.ps1`.
 
 ## [v0.4.0] - 2026-11-30
 

@@ -77,6 +77,8 @@ pub enum Language {
     English,
     #[serde(rename = "ja")]
     Japanese,
+    #[serde(rename = "ko")]
+    Korean,
 }
 
 impl Language {
@@ -89,6 +91,7 @@ impl Language {
         match primary.as_str() {
             "zh" | "zho" | "chi" => Some(Self::Chinese),
             "ja" | "jpn" => Some(Self::Japanese),
+            "ko" | "kor" => Some(Self::Korean),
             "en" | "eng" | "c" | "posix" => Some(Self::English),
             _ => None,
         }
@@ -112,16 +115,18 @@ impl Language {
         chinese: &'static str,
         english: &'static str,
         japanese: &'static str,
+        korean: &'static str,
     ) -> &'static str {
         match self {
             Self::Chinese => chinese,
             Self::English => english,
             Self::Japanese => japanese,
+            Self::Korean => korean,
         }
     }
 
     pub fn product_name(self) -> &'static str {
-        self.text("Muse连接器", "MuseLink", "MuseLink")
+        self.text("Muse连接器", "MuseLink", "MuseLink", "MuseLink")
     }
 }
 
@@ -387,9 +392,19 @@ impl RuntimeProfile {
     }
     pub fn window_title(&self, language: Language) -> String {
         let suffix = if self.onboarding_qa {
-            language.text(" · 首次配置验收", " · Setup QA", " · 初回設定の確認")
+            language.text(
+                " · 首次配置验收",
+                " · Setup QA",
+                " · 初回設定の確認",
+                " · 초기 설정 검증",
+            )
         } else if self.is_development() {
-            language.text(" · 开发隔离", " · Development", " · 開発モード")
+            language.text(
+                " · 开发隔离",
+                " · Development",
+                " · 開発モード",
+                " · 개발 모드",
+            )
         } else {
             ""
         };
@@ -591,6 +606,14 @@ mod tests {
             profile.window_title(reopened_ja.language),
             "MuseLink · 開発モード"
         );
+        state.language = Language::Korean;
+        profile.save_desktop(&state).unwrap();
+        let reopened_ko = profile.load_desktop().unwrap();
+        assert_eq!(reopened_ko.language, Language::Korean);
+        assert_eq!(
+            profile.window_title(reopened_ko.language),
+            "MuseLink · 개발 모드"
+        );
         assert!(!DesktopState::default().start_minimized);
         assert!(DesktopState::default().close_to_tray);
         std::fs::write(
@@ -650,6 +673,13 @@ mod tests {
                 "expected Japanese for {tag}"
             );
         }
+        for tag in ["ko", "ko-KR", "ko_KR.UTF-8", "KO_KR@euro"] {
+            assert_eq!(
+                Language::from_locale_tag(tag),
+                Some(Language::Korean),
+                "expected Korean for {tag}"
+            );
+        }
         for tag in ["en", "en-US", "en_GB.UTF-8", "C", "C.UTF-8", "POSIX"] {
             assert_eq!(
                 Language::from_locale_tag(tag),
@@ -657,7 +687,7 @@ mod tests {
                 "expected English for {tag}"
             );
         }
-        for tag in ["", "  ", "fr-FR", "de_DE.UTF-8", "ko-KR", "es-ES", "ru_RU"] {
+        for tag in ["", "  ", "fr-FR", "de_DE.UTF-8", "es-ES", "ru_RU"] {
             assert_eq!(
                 Language::from_locale_tag(tag),
                 None,
@@ -684,6 +714,10 @@ mod tests {
         assert_eq!(
             Language::from_locale_tags(["de-DE", "ja-JP"]),
             Language::Japanese
+        );
+        assert_eq!(
+            Language::from_locale_tags(["de-DE", "ko-KR"]),
+            Language::Korean
         );
         assert_eq!(
             Language::from_locale_tags([] as [&str; 0]),

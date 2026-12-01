@@ -160,6 +160,8 @@ export function agentTrial(
 export function deviceRenameBrief(language: Language, origin: string, deviceName: string, id: string) {
   const endpoint = `${origin}/agent/v1/device-name/confirm`;
   const body = JSON.stringify({ update_id: id });
+  if (language === "ko") return `HTTPS 주소가 ${origin}인 기존 Custom Connector를 찾아 표시 이름을 「Muse 로컬 파일 - ${deviceName}」으로 변경하고, 커넥터 지침의 기기 이름도 「${deviceName}」으로 업데이트해 주세요. 기존 엔드포인트, 도구, 인증 정보는 그대로 유지하세요. 커넥터를 특정하거나 수정할 수 없다면 중단하고 알려 주세요.
+변경이 완료되면 이 커넥터의 기존 전용 인증 정보를 사용해 Content-Type: application/json, 요청 본문 ${body}로 POST ${endpoint}를 전송해 주세요. 확인 요청이 실패하면 실제 HTTP 상태 코드와 오류 내용을 알려 주세요.`;
   if (language === "ja") return `HTTPS アドレスが ${origin} の既存の Custom Connector を見つけて、表示名を「Muse 本機ファイル - ${deviceName}」に更新し、コネクタの指示内のデバイス名も「${deviceName}」に更新してください。既存のエンドポイント、ツール、認証情報はそのまま使ってください。コネクタを特定できない、または更新できない場合は、止めて私に知らせてください。
 変更が成功したら、このコネクタの既存の専用認証情報を使って、Content-Type: application/json、ボディ ${body} で POST ${endpoint} を送信してください。確認が失敗した場合は、HTTP ステータスとエラーを報告してください。`;
   if (language === "en") return `Find my existing Custom Connector for ${origin}. Rename it to “Muse Local Files - ${deviceName}” and use “${deviceName}” as the device name in its instructions. Keep its existing endpoint, tools, and credentials. If you cannot identify or update that connector, stop and tell me.
@@ -180,6 +182,47 @@ export function connectorBrief(
     ? { search: true, read: true, write: true, exec: capabilities }
     : capabilities;
   const trimmedNote = tokenNote.trim();
+
+  if (language === "ko") {
+    const noteLine = trimmedNote ? `\n이 토큰의 용도 메모(로컬 참고용): ${trimmedNote}` : "";
+    const introduction = deviceName
+      ? `기기 「${deviceName}」용으로 이름이 「Muse 로컬 파일 - ${deviceName}」인 Custom Connector를 설정해 주세요. HTTPS 기본 URL은 ${origin}, API 접두사는 /agent/v1입니다.${noteLine}
+커넥터를 생성하거나 이름을 변경하기 전에 기기 이름을 저에게 확인해 주세요. 이미 이 URL을 사용하는 커넥터가 있다면 그 표시 이름을 업데이트하세요. 요청한 이름이 다른 URL에서 이미 사용 중이라면 진행하기 전에 다른 이름을 선택하도록 물어봐 주세요.
+이 커넥터는 기기 「${deviceName}」 전용입니다. 제가 기기를 지정하지 않았거나 이름이 모호한 경우 어느 기기를 사용할지 물어봐 주세요. 제가 이 기기를 지정했다면 반드시 이 커넥터만 사용하고, 사용할 수 없는 경우 다른 기기로 전환하지 말고 그 사실을 보고해 주세요. 아래 설정 테스트에도 이 커넥터를 사용해 주세요.`
+      : `이름이 「Muse 로컬 파일」인 Custom Connector를 설정해 주세요. HTTPS 기본 URL은 ${origin}, API 접두사는 /agent/v1입니다.${noteLine}`;
+    const lines: string[] = [
+      "- GET /agent/v1/roots는 roots.search, roots.read, roots.write(및 exec 허용 여부)를 반환하며, 이 토큰에 허용된 별칭 목록을 제공합니다.",
+      "- POST /agent/v1/client/identity는 {\"name\":\"현재 당신의 이름\"}을 받습니다. 최초 연결 검증 시 한 번 호출해 현재 Muse 이름을 MuseLink에 동기화해 주세요. 이후 대화에서 제가 이름을 변경한 경우 MuseLink의 표시 이름도 동기화할지 먼저 확인을 받고, 동의한 뒤에만 이 엔드포인트로 업데이트하세요(동의 없이 변경하지 마세요).",
+    ];
+    if (caps.read || caps.search) {
+      lines.push("- GET /agent/v1/locations/desktop은 로컬 바탕화면의 root, path, absolute_path를 반환합니다. 바탕화면이 허용 범위 안에 있다면 위치를 찾는 데 사용하세요.");
+    }
+    if (caps.search) {
+      lines.push("- POST /agent/v1/search는 {\"name\":\"파일 이름 일부\",\"limit\":30}을 받습니다. 선택 필드: root, extensions, modified_since_ms, modified_before_ms, cursor. 드라이브나 루트 별칭을 알고 있다면 해당 root를 먼저 전달하세요. 결과에는 hits, complete, scanning, backend, scopes와 선택적 next_cursor, retry_after_ms가 포함됩니다. 각 항목은 root, path, kind, size, modified_ms를 가집니다. scanning이 true인 동안에는 현재 결과와 아직 인덱싱 중인 범위를 안내하고 retry_after_ms만큼 기다린 뒤 재시도하세요. 인덱싱이 미완료이거나 complete가 false인 경우 범위가 불완전함을 알려 주세요. 페이지네이션 시에는 next_cursor를 cursor로 전달하고 나머지 쿼리 매개변수는 동일하게 유지하세요.");
+      lines.push("- search가 error search_index_cleared와 함께 HTTP 409를 반환하면 사용자에게 MuseLink의 「설정 → 데이터」를 열어 「인덱스 다시 만들기」를 선택하도록 안내하고, 다시 검색하기 전에 사용자를 기다려 주세요.");
+    }
+    if (caps.read) {
+      lines.push("- GET /agent/v1/list?root=<alias>&path=<상대 폴더>는 폴더 내용을 나열합니다. 루트를 나열할 때는 path를 비워 두세요.");
+      if (caps.write) {
+        lines.push("- 전체 파일 JSON 읽기 및 쓰기는 edit_version을 반환합니다. 기존 파일을 편집할 때는 쓰기 JSON의 if_version에 해당 값을 지정하고, HTTP 412가 반환되면 다시 읽어 병합하세요.");
+      }
+      lines.push("- GET /agent/v1/read?root=<alias>&path=<상대 파일>은 최대 10 MiB 파일의 encoding(\"text\" 또는 \"base64\")과 content를 반환합니다. 이미지나 바이너리 파일에는 &raw=1을 붙여 원시 바이트로 직접 받는 방식을 우선 사용하세요(Base64 오버헤드가 없으며 메타데이터는 Content-Type, ETag, X-File-* 헤더로 전달됩니다). 4 MiB를 초과하거나 HTTP 413 이후에는 &offset=<바이트>&limit=<바이트>로 청크 읽기를 사용하세요(권장: &raw=1&limit=4194304, JSON 청크는 &limit=2097152, JSON 단일 청크 최대 4 MiB). 후속 청크에는 동시 편집에 대비해 &if_match=<etag>를 전달하고, 전송 중 끊긴 청크는 해당 청크만 재시도하세요.");
+    }
+    if (caps.write) {
+      lines.push("- POST /agent/v1/write는 {\"root\":\"alias\",\"path\":\"상대 파일\",\"content\":\"파일 내용\",\"encoding\":\"text\"}을 받습니다. encoding은 base64도 지원합니다. 파일 쓰기는 제가 명시적으로 요청한 경우에만 실행하세요.");
+      lines.push("- POST /agent/v1/mkdir은 {\"root\":\"alias\",\"path\":\"상대 폴더\"}를 받습니다. 폴더 생성은 제가 명시적으로 요청한 경우에만 실행하세요.");
+    }
+    if (caps.exec) {
+      lines.push("- POST /agent/v1/exec는 허용된 프로젝트 하위 폴더 내에서 명령을 실행합니다(드라이브 루트 직접 실행 불가). {\"root\":\"alias\",\"cwd\":\"프로젝트 폴더 상대 경로\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"실행 목적 요약\"} 형식을 우선 사용하세요. 셸 파이프라인이나 스크립트가 필요하면 program/args 대신 mode를 \"powershell\" 또는 \"cmd\"로 지정하고 \"command\"를 전달하세요. 명령은 기본적으로 Windows 쓰기 제한 샌드박스에서 실행됩니다. 빠르고 자동 허용되는 명령은 HTTP 200을 즉시 반환합니다. 시간이 오래 걸리거나 승인이 필요한 작업은 job_id, status(\"running\" 또는 \"awaiting_approval\"), retry_after_ms와 함께 HTTP 202를 반환합니다. status가 \"awaiting_approval\" 또는 \"running\"인 동안에는 멈춰서 채팅 답변을 기다리지 마세요. 승인 창은 Windows에 자동으로 표시됩니다(120초 제한). status가 종료 상태(\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", \"expired\")가 될 때까지 GET /agent/v1/exec/<job_id>?wait_ms=20000을 즉시 반복 폴링하세요. 제가 승인/거부하거나 작업이 끝나면 엔드포인트가 즉시 응답합니다. status가 \"expired\" 또는 \"denied\"이면 자동 재시도하지 말고 그 사실을 명확히 보고하세요. 폴링은 \"awaiting_approval\" 최대 연속 8회, \"running\" 최대 연속 18회까지 시도하고, 그래도 끝나지 않으면 job_id와 현재 status를 보고한 뒤 POST /agent/v1/exec/<job_id>/cancel로 취소할지 물어봐 주세요.");
+    }
+    return `${introduction}
+전용 agent-token은 보안 카드로 수집해 주세요. 각 요청에는 Authorization: Bearer <token>을 포함하세요. 토큰은 별도로 보관하고 ${origin}/agent/v1/ 요청에만 사용하며, 대화에는 결과만 표시하세요.
+
+API는 JSON을 반환합니다. POST 요청에는 Content-Type: application/json을 보내고, GET 쿼리 매개변수는 URL 인코딩하세요. root에는 허용된 별칭을, path에는 그 안의 상대 경로를 사용하세요.
+${lines.join("\n")}
+
+설정이 완료되면 먼저 POST /agent/v1/client/identity로 현재 이름을 동기화한 뒤 커넥터를 한 번 검증해 주세요. ${trialInstruction} 요청이 실패하면 엔드포인트, HTTP 상태 코드, 실제 오류를 보고해 주세요.`;
+  }
 
   if (language === "ja") {
     const noteLine = trimmedNote ? `\nこのトークンの用途メモ（ローカル参考）: ${trimmedNote}` : "";
