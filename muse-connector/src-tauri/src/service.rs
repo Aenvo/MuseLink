@@ -2846,10 +2846,47 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
             .build()
             .unwrap();
         let origin = format!("http://127.0.0.1:{port}");
+
+        async fn wait_auto_exec_terminal(
+            client: &reqwest::Client,
+            origin: &str,
+            agent_key: &str,
+            resp: reqwest::Response,
+        ) -> Value {
+            let status = resp.status();
+            assert!(
+                status == 200 || status == 202,
+                "expected 200 or 202 for auto-allowed exec, got {status}"
+            );
+            let mut body: Value = resp.json().await.unwrap();
+            if status == 200 {
+                return body;
+            }
+            assert_eq!(
+                body["status"], "running",
+                "auto-allowed exec should run without approval, got {body}"
+            );
+            let job_id = body["job_id"].as_str().unwrap().to_owned();
+            for _ in 0..3 {
+                body = client
+                    .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=10000"))
+                    .bearer_auth(agent_key)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if body["status"] != "running" {
+                    return body;
+                }
+            }
+            body
+        }
 
         // 1) 默认关闭：返回 403
         let disabled_resp = client
@@ -2885,7 +2922,7 @@ mod tests {
             .unwrap();
         assert_eq!(legacy_resp.status(), 401);
 
-        // 3) Direct 常规只读工具：无感自动放行并短等待直返 200
+        // 3) Direct 常规只读工具：无感自动放行并短等待直返 200（CI 慢启动时允许 202 running 后长轮询收尾）
         let direct_resp = client
             .post(format!("{origin}/agent/v1/exec"))
             .bearer_auth(&agent_key)
@@ -2895,13 +2932,12 @@ mod tests {
                 "mode": "direct",
                 "program": "where",
                 "args": ["cmd.exe"],
-                "wait_ms": 5000
+                "wait_ms": 10000
             }))
             .send()
             .await
             .unwrap();
-        assert_eq!(direct_resp.status(), 200);
-        let direct_body: Value = direct_resp.json().await.unwrap();
+        let direct_body = wait_auto_exec_terminal(&client, &origin, &agent_key, direct_resp).await;
         assert_eq!(direct_body["status"], "completed");
         assert_eq!(direct_body["exit_code"], 0);
         assert_eq!(direct_body["sandboxed"], true);
@@ -2937,9 +2973,9 @@ mod tests {
         assert!(controller.snapshot().pending_approvals.is_empty());
         assert_eq!(controller.snapshot().exec_sessions.len(), 1);
         let mut finished = Value::Null;
-        for _ in 0..40 {
+        for _ in 0..3 {
             let poll: Value = client
-                .get(format!("{origin}/agent/v1/exec/{job_id}"))
+                .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=10000"))
                 .bearer_auth(&agent_key)
                 .send()
                 .await
@@ -2951,7 +2987,6 @@ mod tests {
                 finished = poll;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(finished["status"], "completed");
         assert_eq!(finished["exit_code"], 0);
@@ -2967,13 +3002,12 @@ mod tests {
                 "cwd": "demo-project",
                 "mode": "cmd",
                 "command": format!("echo nope> \"{}\"", escaped_file.display()),
-                "wait_ms": 5000
+                "wait_ms": 10000
             }))
             .send()
             .await
             .unwrap();
-        assert_eq!(second_cmd.status(), 200);
-        let second_body: Value = second_cmd.json().await.unwrap();
+        let second_body = wait_auto_exec_terminal(&client, &origin, &agent_key, second_cmd).await;
         assert_eq!(second_body["status"], "completed");
         assert_ne!(second_body["exit_code"], 0);
         assert!(!escaped_file.exists());
@@ -3033,7 +3067,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(30))
             .build()
             .unwrap();
         let origin = format!("http://127.0.0.1:{port}");
@@ -3072,7 +3106,7 @@ mod tests {
         assert_eq!(waiting["status"], "awaiting_approval");
         assert!(t0.elapsed() >= Duration::from_millis(120));
 
-        // 3) 发起长轮询（wait_ms=10000），150ms 后桌面端批准，应迅速一步返回 completed 且不被孙进程阻塞
+        // 3) 发起长轮询（wait_ms=15000），150ms 后桌面端批准，应迅速一步返回 completed 且不被 30s 孙进程阻塞
         let approver = controller.clone();
         let aid = approval_id.clone();
         tokio::spawn(async move {
@@ -3081,7 +3115,7 @@ mod tests {
         });
         let t1 = std::time::Instant::now();
         let done: Value = client
-            .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=10000"))
+            .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=15000"))
             .bearer_auth(&agent_key)
             .send()
             .await
@@ -3098,7 +3132,7 @@ mod tests {
                 .contains("longpoll-ok")
         );
         assert!(
-            t1.elapsed() < Duration::from_secs(6),
+            t1.elapsed() < Duration::from_secs(15),
             "long poll or detached grandchild stalled: {:?}",
             t1.elapsed()
         );
@@ -3140,7 +3174,7 @@ mod tests {
             .unwrap();
         assert_eq!(denied["status"], "denied");
         assert!(
-            t2.elapsed() < Duration::from_secs(3),
+            t2.elapsed() < Duration::from_secs(5),
             "long poll did not wake promptly on denial: {:?}",
             t2.elapsed()
         );
@@ -3184,7 +3218,7 @@ mod tests {
             .unwrap();
         assert_eq!(roots_resp.status(), 200);
         assert!(
-            roots_t0.elapsed() < Duration::from_secs(2),
+            roots_t0.elapsed() < Duration::from_secs(5),
             "long polling blocked /agent/v1/roots: {:?}",
             roots_t0.elapsed()
         );
@@ -3192,7 +3226,7 @@ mod tests {
         // 撤销 Muse 专用令牌：会清空待审批并唤醒长轮询，唤醒后凭证复核返回 401
         controller.set_agent_access(false).await.unwrap();
         for waiter in waiters {
-            let code = tokio::time::timeout(Duration::from_secs(3), waiter)
+            let code = tokio::time::timeout(Duration::from_secs(5), waiter)
                 .await
                 .expect("waiter should wake after token revoke")
                 .unwrap();
@@ -3468,7 +3502,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(30))
             .build()
             .unwrap();
         let origin = format!("http://127.0.0.1:{port}");

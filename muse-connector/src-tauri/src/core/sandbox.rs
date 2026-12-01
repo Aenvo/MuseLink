@@ -1070,7 +1070,13 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(ro_proc.wait_timeout(10_000).unwrap().unwrap(), 0);
+        assert_eq!(
+            ro_proc
+                .wait_timeout(20_000)
+                .unwrap()
+                .expect("sandboxed read-only where.exe timed out before exiting"),
+            0
+        );
 
         // 1) 在写受限沙箱内新建与修改工作区已有文件：必须成功
         let inside_proc = spawn(
@@ -1094,7 +1100,10 @@ mod tests {
             None,
         )
         .unwrap();
-        let code = inside_proc.wait_timeout(10_000).unwrap().unwrap();
+        let code = inside_proc
+            .wait_timeout(20_000)
+            .unwrap()
+            .expect("sandboxed inside cmd.exe timed out before exiting");
         assert_eq!(code, 0);
         assert!(
             std::fs::read_to_string(&inside_file)
@@ -1128,7 +1137,10 @@ mod tests {
             None,
         )
         .unwrap();
-        let code = outside_proc.wait_timeout(10_000).unwrap().unwrap();
+        let code = outside_proc
+            .wait_timeout(20_000)
+            .unwrap()
+            .expect("sandboxed outside cmd.exe timed out before exiting");
         let mut err_buf = String::new();
         if let Some(mut stderr) = outside_proc.stderr.take() {
             let _ = stderr.read_to_string(&mut err_buf);
@@ -1206,7 +1218,10 @@ mod tests {
             None,
         )
         .unwrap();
-        let parent_code = parent_proc.wait_timeout(10_000).unwrap().unwrap();
+        let parent_code = parent_proc
+            .wait_timeout(20_000)
+            .unwrap()
+            .expect("sandboxed parent-escape cmd.exe timed out before exiting");
         assert_ne!(
             parent_code, 0,
             "child workspace must NOT inherit write access to previously-sandboxed parent!"
