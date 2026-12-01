@@ -90,7 +90,7 @@ pub fn refresh(app: &AppHandle) {
             "暂停连接",
             "Pause connection",
             "接続を一時停止",
-            "연결 일시중지",
+            "연결 일시 중지",
         )
     } else {
         language.text("开启连接", "Start connection", "接続を開始", "연결 시작")
@@ -103,7 +103,7 @@ pub fn refresh(app: &AppHandle) {
         "打开主窗口",
         "Open main window",
         "メインウィンドウを開く",
-        "기본 창 열기",
+        "메인 창 열기",
     ));
     let _ = items
         .quit
@@ -127,10 +127,10 @@ fn health_label(health: &Health, language: Language) -> &'static str {
             "ファイルサービスエラー",
             "파일 서비스 오류",
         ),
-        Health::Paused => language.text("本应用已暂停", "Paused", "一時停止済み", "일시중지됨"),
+        Health::Paused => language.text("本应用已暂停", "Paused", "一時停止済み", "일시 중지됨"),
         Health::Unknown => language.text("尚未探测", "Unchecked", "未確認", "확인 전"),
         Health::Starting => language.text("正在开启", "Starting", "開始中", "시작 중"),
-        Health::Stopping => language.text("正在暂停", "Pausing", "一時停止中", "일시중지 중"),
+        Health::Stopping => language.text("正在暂停", "Pausing", "一時停止中", "일시 중지 중"),
         Health::Conflict => language.text("端口冲突", "Port conflict", "ポートの競合", "포트 충돌"),
     }
 }

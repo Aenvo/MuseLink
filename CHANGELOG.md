@@ -7,7 +7,8 @@
 ## [Unreleased]
 
 ### 新增功能
-- **新增韩语（한국어）界面与文档支持**：支持在「设置 → 常规 → 界面语言」切换韩语，系统语言为韩语时自动匹配，并同步补齐韩语 README 与更新日志。
+- **新增韩语（한국어）界面与文档支持**（[#19](https://github.com/Aenvo/MuseLink/pull/19)，感谢 [@mingyu_wtf](https://x.com/mingyu_wtf) 母语校对）：支持在「设置 → 常规 → 界面语言」切换韩语，系统语言为韩语时自动匹配，并同步补齐韩语 README 与更新日志。
+  - 韩语母语审校覆盖全部 911 条界面文案与 7 个主要界面截图，润色 266 条：统一说明与提示用 `~합니다`、请求用 `~해 주세요`、确认用 `~하시겠습니까?`，替换 91 处偏公文腔的 `~하십시오`，修正「无法打开所选文件夹」「已连接 Cloudflare 边缘」等误译，并统一 `메인 창`、`일시 중지`、`데스크톱`、`인덱스` 等用词。
   - 前端 `i18n.tsx`、`messages.ts`、`agent-setup.ts`、`settings.tsx`、`logs.tsx`、`changelog-dialog.tsx` 与 Rust 侧 `profile.rs`、`tray.rs`、`lib.rs`、`updater.rs` 均接入 `ko` 语言，新增 `README.ko.md` 与 `CHANGELOG.ko.md`，并在 `generate-release-notes.ps1` 中补齐韩语发版说明优先级与 macOS 提示。
 
 ## [v0.4.0] - 2026-11-30
