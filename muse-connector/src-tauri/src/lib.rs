@@ -169,6 +169,18 @@ async fn computer_use_windows(
 }
 
 #[tauri::command]
+async fn select_computer_use_window(
+    state: tauri::State<'_, Arc<ServiceController>>,
+    session_id: String,
+    choice: String,
+) -> Result<(), &'static str> {
+    state
+        .computer_use
+        .select_window(&session_id, &choice)
+        .map_err(|error| error.1)
+}
+
+#[tauri::command]
 async fn approve_computer_use(
     state: tauri::State<'_, Arc<ServiceController>>,
     session_id: String,
@@ -1092,6 +1104,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             computer_use_state,
             computer_use_windows,
+            select_computer_use_window,
             approve_computer_use,
             end_computer_use,
             get_snapshot,

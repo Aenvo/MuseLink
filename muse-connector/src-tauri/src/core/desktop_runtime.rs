@@ -177,7 +177,7 @@ struct Reference {
 struct Picker {
     engine: Arc<Engine>,
     windows: HashMap<String, Window>,
-    listed: Instant,
+    selected: Option<(String, Arc<WindowPin>)>,
 }
 
 #[derive(Clone)]
@@ -441,9 +441,39 @@ impl DesktopRuntime {
         session.picker = Some(Picker {
             engine: Arc::new(engine),
             windows,
-            listed: Instant::now(),
+            selected: None,
         });
         Ok(choices)
+    }
+
+    pub(crate) fn select_window(&self, id: &str, choice: &str) -> DesktopResult<()> {
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.current_mut(id)?;
+        if session.status != "awaiting_approval" {
+            return Err(DesktopError::INACTIVE);
+        }
+        if !on_input_desktop() {
+            return Err(DesktopError::NOT_INTERACTIVE);
+        }
+        let picker = session
+            .picker
+            .as_mut()
+            .ok_or(DesktopError::WINDOW_CHANGED)?;
+        picker.selected = None;
+        let window = picker
+            .windows
+            .get(choice)
+            .ok_or(DesktopError::WINDOW_CHANGED)?;
+        // Attach the identity marker when the local user selects the window.
+        // Confirmation can then use the same instance until the request expires.
+        let target = WindowPin::new(window.clone(), None)?;
+        if !target.window.has_current_title() {
+            return Err(DesktopError::WINDOW_CHANGED);
+        }
+        picker.selected = Some((choice.to_owned(), Arc::new(target)));
+        Ok(())
     }
 
     pub(crate) fn approve(
@@ -456,21 +486,26 @@ impl DesktopRuntime {
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
         let session = state.current_mut(id)?;
-        if session.status != "awaiting_approval" || !on_input_desktop() {
+        if session.status != "awaiting_approval" {
             return Err(DesktopError::INACTIVE);
+        }
+        if !on_input_desktop() {
+            return Err(DesktopError::NOT_INTERACTIVE);
         }
         let picker = session
             .picker
             .as_ref()
-            .filter(|picker| picker.listed.elapsed() < Duration::from_secs(30))
             .ok_or(DesktopError::WINDOW_CHANGED)?;
-        let window = picker
-            .windows
-            .get(choice)
+        let (_, target) = picker
+            .selected
+            .as_ref()
+            .filter(|(selected, target)| {
+                selected == choice && target.is_live() && target.window.has_current_title()
+            })
             .ok_or(DesktopError::WINDOW_CHANGED)?;
         let active = Active {
             engine: picker.engine.clone(),
-            target: Arc::new(WindowPin::new(window.clone(), None)?),
+            target: target.clone(),
             mode,
         };
         session.status = "active";

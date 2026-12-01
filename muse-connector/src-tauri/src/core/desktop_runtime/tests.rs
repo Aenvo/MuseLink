@@ -210,6 +210,12 @@ mod windows {
                 .0
                 .clone()
         };
+        assert_eq!(
+            runtime.approve(&id, &choice, mode),
+            Err(DesktopError::WINDOW_CHANGED),
+            "approval requires a locally selected window instance"
+        );
+        runtime.select_window(&id, &choice).unwrap();
         runtime.approve(&id, &choice, mode).unwrap();
         id
     }

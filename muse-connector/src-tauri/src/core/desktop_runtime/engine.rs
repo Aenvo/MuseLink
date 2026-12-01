@@ -195,6 +195,10 @@ impl Window {
                 .is_some_and(|handle| platform::visible_process(handle) == Some(self.pid))
             && platform::process_instance(self.pid).as_deref() == Some(&self.process_instance)
     }
+
+    pub(super) fn has_current_title(&self) -> bool {
+        self.handle().and_then(platform::window_title).as_deref() == Some(self.title.as_str())
+    }
 }
 
 fn parse_handle(id: &str) -> Option<usize> {
@@ -276,8 +280,8 @@ mod platform {
         GetCurrentThreadId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GW_OWNER, GetPropW, GetWindow, GetWindowThreadProcessId, IsWindowVisible, RemovePropW,
-        SetPropW,
+        GW_OWNER, GetPropW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        RemovePropW, SetPropW,
     };
 
     pub(in super::super) fn on_input_desktop() -> bool {
@@ -314,6 +318,16 @@ mod platform {
         let window = handle as HWND;
         let thread = unsafe { GetWindowThreadProcessId(window, &mut pid) };
         (thread != 0 && unsafe { IsWindowVisible(window) } != 0).then_some(pid)
+    }
+
+    pub(super) fn window_title(handle: usize) -> Option<String> {
+        // Match the pinned engine's title buffer. Read only cross-process captions.
+        if visible_process(handle)? == std::process::id() {
+            return None;
+        }
+        let mut title = [0u16; 512];
+        let len = unsafe { GetWindowTextW(handle as HWND, title.as_mut_ptr(), title.len() as i32) };
+        Some(String::from_utf16_lossy(&title[..len.max(0) as usize]))
     }
 
     pub(super) fn process_instance(pid: u32) -> Option<String> {
@@ -361,6 +375,9 @@ mod platform {
         false
     }
     pub(super) fn visible_process(_: usize) -> Option<u32> {
+        None
+    }
+    pub(super) fn window_title(_: usize) -> Option<String> {
         None
     }
     pub(super) fn process_instance(_: u32) -> Option<String> {

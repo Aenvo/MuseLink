@@ -68,6 +68,20 @@ function DesktopApproval({ session }: { session: Session }) {
     }
   }
 
+  async function selectWindow(choice: string) {
+    setBusy(true);
+    setSelected("");
+    setError(null);
+    try {
+      await invoke("select_computer_use_window", { sessionId, choice });
+      setSelected(choice);
+    } catch (error) {
+      setError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function decide(allow: boolean) {
     setBusy(true);
     setError(null);
@@ -76,6 +90,7 @@ function DesktopApproval({ session }: { session: Session }) {
         allow ? { sessionId, choice: selected, mode } : { sessionId });
     } catch (error) {
       setError(error);
+      if (error === "window_changed") setSelected("");
     } finally {
       setBusy(false);
     }
@@ -84,32 +99,40 @@ function DesktopApproval({ session }: { session: Session }) {
   return (
     <Dialog open>
       <DialogContent showCloseButton={false} onEscapeKeyDown={event => event.preventDefault()}
-        onPointerDownOutside={event => event.preventDefault()} className="gap-4">
+        onPointerDownOutside={event => event.preventDefault()} className="grid-cols-[minmax(0,1fr)] gap-4 overflow-x-hidden">
         <DialogHeader className="gap-2">
           <DialogTitle>{t("允许 Muse 查看或操作一个窗口？")}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="[overflow-wrap:anywhere]">
             {t("请求来自 {0}", session.requester)}
             {" · "}{session.token_hint}
             {" · "}{t("剩余 {0} 秒", session.remaining_seconds)}
           </DialogDescription>
         </DialogHeader>
-        <p className="max-h-24 overflow-y-auto break-words rounded-md border p-3 text-sm" dir="auto">
+        <p className="max-h-24 overflow-y-auto rounded-md border p-3 text-sm [overflow-wrap:anywhere]" dir="auto">
           {session.purpose}
         </p>
-        <Field>
+        <Field className="min-w-0">
           <FieldLabel htmlFor="desktop-target">{t("授权窗口")}</FieldLabel>
-          <div className="flex flex-wrap items-center gap-2">
-            <Select value={selected} onValueChange={setSelected} disabled={busy || !windows?.length}>
-              <SelectTrigger id="desktop-target" className="min-w-0 flex-1">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+            <Select value={selected} onValueChange={choice => void selectWindow(choice)} disabled={busy || !windows?.length}>
+              <SelectTrigger id="desktop-target"
+                className="min-h-10 w-full min-w-0 py-2 text-left data-[size=default]:h-auto [&>[data-slot=select-value]]:min-w-0 [&>[data-slot=select-value]]:line-clamp-none">
                 <SelectValue placeholder={t("选择窗口")} />
               </SelectTrigger>
-              <SelectContent>
-                {windows?.map(window => (
-                  <SelectItem key={window.id} value={window.id}>
-                    {window.title || window.application} · {window.application} · {window.process_id}
-                    {window.position && " · " + window.position}
-                  </SelectItem>
-                ))}
+              <SelectContent position="popper" align="start"
+                className="w-(--radix-select-trigger-width) min-w-0 max-w-(--radix-select-content-available-width)">
+                {windows?.map(window => {
+                  const label = [window.title || window.application, window.application, window.process_id, window.position]
+                    .filter(part => part != null)
+                    .join(" · ");
+                  return (
+                    <SelectItem key={window.id} value={window.id}>
+                      <span className="line-clamp-3 min-w-0 whitespace-normal [overflow-wrap:anywhere]" title={label}>
+                        {label}
+                      </span>
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
             <Button type="button" variant="outline" onClick={() => void refresh()} disabled={busy}>
@@ -129,7 +152,7 @@ function DesktopApproval({ session }: { session: Session }) {
           </Select>
         </Field>
         {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
-        <DialogFooter>
+        <DialogFooter className="flex-row flex-wrap justify-end">
           <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>{t("拒绝")}</Button>
           <Button disabled={!selected || busy || session.remaining_seconds <= 0} onClick={() => void decide(true)}>
             {t("允许 10 分钟")}
