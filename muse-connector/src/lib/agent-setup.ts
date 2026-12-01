@@ -162,7 +162,7 @@ export function deviceRenameBrief(language: Language, origin: string, deviceName
   const body = JSON.stringify({ update_id: id });
   if (language === "ko") return `HTTPS 주소가 ${origin}인 기존 Custom Connector를 찾아 표시 이름을 「Muse 로컬 파일 - ${deviceName}」으로 변경하고, 커넥터 지침의 기기 이름도 「${deviceName}」으로 업데이트해 주세요. 기존 엔드포인트, 도구, 인증 정보는 그대로 유지하세요. 커넥터를 특정하거나 수정할 수 없다면 중단하고 알려 주세요.
 변경이 완료되면 이 커넥터의 기존 전용 인증 정보를 사용해 Content-Type: application/json, 요청 본문 ${body}로 POST ${endpoint}를 전송해 주세요. 확인 요청이 실패하면 실제 HTTP 상태 코드와 오류 내용을 알려 주세요.`;
-  if (language === "ja") return `HTTPS アドレスが ${origin} の既存の Custom Connector を見つけて、表示名を「Muse 本機ファイル - ${deviceName}」に更新し、コネクタの指示内のデバイス名も「${deviceName}」に更新してください。既存のエンドポイント、ツール、認証情報はそのまま使ってください。コネクタを特定できない、または更新できない場合は、止めて私に知らせてください。
+  if (language === "ja") return `HTTPS アドレスが ${origin} の既存の Custom Connector を見つけて、表示名を「Muse ローカルファイル - ${deviceName}」に更新し、コネクタの指示内のデバイス名も「${deviceName}」に更新してください。既存のエンドポイント、ツール、認証情報はそのまま使ってください。コネクタを特定できない、または更新できない場合は、止めて私に知らせてください。
 変更が成功したら、このコネクタの既存の専用認証情報を使って、Content-Type: application/json、ボディ ${body} で POST ${endpoint} を送信してください。確認が失敗した場合は、HTTP ステータスとエラーを報告してください。`;
   if (language === "en") return `Find my existing Custom Connector for ${origin}. Rename it to “Muse Local Files - ${deviceName}” and use “${deviceName}” as the device name in its instructions. Keep its existing endpoint, tools, and credentials. If you cannot identify or update that connector, stop and tell me.
 After the change succeeds, use this connector's existing dedicated credential to send POST ${endpoint} with Content-Type: application/json and body ${body}. If the confirmation fails, report the HTTP status and error.`;
@@ -227,10 +227,10 @@ ${lines.join("\n")}
   if (language === "ja") {
     const noteLine = trimmedNote ? `\nこのトークンの用途メモ（ローカル参考）: ${trimmedNote}` : "";
     const introduction = deviceName
-      ? `デバイス「${deviceName}」用に、名前が「Muse 本機ファイル - ${deviceName}」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}
+      ? `デバイス「${deviceName}」用に、名前が「Muse ローカルファイル - ${deviceName}」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}
 コネクタを作成または名前変更する前に、デバイス名を私に確認してください。この URL を使うコネクタが既にある場合は、その表示名を更新してください。要求された名前が別の URL で使われている場合は、進める前に別の名前を選ばせてください。
 このコネクタはデバイス「${deviceName}」専用です。私がデバイスを指定していない、または名前が曖昧な場合は、どのデバイスを使うか聞いてください。このデバイスを名指しした場合は、このコネクタだけを使ってください。利用できない場合は、その旨を報告し、別のデバイスへ切り替えないでください。以下のセットアップテストにはこのコネクタを使ってください。`
-      : `名前が「Muse 本機ファイル」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}`;
+      : `名前が「Muse ローカルファイル」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}`;
     const lines: string[] = [
       "- GET /agent/v1/roots は roots.search、roots.read、roots.write（および exec の可否）を返し、このトークンに許可された別名を列挙します。",
       "- POST /agent/v1/client/identity は {\"name\":\"現在のあなたの名前\"} を受け付けます。初回接続の検証時に 1 回呼び出し、現在の Muse 名を MuseLink へ同期してください。今後、会話内で私から名前を変更された場合は、MuseLink 側の表示名も同期してよいか先に私へ確認し、同意を得てからこのエンドポイントで更新してください（無断で変更しないでください）。",
