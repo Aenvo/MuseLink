@@ -4,7 +4,7 @@
 
 本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
-## [Unreleased]
+## [v0.4.1] - 2026-12-01
 
 ### 新增功能
 - **新增韩语（한국어）界面与文档支持**（[#19](https://github.com/Aenvo/MuseLink/pull/19)，感谢 [@mingyu_wtf](https://x.com/mingyu_wtf) 母语校对）：支持在「设置 → 常规 → 界面语言」切换韩语，系统语言为韩语时自动匹配，并同步补齐韩语 README 与更新日志。

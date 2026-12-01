@@ -4,7 +4,7 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
-## [Unreleased]
+## [v0.4.1] - 2026-12-01
 
 ### Added
 - **Korean (`한국어`) UI and documentation support** ([#19](https://github.com/Aenvo/MuseLink/pull/19), native review by [@mingyu_wtf](https://x.com/mingyu_wtf)): Added Korean display language selection in **Settings → General**, automatic system locale detection for Korean, and paired Korean README and changelog files.
