@@ -263,7 +263,7 @@ export default function Connection({
               <SelectTrigger id="provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent><SelectGroup>{Object.entries(providerLabels).map(([value, label]) => <SelectItem value={value} key={value}>{t(label)}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
-            <FieldDescription>{draft.kind === "tailscale" ? t("需要 Tailscale 已登录，并具备 Funnel 授权。") : draft.kind === "tailscale_serve" ? t("仅限同一 Tailnet 内网访问，不暴露公网；需本机与运行 Muse app 的设备（如 Mac、手机或平板）登录同一 Tailscale 账号。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription>
+            <FieldDescription>{draft.kind === "tailscale" ? t("入口经公网可达，靠令牌鉴权；需要 Tailscale 已登录，并具备 Funnel 授权。") : draft.kind === "tailscale_serve" ? t("仅限同一 Tailnet 内网访问，不暴露公网；需本机与运行 Muse app 的设备（如 Mac、手机或平板）登录同一 Tailscale 账号。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription>
           </Field>
           {usesTailscale ? <>
             <Field data-invalid={touched.https_port && !!errors.https_port}>

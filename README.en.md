@@ -23,11 +23,11 @@
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
 </p>
 
-![MuseLink overview showing connection status, the public endpoint, and file activity](assets/readme/en/overview.png)
+![MuseLink overview showing connection status, the connection endpoint, and file activity](assets/readme/en/overview.png)
 
 ## Key highlights
 
-- **Remote access from anywhere**: No static public IP or port forwarding needed—expose an encrypted HTTPS endpoint via Tailscale Funnel (default public), Tailscale Serve (Tailnet-only, no public exposure), or a Cloudflare named tunnel on your own domain so Muse can reach your computer across networks.
+- **Remote access from anywhere, choose by exposure**: No static public IP or port forwarding needed—three encrypted HTTPS endpoints: Tailscale Funnel (default; publicly reachable, token-authenticated), Tailscale Serve (Tailnet-only; the endpoint never leaves your tailnet), or a Cloudflare named tunnel on your own domain (publicly reachable, token-authenticated). If you don't want the endpoint exposed to the public internet, choose Serve. The two Tailscale modes never cross over by accident: Serve mode refuses to take over an active public Funnel, and Funnel mode refuses to auto-upgrade an existing Serve mapping to public.
 - **Multi-device orchestration**: Deploy on your home desktop, work laptop, Mac, and Linux hosts at the same time. Each computer gets its own device name and connector so you can target a specific device by name without cross-device mix-ups, with synced rename confirmation.
 - **Multi-Muse tokens & folder-tree scoping**: Issue separate tokens for multiple Muses on one host (stored on disk as SHA-256 hashes only), scope per-token operations and authorized folder/subfolder trees, toggle/rotate/revoke individually, sync Muse names automatically, and verify caller identity with AI-immutable Muse notes in logs and approvals.
 - **Scoped file access & fast transfer**: Authorize selected folders or local fixed drives with built-in credential and system-path protection, OS handle verification against path escape, fast indexed search, chunked large-file reads, and raw binary streaming.
@@ -35,7 +35,7 @@
 
 ## App preview
 
-The setup guide in the lower-right corner walks you through granting file access, preparing a public connection, connecting Muse, and testing it for the first time. Return to **File Access** to adjust authorized folders or drives and toggle local command execution, manage per-Muse tokens, operation scopes, and folder trees under **Connection**, or manage the local file index, logs, and tokens under **Settings → Data**.
+The setup guide in the lower-right corner walks you through granting file access, preparing a connection endpoint, connecting Muse, and testing it for the first time. Return to **File Access** to adjust authorized folders or drives and toggle local command execution, manage per-Muse tokens, operation scopes, and folder trees under **Connection**, or manage the local file index, logs, and tokens under **Settings → Data**.
 
 <table>
   <tr>
