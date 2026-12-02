@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -38,6 +39,8 @@ impl DesktopError {
     const MISSING: Self = Self(404, "session_not_found");
     const FORBIDDEN: Self = Self(403, "computer_use_not_granted");
     const INVALID: Self = Self(400, "invalid_computer_use_request");
+    const SCREENSHOT_NOT_GRANTED: Self = Self(403, "screenshot_not_granted");
+    const SCREENSHOT_UNAVAILABLE: Self = Self(409, "window_screenshot_unavailable");
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,6 +59,7 @@ pub(crate) struct DesktopStateView {
     pub status: &'static str,
     pub remaining_seconds: u64,
     pub mode: Option<DesktopMode>,
+    pub screenshot_allowed: bool,
     pub window_title: Option<String>,
     pub application: Option<String>,
 }
@@ -185,6 +189,7 @@ struct Active {
     engine: Arc<Engine>,
     target: Arc<WindowPin>,
     mode: DesktopMode,
+    screenshot_allowed: bool,
 }
 
 struct Session {
@@ -208,6 +213,7 @@ impl Session {
             "status": self.status,
             "remaining_seconds": seconds_left(self.until),
             "mode": self.active.as_ref().map(|active| active.mode),
+            "screenshot_allowed": self.active.as_ref().is_some_and(|active| active.screenshot_allowed),
         })
     }
 
@@ -220,6 +226,10 @@ impl Session {
             status: self.status,
             remaining_seconds: seconds_left(self.until),
             mode: self.active.as_ref().map(|active| active.mode),
+            screenshot_allowed: self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.screenshot_allowed),
             window_title: self
                 .active
                 .as_ref()
@@ -481,6 +491,7 @@ impl DesktopRuntime {
         id: &str,
         choice: &str,
         mode: DesktopMode,
+        allow_screenshot: bool,
     ) -> DesktopResult<()> {
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
@@ -507,6 +518,7 @@ impl DesktopRuntime {
             engine: picker.engine.clone(),
             target: target.clone(),
             mode,
+            screenshot_allowed: allow_screenshot,
         };
         session.status = "active";
         session.until = Instant::now() + ACTIVE_TTL;
@@ -517,6 +529,9 @@ impl DesktopRuntime {
             DesktopMode::Control => "approved_control",
         };
         self.audit(session, "approval", event, "desktop", 200);
+        if allow_screenshot {
+            self.audit(session, "approval", "approved_screenshot", "desktop", 200);
+        }
         self.changes.send_replace(());
         self.expire_after(ACTIVE_TTL);
         Ok(())
@@ -567,6 +582,70 @@ impl DesktopRuntime {
         };
         self.capture_audited(id, principal, &active, cancelled, "observe")
             .await
+    }
+
+    pub(crate) async fn screenshot(
+        &self,
+        id: &str,
+        principal: &AgentPrincipal,
+    ) -> DesktopResult<Vec<u8>> {
+        let _permit = self
+            .engine_job
+            .try_acquire()
+            .map_err(|_| DesktopError::BUSY)?;
+        let (active, cancelled) = {
+            let _access = self.access.legacy_requests.read().unwrap();
+            self.check_grant(principal)?;
+            let mut state = self.state.lock().unwrap();
+            self.prune(&mut state);
+            let session = state.owned_mut(id, principal)?;
+            let active = session.active.clone().ok_or(DesktopError::INACTIVE)?;
+            if !active.screenshot_allowed {
+                self.audit(session, "screenshot", "screenshot_not_granted", "muse", 403);
+                return Err(DesktopError::SCREENSHOT_NOT_GRANTED);
+            }
+            (active, session.cancelled.subscribe())
+        };
+        let pin = &active.target;
+        let capture = if pin.is_minimized() {
+            Err(DesktopError::SCREENSHOT_UNAVAILABLE)
+        } else {
+            active
+                .engine
+                .run(
+                    &["screenshot", "--window-id", &pin.window.id],
+                    None,
+                    cancelled,
+                    |command| self.launch(id, Some(pin), command),
+                )
+                .await
+                .and_then(|reply| screenshot_png(&reply))
+        };
+
+        // Check the authorization and window instance again before handing pixels
+        // to the response, including after a cancellation during capture.
+        let _access = self.access.legacy_requests.read().unwrap();
+        self.check_grant(principal)?;
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.owned_mut(id, principal)?;
+        let result = if session.active.is_none() {
+            Err(DesktopError::INACTIVE)
+        } else if !on_input_desktop() {
+            Err(DesktopError::NOT_INTERACTIVE)
+        } else if !pin.is_live() {
+            Err(DesktopError::WINDOW_CHANGED)
+        } else if pin.is_minimized() {
+            Err(DesktopError::SCREENSHOT_UNAVAILABLE)
+        } else {
+            capture
+        };
+        let (code, status) = match &result {
+            Ok(_) => (200, "captured"),
+            Err(error) => (error.0, error.1),
+        };
+        self.audit(session, "screenshot", status, "muse", code);
+        result
     }
 
     pub(crate) async fn action(
@@ -979,6 +1058,34 @@ fn receipt_response(
             "request_id": id, "disposition": receipt, "replayed": replayed, "observation": observation,
         }),
     )
+}
+
+fn screenshot_png(reply: &Value) -> DesktopResult<Vec<u8>> {
+    let data = &reply["data"];
+    if reply["ok"] != true || data["format"] != "png" {
+        return Err(DesktopError::SCREENSHOT_UNAVAILABLE);
+    }
+    let png = STANDARD
+        .decode(
+            data["data"]
+                .as_str()
+                .ok_or(DesktopError::SCREENSHOT_UNAVAILABLE)?,
+        )
+        .map_err(|_| DesktopError::SCREENSHOT_UNAVAILABLE)?;
+    if png.get(..16) != Some(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") || png.len() < 33 {
+        return Err(DesktopError::SCREENSHOT_UNAVAILABLE);
+    }
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    if width == 0
+        || height == 0
+        || u64::from(width) * u64::from(height) > 32_000_000
+        || data["width"].as_u64() != Some(u64::from(width))
+        || data["height"].as_u64() != Some(u64::from(height))
+    {
+        return Err(DesktopError::SCREENSHOT_UNAVAILABLE);
+    }
+    Ok(png)
 }
 
 fn sanitize_tree(

@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { useLanguage } from "@/lib/i18n";
 
 type Mode = "view" | "control";
@@ -21,6 +22,7 @@ interface Session {
   status: "awaiting_approval" | "active";
   remaining_seconds: number;
   mode: Mode | null;
+  screenshot_allowed: boolean;
   window_title: string | null;
   application: string | null;
 }
@@ -50,6 +52,7 @@ function DesktopApproval({ session }: { session: Session }) {
   const [windows, setWindows] = useState<WindowChoice[] | null>(null);
   const [selected, setSelected] = useState("");
   const [mode, setMode] = useState<Mode>("view");
+  const [allowScreenshot, setAllowScreenshot] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const sessionId = session.session_id;
@@ -87,7 +90,7 @@ function DesktopApproval({ session }: { session: Session }) {
     setError(null);
     try {
       await invoke(allow ? "approve_computer_use" : "end_computer_use",
-        allow ? { sessionId, choice: selected, mode } : { sessionId });
+        allow ? { sessionId, choice: selected, mode, allowScreenshot } : { sessionId });
     } catch (error) {
       setError(error);
       if (error === "window_changed") setSelected("");
@@ -150,6 +153,16 @@ function DesktopApproval({ session }: { session: Session }) {
               <SelectItem value="control">{t("查看和操作控件")}</SelectItem>
             </SelectContent>
           </Select>
+        </Field>
+        <Field className="min-w-0">
+          <div className="flex items-center justify-between gap-3">
+            <FieldLabel htmlFor="desktop-screenshot">{t("允许 Muse 查看窗口截图")}</FieldLabel>
+            <Switch id="desktop-screenshot" className="shrink-0" checked={allowScreenshot}
+              onCheckedChange={setAllowScreenshot} disabled={busy} aria-describedby="desktop-screenshot-description" />
+          </div>
+          <p id="desktop-screenshot-description" className="text-sm text-muted-foreground">
+            {t("Muse 可以按需查看所选窗口当前显示的内容，包括可见的敏感信息。")}
+          </p>
         </Field>
         {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
         <DialogFooter className="flex-row flex-wrap justify-end">
@@ -218,6 +231,7 @@ export default function ComputerUseSession({ approvalBlocked }: { approvalBlocke
         </div>
         <div className="text-caption text-muted-foreground">
           {t(session.mode === "view" ? "仅查看控件" : "查看和操作控件")}
+          {session.screenshot_allowed && <>{" · "}{t("已允许截图")}</>}
           {" · "}{t("剩余 {0} 秒", session.remaining_seconds)}
         </div>
       </div>

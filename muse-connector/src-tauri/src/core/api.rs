@@ -718,6 +718,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/computer-use/sessions", post(desktop_request))
         .route("/computer-use/sessions/{id}", get(desktop_status))
         .route("/computer-use/sessions/{id}/observe", get(desktop_observe))
+        .route(
+            "/computer-use/sessions/{id}/screenshot",
+            get(desktop_screenshot),
+        )
         .route("/computer-use/sessions/{id}/actions", post(desktop_action))
         .route("/computer-use/sessions/{id}/end", post(desktop_end))
         .route("/device-name/confirm", post(confirm_device_name))
@@ -1023,6 +1027,42 @@ async fn desktop_observe(
     };
     let result = runtime.observe(&id, &principal).await;
     desktop_response(&state, &parts, result.map(|data| (200, data)))
+}
+
+async fn desktop_screenshot(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    if let Some(response) = get_auth_failure(&state, &parts) {
+        return response;
+    }
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    match runtime.screenshot(&id, &principal).await {
+        Ok(png) => {
+            record_response(
+                &state,
+                &parts,
+                200,
+                true,
+                None,
+                None,
+                Some(png.len() as u64),
+                None,
+            );
+            Response::builder()
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .body(Body::from(png))
+                .unwrap()
+        }
+        Err(error) => desktop_response(&state, &parts, Err(error)),
+    }
 }
 
 async fn desktop_end(
@@ -3975,6 +4015,11 @@ mod tests {
             401
         );
         let (status, result, _) = call(&e.app, "POST", route, Some(&file_token), body).await;
+        assert_eq!(status, 403);
+        assert_eq!(result["error"], "computer_use_not_granted");
+        let screenshot = format!("{route}/unapproved/screenshot");
+        assert_eq!(call(&e.app, "GET", &screenshot, None, "").await.0, 401);
+        let (status, result, _) = call(&e.app, "GET", &screenshot, Some(&file_token), "").await;
         assert_eq!(status, 403);
         assert_eq!(result["error"], "computer_use_not_granted");
         assert_eq!(

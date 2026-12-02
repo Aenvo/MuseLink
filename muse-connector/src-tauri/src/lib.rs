@@ -186,10 +186,16 @@ async fn approve_computer_use(
     session_id: String,
     choice: String,
     mode: core::desktop_runtime::DesktopMode,
+    allow_screenshot: Option<bool>,
 ) -> Result<(), &'static str> {
     state
         .computer_use
-        .approve(&session_id, &choice, mode)
+        .approve(
+            &session_id,
+            &choice,
+            mode,
+            allow_screenshot.unwrap_or_default(),
+        )
         .map_err(|error| error.1)
 }
 

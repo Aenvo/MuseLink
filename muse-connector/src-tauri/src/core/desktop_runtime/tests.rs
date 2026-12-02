@@ -113,6 +113,14 @@ mod windows {
         assert_eq!(runtime.status(&id, &other), Err(DesktopError::MISSING));
         assert_eq!(runtime.end(&id, Some(&other)), Err(DesktopError::MISSING));
         assert_eq!(
+            runtime.screenshot(&id, &other).await,
+            Err(DesktopError::MISSING)
+        );
+        assert_eq!(
+            runtime.screenshot(&id, &owner).await,
+            Err(DesktopError::INACTIVE)
+        );
+        assert_eq!(
             runtime.observe(&id, &owner).await,
             Err(DesktopError::INACTIVE)
         );
@@ -187,6 +195,7 @@ mod windows {
         request_id: &str,
         hwnd: u64,
         mode: DesktopMode,
+        allow_screenshot: bool,
     ) -> String {
         let (_, response) = runtime
             .request(
@@ -211,12 +220,14 @@ mod windows {
                 .clone()
         };
         assert_eq!(
-            runtime.approve(&id, &choice, mode),
+            runtime.approve(&id, &choice, mode, allow_screenshot),
             Err(DesktopError::WINDOW_CHANGED),
             "approval requires a locally selected window instance"
         );
         runtime.select_window(&id, &choice).unwrap();
-        runtime.approve(&id, &choice, mode).unwrap();
+        runtime
+            .approve(&id, &choice, mode, allow_screenshot)
+            .unwrap();
         id
     }
 
@@ -241,7 +252,11 @@ mod windows {
         let fixture = wait_fixture(&state_path, |state| state["generation"] == 1).await;
         let hwnd = fixture["target"]["handle"].as_u64().unwrap();
 
-        let view = choose_fixture(runtime, &owner, "view", hwnd, DesktopMode::View).await;
+        let view = choose_fixture(runtime, &owner, "view", hwnd, DesktopMode::View, false).await;
+        assert_eq!(
+            runtime.screenshot(&view, &owner).await,
+            Err(DesktopError::SCREENSHOT_NOT_GRANTED)
+        );
         let observation = runtime.observe(&view, &owner).await.unwrap();
         assert!(
             node(&observation["tree"], "textfield", "Fixture input").unwrap()["reference"]
@@ -259,7 +274,8 @@ mod windows {
         );
         runtime.end(&view, None).unwrap();
 
-        let control = choose_fixture(runtime, &owner, "control", hwnd, DesktopMode::Control).await;
+        let control =
+            choose_fixture(runtime, &owner, "control", hwnd, DesktopMode::Control, true).await;
         for (index, (role, name, operation, value)) in [
             (
                 "textfield",
@@ -289,6 +305,11 @@ mod windows {
             } else {
                 found
             };
+            if index == 0 {
+                // Capturing a frame does not replace the current UIA references.
+                let png = runtime.screenshot(&control, &owner).await.unwrap();
+                assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+            }
             let reference = found["reference"]
                 .as_str()
                 .unwrap_or_else(|| panic!("missing actionable {name} {found}"));
@@ -355,6 +376,7 @@ mod windows {
             "replacement",
             replacement["target"]["handle"].as_u64().unwrap(),
             DesktopMode::Control,
+            true,
         )
         .await;
         assert_eq!(
@@ -386,6 +408,10 @@ mod windows {
         runtime.reconcile();
         assert_eq!(
             runtime.observe(&replacement, &owner).await,
+            Err(DesktopError::FORBIDDEN)
+        );
+        assert_eq!(
+            runtime.screenshot(&replacement, &owner).await,
             Err(DesktopError::FORBIDDEN)
         );
         assert!(runtime.local_state().is_none());

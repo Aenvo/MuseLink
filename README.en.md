@@ -79,7 +79,7 @@ These screenshots show the MuseLink interface with sample folders, a demo addres
 | File permissions | Authorize selected folders and their subfolders, or choose from local fixed drives, with built-in protection for credentials and sensitive system paths. |
 | Remote file tools | Let Muse search rapidly by file name, list folders, read and write files, and create folders, with chunked large-file reads and `raw=1` raw binary streaming. |
 | Controlled command execution | Off by default; when enabled, lets Muse remotely run developer tools and controlled PowerShell/cmd inside authorized project subfolders under a per-workspace Windows write-restricted sandbox and 3-tier local approval dialog. |
-| Desktop assistance (Windows x64) | Select a window and locally authorize a specific Muse to view controls or use semantic click, set-value and checkbox actions. |
+| Desktop assistance (Windows x64) | Select a window and locally authorize a specific Muse to view controls or use semantic click, set-value and checkbox actions. You can also approve window screenshots for the session. |
 | Dedicated tokens | Issue separate tokens for multiple Muses under **Connection** (stored as SHA-256 hashes only with one-time reveal), scope per-token operations and folders, copy tailored setup instructions, toggle/rotate/revoke individually, sync Muse names automatically, and audit caller sources with automatic token redaction. |
 | Desktop controls | Filter and search logs by time range, result, scope, and keyword; inspect disk usage, clear or export logs (`JSONL`/`CSV`), and manage the local file index under **Settings → Data**; supports in-app update checks, dismissible update notices, synced in-app changelog/release-notes modals, silent launch at startup, configurable minimize-to-tray on close, clean child-process teardown on exit, and Simplified Chinese / English / Japanese / Korean UI. |
 
@@ -123,6 +123,8 @@ File indexing starts in the background after you first save permissions (Windows
 ### Desktop assistance (Windows x64)
 
 Enable **Request desktop assistance** for a token in Connection and copy the updated connector instructions. When Muse requests a session, choose one window and approve view-only or control access locally. Sessions last 10 minutes and can be ended from the main window or tray. Each computer accepts one pending or active session at a time. Audit records include the token, app, operation and result. Control content and entered text are excluded.
+
+Enable **Allow Muse to view window screenshots** in the approval dialog to share on-demand PNG captures of the selected window for that session. The option is off by default. Muse can request a screenshot when the control tree provides too little context to identify a target or verify an action. Screenshots can contain sensitive information visible in the window. Screenshot access ends with the session. The audit log records the request and outcome without storing the image.
 
 ## Access and connection boundaries
 

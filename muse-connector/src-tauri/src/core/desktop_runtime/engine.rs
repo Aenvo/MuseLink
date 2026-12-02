@@ -13,6 +13,7 @@ use super::{DesktopError, DesktopResult};
 
 const BINARY: &str = "agent-desktop-win32-x64.exe";
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
+const MAX_SCREENSHOT_OUTPUT: u64 = 12 * 1024 * 1024;
 const ENGINE_TIMEOUT: Duration = Duration::from_secs(9);
 
 // Keep the verified file open. On Windows the sharing mode prevents writes
@@ -136,6 +137,11 @@ impl Engine {
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
 
         let mut child = launch(&mut command)?;
+        let output_limit = if args.first() == Some(&"screenshot") {
+            MAX_SCREENSHOT_OUTPUT
+        } else {
+            MAX_OUTPUT
+        };
         let stdout = child.stdout.take().ok_or(DesktopError::INTERRUPTED)?;
         let mut stdin = child.stdin.take();
         let wait = async {
@@ -147,7 +153,10 @@ impl Engine {
             };
             let read = async {
                 let mut bytes = Vec::new();
-                stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).await?;
+                stdout
+                    .take(output_limit + 1)
+                    .read_to_end(&mut bytes)
+                    .await?;
                 Ok::<_, std::io::Error>(bytes)
             };
             let (_, bytes, _) = tokio::try_join!(write, read, child.wait())?;
@@ -162,7 +171,7 @@ impl Engine {
             let _ = child.kill().await;
             return Err(DesktopError::INTERRUPTED);
         };
-        if bytes.len() as u64 > MAX_OUTPUT {
+        if bytes.len() as u64 > output_limit {
             return Err(DesktopError::INTERRUPTED);
         }
         let envelope: Value =
@@ -250,6 +259,10 @@ impl WindowPin {
         self.matches_window() && platform::has_marker(self.handle, &self.marker)
     }
 
+    pub(super) fn is_minimized(&self) -> bool {
+        platform::is_minimized(self.handle)
+    }
+
     pub(super) fn popover(self: &Arc<Self>, id: &str) -> Option<Arc<Self>> {
         let mut window = self.window.clone();
         window.id = id.to_owned();
@@ -280,8 +293,8 @@ mod platform {
         GetCurrentThreadId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GW_OWNER, GetPropW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-        RemovePropW, SetPropW,
+        GW_OWNER, GetPropW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, RemovePropW, SetPropW,
     };
 
     pub(in super::super) fn on_input_desktop() -> bool {
@@ -318,6 +331,10 @@ mod platform {
         let window = handle as HWND;
         let thread = unsafe { GetWindowThreadProcessId(window, &mut pid) };
         (thread != 0 && unsafe { IsWindowVisible(window) } != 0).then_some(pid)
+    }
+
+    pub(super) fn is_minimized(handle: usize) -> bool {
+        unsafe { IsIconic(handle as HWND) != 0 }
     }
 
     pub(super) fn window_title(handle: usize) -> Option<String> {
@@ -376,6 +393,9 @@ mod platform {
     }
     pub(super) fn visible_process(_: usize) -> Option<u32> {
         None
+    }
+    pub(super) fn is_minimized(_: usize) -> bool {
+        false
     }
     pub(super) fn window_title(_: usize) -> Option<String> {
         None

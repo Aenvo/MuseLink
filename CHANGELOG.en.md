@@ -8,6 +8,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ### Added
 
+- **Window screenshots on Windows**. Local approval can give Muse on-demand screenshot access to the selected window.
+  - Screenshot access is off by default and can be granted per session, including view-only sessions. Audit logs record requests and outcomes without storing images.
 - **Single-window desktop assistance on Windows**. Allow requests per Muse token and select a window locally for temporary viewing or control.
   - The first version uses a separate agent-desktop 1.4.0 installation and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
 
