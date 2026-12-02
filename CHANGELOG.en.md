@@ -9,7 +9,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 ### Added
 
 - **Windows coordinate clicks and keyboard input**. Local approval can let Muse use a screenshot to click or type in a selected foreground window.
-  - Each screenshot reference authorizes one input. The app checks window identity, focus and geometry, and deduplicates requests by ID. Rejections identify the relevant foreground, focus, coordinate or modifier-key condition.
+  - Each screenshot reference authorizes one input. The app checks window identity, focus and geometry, and deduplicates requests by ID. Rejections identify the relevant foreground, focus, coordinate or modifier-key condition. Live Muse checks confirmed the effects of a click, text entry and Backspace on Windows fixtures.
 - **Window screenshots on Windows**. Local approval can give Muse on-demand screenshot access to the selected window.
   - Screenshot access is off by default and can be granted per session, including view-only sessions. Audit logs record requests and outcomes without storing images.
 - **Single-window desktop assistance on Windows**. Allow requests per Muse token and select a window locally for temporary viewing or control.

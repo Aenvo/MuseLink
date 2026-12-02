@@ -126,7 +126,9 @@ Enable **Request desktop assistance** for a token in Connection and copy the upd
 
 Enable **Allow Muse to view window screenshots** in the approval dialog to share on-demand PNG captures of the selected window for that session. The option is off by default. Muse can request a screenshot when the control tree provides too little context to identify a target or verify an action. Screenshots can contain sensitive information visible in the window. Screenshot access ends with the session. The audit log records the request and outcome without storing the image.
 
-To allow coordinate clicks or keyboard input, approve control mode, screenshots, and foreground input. Bring the selected window to the foreground. Use a fresh screenshot for each input. Click coordinates use the original PNG and are limited to the window content area. Keyboard input supports short text, Enter, Tab, Escape, Backspace, and arrow keys. After moving or resizing the window or changing focus, Muse needs a new screenshot. Input is sent through Windows window messages. Apps that require raw hardware input may ignore it.
+To allow coordinate clicks or keyboard input, approve control mode, screenshots, and foreground input. Bring the selected window to the foreground. Each screenshot reference expires after 45 seconds and can be used for one input. Click coordinates use the original PNG and are limited to the window content area. Keyboard input supports short text, Enter, Tab, Escape, Backspace, and arrow keys. After moving or resizing the window or changing focus, Muse needs a new screenshot. Input is sent through Windows window messages. Apps that require raw hardware input may ignore it.
+
+Live Muse checks on Windows fixtures verified control actions, visual recognition from a screenshot, a coordinate click, text entry, and Backspace. Screenshot-based input was also verified locally in an Electron fixture. Control trees and window-message support vary by application. After a foreground or focus error, restore the target window and use a new screenshot.
 
 ## Access and connection boundaries
 
