@@ -92,6 +92,7 @@ mod windows {
             active: None,
             refs: HashMap::new(),
             receipts: HashMap::new(),
+            input_frame: None,
         }
     }
 
@@ -113,12 +114,12 @@ mod windows {
         assert_eq!(runtime.status(&id, &other), Err(DesktopError::MISSING));
         assert_eq!(runtime.end(&id, Some(&other)), Err(DesktopError::MISSING));
         assert_eq!(
-            runtime.screenshot(&id, &other).await,
-            Err(DesktopError::MISSING)
+            runtime.screenshot(&id, &other).await.err(),
+            Some(DesktopError::MISSING)
         );
         assert_eq!(
-            runtime.screenshot(&id, &owner).await,
-            Err(DesktopError::INACTIVE)
+            runtime.screenshot(&id, &owner).await.err(),
+            Some(DesktopError::INACTIVE)
         );
         assert_eq!(
             runtime.observe(&id, &owner).await,
@@ -220,13 +221,13 @@ mod windows {
                 .clone()
         };
         assert_eq!(
-            runtime.approve(&id, &choice, mode, allow_screenshot),
+            runtime.approve(&id, &choice, mode, allow_screenshot, false),
             Err(DesktopError::WINDOW_CHANGED),
             "approval requires a locally selected window instance"
         );
         runtime.select_window(&id, &choice).unwrap();
         runtime
-            .approve(&id, &choice, mode, allow_screenshot)
+            .approve(&id, &choice, mode, allow_screenshot, false)
             .unwrap();
         id
     }
@@ -254,8 +255,8 @@ mod windows {
 
         let view = choose_fixture(runtime, &owner, "view", hwnd, DesktopMode::View, false).await;
         assert_eq!(
-            runtime.screenshot(&view, &owner).await,
-            Err(DesktopError::SCREENSHOT_NOT_GRANTED)
+            runtime.screenshot(&view, &owner).await.err(),
+            Some(DesktopError::SCREENSHOT_NOT_GRANTED)
         );
         let observation = runtime.observe(&view, &owner).await.unwrap();
         assert!(
@@ -308,7 +309,7 @@ mod windows {
             if index == 0 {
                 // Capturing a frame does not replace the current UIA references.
                 let png = runtime.screenshot(&control, &owner).await.unwrap();
-                assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+                assert_eq!(&png.png[..8], b"\x89PNG\r\n\x1a\n");
             }
             let reference = found["reference"]
                 .as_str()
@@ -411,8 +412,8 @@ mod windows {
             Err(DesktopError::FORBIDDEN)
         );
         assert_eq!(
-            runtime.screenshot(&replacement, &owner).await,
-            Err(DesktopError::FORBIDDEN)
+            runtime.screenshot(&replacement, &owner).await.err(),
+            Some(DesktopError::FORBIDDEN)
         );
         assert!(runtime.local_state().is_none());
         worker.kill().await.unwrap();

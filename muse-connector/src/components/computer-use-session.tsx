@@ -23,6 +23,7 @@ interface Session {
   remaining_seconds: number;
   mode: Mode | null;
   screenshot_allowed: boolean;
+  input_allowed: boolean;
   window_title: string | null;
   application: string | null;
 }
@@ -53,6 +54,8 @@ function DesktopApproval({ session }: { session: Session }) {
   const [selected, setSelected] = useState("");
   const [mode, setMode] = useState<Mode>("view");
   const [allowScreenshot, setAllowScreenshot] = useState(false);
+  const [allowInput, setAllowInput] = useState(false);
+  const canAllowInput = mode === "control" && allowScreenshot;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const sessionId = session.session_id;
@@ -90,7 +93,7 @@ function DesktopApproval({ session }: { session: Session }) {
     setError(null);
     try {
       await invoke(allow ? "approve_computer_use" : "end_computer_use",
-        allow ? { sessionId, choice: selected, mode, allowScreenshot } : { sessionId });
+        allow ? { sessionId, choice: selected, mode, allowScreenshot, allowInput: canAllowInput && allowInput } : { sessionId });
     } catch (error) {
       setError(error);
       if (error === "window_changed") setSelected("");
@@ -102,7 +105,7 @@ function DesktopApproval({ session }: { session: Session }) {
   return (
     <Dialog open>
       <DialogContent showCloseButton={false} onEscapeKeyDown={event => event.preventDefault()}
-        onPointerDownOutside={event => event.preventDefault()} className="grid-cols-[minmax(0,1fr)] gap-4 overflow-x-hidden">
+        onPointerDownOutside={event => event.preventDefault()} className="grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4 overflow-hidden">
         <DialogHeader className="gap-2">
           <DialogTitle>{t("允许 Muse 查看或操作一个窗口？")}</DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">
@@ -111,60 +114,74 @@ function DesktopApproval({ session }: { session: Session }) {
             {" · "}{t("剩余 {0} 秒", session.remaining_seconds)}
           </DialogDescription>
         </DialogHeader>
-        <p className="max-h-24 overflow-y-auto rounded-md border p-3 text-sm [overflow-wrap:anywhere]" dir="auto">
-          {session.purpose}
-        </p>
-        <Field className="min-w-0">
-          <FieldLabel htmlFor="desktop-target">{t("授权窗口")}</FieldLabel>
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
-            <Select value={selected} onValueChange={choice => void selectWindow(choice)} disabled={busy || !windows?.length}>
-              <SelectTrigger id="desktop-target"
-                className="min-h-10 w-full min-w-0 py-2 text-left data-[size=default]:h-auto [&>[data-slot=select-value]]:min-w-0 [&>[data-slot=select-value]]:line-clamp-none">
-                <SelectValue placeholder={t("选择窗口")} />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start"
-                className="w-(--radix-select-trigger-width) min-w-0 max-w-(--radix-select-content-available-width)">
-                {windows?.map(window => {
-                  const label = [window.title || window.application, window.application, window.process_id, window.position]
-                    .filter(part => part != null)
-                    .join(" · ");
-                  return (
-                    <SelectItem key={window.id} value={window.id}>
-                      <span className="line-clamp-3 min-w-0 whitespace-normal [overflow-wrap:anywhere]" title={label}>
-                        {label}
-                      </span>
-                    </SelectItem>
-                  );
-                })}
+        <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto p-1 [&>*]:shrink-0">
+          <p className="max-h-24 overflow-y-auto rounded-md border p-3 text-sm [overflow-wrap:anywhere]" dir="auto">
+            {session.purpose}
+          </p>
+          <Field className="min-w-0">
+            <FieldLabel htmlFor="desktop-target">{t("授权窗口")}</FieldLabel>
+            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+              <Select value={selected} onValueChange={choice => void selectWindow(choice)} disabled={busy || !windows?.length}>
+                <SelectTrigger id="desktop-target"
+                  className="min-h-10 w-full min-w-0 py-2 text-left data-[size=default]:h-auto [&>[data-slot=select-value]]:min-w-0 [&>[data-slot=select-value]]:line-clamp-none">
+                  <SelectValue placeholder={t("选择窗口")} />
+                </SelectTrigger>
+                <SelectContent position="popper" align="start"
+                  className="w-(--radix-select-trigger-width) min-w-0 max-w-(--radix-select-content-available-width)">
+                  {windows?.map(window => {
+                    const label = [window.title || window.application, window.application, window.process_id, window.position]
+                      .filter(part => part != null)
+                      .join(" · ");
+                    return (
+                      <SelectItem key={window.id} value={window.id}>
+                        <span className="line-clamp-3 min-w-0 whitespace-normal [overflow-wrap:anywhere]" title={label}>
+                          {label}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+              <Button type="button" variant="outline" onClick={() => void refresh()} disabled={busy}>
+                {t(windows ? "刷新窗口列表" : "读取窗口列表")}
+              </Button>
+            </div>
+            {windows?.length === 0 && <p className="text-sm text-muted-foreground">{t("没有可授权的窗口。")}</p>}
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="desktop-mode">{t("桌面权限")}</FieldLabel>
+            <Select value={mode} onValueChange={value => { setMode(value as Mode); setAllowInput(false); }} disabled={busy}>
+              <SelectTrigger id="desktop-mode" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="view">{t("仅查看控件")}</SelectItem>
+                <SelectItem value="control">{t("查看和操作控件")}</SelectItem>
               </SelectContent>
             </Select>
-            <Button type="button" variant="outline" onClick={() => void refresh()} disabled={busy}>
-              {t(windows ? "刷新窗口列表" : "读取窗口列表")}
-            </Button>
-          </div>
-          {windows?.length === 0 && <p className="text-sm text-muted-foreground">{t("没有可授权的窗口。")}</p>}
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="desktop-mode">{t("桌面权限")}</FieldLabel>
-          <Select value={mode} onValueChange={value => setMode(value as Mode)} disabled={busy}>
-            <SelectTrigger id="desktop-mode" className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="view">{t("仅查看控件")}</SelectItem>
-              <SelectItem value="control">{t("查看和操作控件")}</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field className="min-w-0">
-          <div className="flex items-center justify-between gap-3">
-            <FieldLabel htmlFor="desktop-screenshot">{t("允许 Muse 查看窗口截图")}</FieldLabel>
-            <Switch id="desktop-screenshot" className="shrink-0" checked={allowScreenshot}
-              onCheckedChange={setAllowScreenshot} disabled={busy} aria-describedby="desktop-screenshot-description" />
-          </div>
-          <p id="desktop-screenshot-description" className="text-sm text-muted-foreground">
-            {t("Muse 可以按需查看所选窗口当前显示的内容，包括可见的敏感信息。")}
-          </p>
-        </Field>
-        {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
+          </Field>
+          <Field className="min-w-0">
+            <div className="flex items-center justify-between gap-3">
+              <FieldLabel htmlFor="desktop-screenshot">{t("允许 Muse 查看窗口截图")}</FieldLabel>
+              <Switch id="desktop-screenshot" className="shrink-0" checked={allowScreenshot}
+                onCheckedChange={checked => { setAllowScreenshot(checked); setAllowInput(false); }} disabled={busy} aria-describedby="desktop-screenshot-description" />
+            </div>
+            <p id="desktop-screenshot-description" className="text-sm text-muted-foreground">
+              {t("Muse 可以按需查看所选窗口当前显示的内容，包括可见的敏感信息。")}
+            </p>
+          </Field>
+          {canAllowInput && (
+            <Field className="min-w-0">
+              <div className="flex items-center justify-between gap-3">
+                <FieldLabel htmlFor="desktop-input">{t("允许窗口坐标点击和键盘输入")}</FieldLabel>
+                <Switch id="desktop-input" className="shrink-0" checked={allowInput}
+                  onCheckedChange={setAllowInput} disabled={busy} aria-describedby="desktop-input-description" />
+              </div>
+              <p id="desktop-input-description" className="text-sm text-muted-foreground">
+                {t("将所选窗口留在前台。每次输入都需要新的截图。")}
+              </p>
+            </Field>
+          )}
+          {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
+        </div>
         <DialogFooter className="flex-row flex-wrap justify-end">
           <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>{t("拒绝")}</Button>
           <Button disabled={!selected || busy || session.remaining_seconds <= 0} onClick={() => void decide(true)}>
@@ -232,6 +249,7 @@ export default function ComputerUseSession({ approvalBlocked }: { approvalBlocke
         <div className="text-caption text-muted-foreground">
           {t(session.mode === "view" ? "仅查看控件" : "查看和操作控件")}
           {session.screenshot_allowed && <>{" · "}{t("已允许截图")}</>}
+          {session.input_allowed && <>{" · "}{t("已允许前台输入")}</>}
           {" · "}{t("剩余 {0} 秒", session.remaining_seconds)}
         </div>
       </div>

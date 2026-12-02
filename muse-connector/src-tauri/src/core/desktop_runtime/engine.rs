@@ -259,6 +259,10 @@ impl WindowPin {
         self.matches_window() && platform::has_marker(self.handle, &self.marker)
     }
 
+    pub(super) fn hwnd(&self) -> usize {
+        self.handle
+    }
+
     pub(super) fn is_minimized(&self) -> bool {
         platform::is_minimized(self.handle)
     }

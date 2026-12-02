@@ -1,5 +1,6 @@
 //! Approval and execution for a short-lived, single-window Windows session.
 mod engine;
+mod input;
 #[cfg(test)]
 mod tests;
 
@@ -20,10 +21,12 @@ use super::agent_tokens::AgentPrincipal;
 use super::audit::{Audit, AuditEntry, now_iso};
 use super::token;
 use engine::{Engine, Window, WindowPin, on_input_desktop};
+use input::{FrameGeometry, WindowInput};
 
 const PENDING_TTL: Duration = Duration::from_secs(120);
 const ACTIVE_TTL: Duration = Duration::from_secs(600);
 const MAX_RECEIPTS: usize = 100;
+const INPUT_FRAME_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DesktopError(pub u16, pub &'static str);
@@ -60,6 +63,7 @@ pub(crate) struct DesktopStateView {
     pub remaining_seconds: u64,
     pub mode: Option<DesktopMode>,
     pub screenshot_allowed: bool,
+    pub input_allowed: bool,
     pub window_title: Option<String>,
     pub application: Option<String>,
 }
@@ -190,6 +194,7 @@ struct Active {
     target: Arc<WindowPin>,
     mode: DesktopMode,
     screenshot_allowed: bool,
+    input_allowed: bool,
 }
 
 struct Session {
@@ -204,6 +209,28 @@ struct Session {
     active: Option<Active>,
     refs: HashMap<String, Reference>,
     receipts: HashMap<String, StoredReceipt>,
+    input_frame: Option<InputFrame>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InputRequest {
+    request_id: String,
+    frame_id: String,
+    input: WindowInput,
+}
+
+struct InputFrame {
+    id: String,
+    geometry: FrameGeometry,
+    width: u32,
+    height: u32,
+    until: Instant,
+}
+
+pub(crate) struct Screenshot {
+    pub png: Vec<u8>,
+    pub frame_id: Option<String>,
 }
 
 impl Session {
@@ -214,6 +241,7 @@ impl Session {
             "remaining_seconds": seconds_left(self.until),
             "mode": self.active.as_ref().map(|active| active.mode),
             "screenshot_allowed": self.active.as_ref().is_some_and(|active| active.screenshot_allowed),
+            "input_allowed": self.active.as_ref().is_some_and(|active| active.input_allowed),
         })
     }
 
@@ -230,6 +258,10 @@ impl Session {
                 .active
                 .as_ref()
                 .is_some_and(|active| active.screenshot_allowed),
+            input_allowed: self
+                .active
+                .as_ref()
+                .is_some_and(|active| active.input_allowed),
             window_title: self
                 .active
                 .as_ref()
@@ -370,6 +402,7 @@ impl DesktopRuntime {
             active: None,
             refs: HashMap::new(),
             receipts: HashMap::new(),
+            input_frame: None,
         };
         let response = session.remote();
         self.audit(&session, "request", "awaiting_approval", "muse", 202);
@@ -492,7 +525,11 @@ impl DesktopRuntime {
         choice: &str,
         mode: DesktopMode,
         allow_screenshot: bool,
+        allow_input: bool,
     ) -> DesktopResult<()> {
+        if allow_input && (mode != DesktopMode::Control || !allow_screenshot) {
+            return Err(DesktopError::INVALID);
+        }
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
@@ -519,6 +556,7 @@ impl DesktopRuntime {
             target: target.clone(),
             mode,
             screenshot_allowed: allow_screenshot,
+            input_allowed: allow_input,
         };
         session.status = "active";
         session.until = Instant::now() + ACTIVE_TTL;
@@ -531,6 +569,15 @@ impl DesktopRuntime {
         self.audit(session, "approval", event, "desktop", 200);
         if allow_screenshot {
             self.audit(session, "approval", "approved_screenshot", "desktop", 200);
+        }
+        if allow_input {
+            self.audit(
+                session,
+                "approval",
+                "approved_foreground_input",
+                "desktop",
+                200,
+            );
         }
         self.changes.send_replace(());
         self.expire_after(ACTIVE_TTL);
@@ -588,7 +635,7 @@ impl DesktopRuntime {
         &self,
         id: &str,
         principal: &AgentPrincipal,
-    ) -> DesktopResult<Vec<u8>> {
+    ) -> DesktopResult<Screenshot> {
         let _permit = self
             .engine_job
             .try_acquire()
@@ -604,9 +651,14 @@ impl DesktopRuntime {
                 self.audit(session, "screenshot", "screenshot_not_granted", "muse", 403);
                 return Err(DesktopError::SCREENSHOT_NOT_GRANTED);
             }
+            session.input_frame = None;
             (active, session.cancelled.subscribe())
         };
         let pin = &active.target;
+        let geometry = active
+            .input_allowed
+            .then(|| FrameGeometry::capture(pin.hwnd(), pin.window.pid))
+            .flatten();
         let capture = if pin.is_minimized() {
             Err(DesktopError::SCREENSHOT_UNAVAILABLE)
         } else {
@@ -638,7 +690,26 @@ impl DesktopRuntime {
         } else if pin.is_minimized() {
             Err(DesktopError::SCREENSHOT_UNAVAILABLE)
         } else {
-            capture
+            capture.map(|(png, width, height)| {
+                let frame_id = geometry
+                    .filter(|geometry| {
+                        geometry.matches_image(width, height)
+                            && FrameGeometry::capture(pin.hwnd(), pin.window.pid).as_ref()
+                                == Some(geometry)
+                    })
+                    .map(|geometry| {
+                        let id = token::generate();
+                        session.input_frame = Some(InputFrame {
+                            id: id.clone(),
+                            geometry,
+                            width,
+                            height,
+                            until: Instant::now() + INPUT_FRAME_TTL,
+                        });
+                        id
+                    });
+                Screenshot { png, frame_id }
+            })
         };
         let (code, status) = match &result {
             Ok(_) => (200, "captured"),
@@ -646,6 +717,91 @@ impl DesktopRuntime {
         };
         self.audit(session, "screenshot", status, "muse", code);
         result
+    }
+
+    pub(crate) fn input(
+        &self,
+        id: &str,
+        principal: &AgentPrincipal,
+        request: InputRequest,
+    ) -> DesktopResult<(u16, Value)> {
+        if !valid_id(&request.request_id)
+            || !valid_id(&request.frame_id)
+            || !request.input.is_valid()
+        {
+            return Err(DesktopError::INVALID);
+        }
+        let encoded = serde_json::to_vec(&request).map_err(|_| DesktopError::INVALID)?;
+        let fingerprint = Sha256::digest(encoded).into();
+        let _access = self.access.legacy_requests.read().unwrap();
+        self.check_grant(principal)?;
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        let session = state.owned_mut(id, principal)?;
+        if let Some(stored) = session.receipts.get(&request.request_id) {
+            return if stored.fingerprint == fingerprint {
+                Ok(receipt_response(
+                    &request.request_id,
+                    stored.result,
+                    true,
+                    None,
+                ))
+            } else {
+                Err(DesktopError(409, "request_id_conflict"))
+            };
+        }
+        let active = session.active.as_ref().ok_or(DesktopError::INACTIVE)?;
+        if !active.input_allowed {
+            return Err(DesktopError(403, "foreground_input_not_granted"));
+        }
+        if session.receipts.len() >= MAX_RECEIPTS {
+            return Err(DesktopError(429, "session_action_limit"));
+        }
+        let _permit = self
+            .engine_job
+            .try_acquire()
+            .map_err(|_| DesktopError::BUSY)?;
+        if !on_input_desktop() {
+            return Err(DesktopError::NOT_INTERACTIVE);
+        }
+        if !session
+            .input_frame
+            .as_ref()
+            .is_some_and(|frame| frame.id == request.frame_id && frame.until > Instant::now())
+        {
+            return Err(DesktopError(409, "input_frame_stale"));
+        }
+        let frame = session.input_frame.take().expect("validated input frame");
+        let pin = &active.target;
+        if !pin.is_live() {
+            return Err(DesktopError::WINDOW_CHANGED);
+        }
+        let input = frame.geometry.prepare(
+            pin.hwnd(),
+            pin.window.pid,
+            frame.width,
+            frame.height,
+            &request.input,
+        )?;
+        // No await or focus change between the checks and the targeted dispatch.
+        // Windows queues each message for the selected HWND, never for the current global focus.
+        let receipt = input.dispatch();
+        session.refs.clear();
+        session.receipts.insert(
+            request.request_id.clone(),
+            StoredReceipt {
+                fingerprint,
+                result: receipt,
+            },
+        );
+        self.audit(
+            session,
+            request.input.audit_name(),
+            receipt.delivery,
+            "muse",
+            200,
+        );
+        Ok(receipt_response(&request.request_id, receipt, false, None))
     }
 
     pub(crate) async fn action(
@@ -703,6 +859,7 @@ impl DesktopRuntime {
                 .cloned()
                 .ok_or(DesktopError(409, "reference_stale_or_action_unavailable"))?;
             session.refs.clear();
+            session.input_frame = None;
             session.receipts.insert(
                 request.request_id.clone(),
                 StoredReceipt {
@@ -988,6 +1145,7 @@ impl DesktopRuntime {
             session.active = None;
             session.picker = None;
             session.refs.clear();
+            session.input_frame = None;
             session.until = Instant::now() + ACTIVE_TTL;
             state.recent.push_back(session);
             while state.recent.len() > 32 {
@@ -1060,7 +1218,7 @@ fn receipt_response(
     )
 }
 
-fn screenshot_png(reply: &Value) -> DesktopResult<Vec<u8>> {
+fn screenshot_png(reply: &Value) -> DesktopResult<(Vec<u8>, u32, u32)> {
     let data = &reply["data"];
     if reply["ok"] != true || data["format"] != "png" {
         return Err(DesktopError::SCREENSHOT_UNAVAILABLE);
@@ -1085,7 +1243,7 @@ fn screenshot_png(reply: &Value) -> DesktopResult<Vec<u8>> {
     {
         return Err(DesktopError::SCREENSHOT_UNAVAILABLE);
     }
-    Ok(png)
+    Ok((png, width, height))
 }
 
 fn sanitize_tree(

@@ -723,6 +723,7 @@ pub fn router(state: ApiState) -> Router {
             get(desktop_screenshot),
         )
         .route("/computer-use/sessions/{id}/actions", post(desktop_action))
+        .route("/computer-use/sessions/{id}/input", post(desktop_input))
         .route("/computer-use/sessions/{id}/end", post(desktop_end))
         .route("/device-name/confirm", post(confirm_device_name))
         .route("/client/identity", post(agent_client_identity))
@@ -992,6 +993,26 @@ async fn desktop_action(
     desktop_response(&state, &parts, result)
 }
 
+async fn desktop_input(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    let result = serde_json::from_value(body)
+        .map_err(|_| DesktopError(400, "invalid_computer_use_request"))
+        .and_then(|request| runtime.input(&id, &principal, request));
+    desktop_response(&state, &parts, result)
+}
+
 async fn desktop_status(
     State(state): State<ApiState>,
     AxumPath(id): AxumPath<String>,
@@ -1043,7 +1064,7 @@ async fn desktop_screenshot(
         Err(response) => return response,
     };
     match runtime.screenshot(&id, &principal).await {
-        Ok(png) => {
+        Ok(screenshot) => {
             record_response(
                 &state,
                 &parts,
@@ -1051,15 +1072,17 @@ async fn desktop_screenshot(
                 true,
                 None,
                 None,
-                Some(png.len() as u64),
+                Some(screenshot.png.len() as u64),
                 None,
             );
-            Response::builder()
+            let mut response = Response::builder()
                 .header(header::CONTENT_TYPE, "image/png")
                 .header(header::CACHE_CONTROL, "no-store")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .body(Body::from(png))
-                .unwrap()
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+            if let Some(frame_id) = screenshot.frame_id {
+                response = response.header("x-muselink-frame-id", frame_id);
+            }
+            response.body(Body::from(screenshot.png)).unwrap()
         }
         Err(error) => desktop_response(&state, &parts, Err(error)),
     }
@@ -4017,6 +4040,16 @@ mod tests {
         let (status, result, _) = call(&e.app, "POST", route, Some(&file_token), body).await;
         assert_eq!(status, 403);
         assert_eq!(result["error"], "computer_use_not_granted");
+        let input = format!("{route}/unapproved/input");
+        let input_body =
+            r#"{"request_id":"try","frame_id":"image","input":{"kind":"press_key","key":"enter"}}"#;
+        assert_eq!(call(&e.app, "POST", &input, None, input_body).await.0, 401);
+        assert_eq!(
+            call(&e.app, "POST", &input, Some(&file_token), input_body)
+                .await
+                .0,
+            403
+        );
         let screenshot = format!("{route}/unapproved/screenshot");
         assert_eq!(call(&e.app, "GET", &screenshot, None, "").await.0, 401);
         let (status, result, _) = call(&e.app, "GET", &screenshot, Some(&file_token), "").await;

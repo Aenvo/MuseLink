@@ -187,6 +187,7 @@ async fn approve_computer_use(
     choice: String,
     mode: core::desktop_runtime::DesktopMode,
     allow_screenshot: Option<bool>,
+    allow_input: Option<bool>,
 ) -> Result<(), &'static str> {
     state
         .computer_use
@@ -195,6 +196,7 @@ async fn approve_computer_use(
             &choice,
             mode,
             allow_screenshot.unwrap_or_default(),
+            allow_input.unwrap_or_default(),
         )
         .map_err(|error| error.1)
 }
