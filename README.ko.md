@@ -112,7 +112,7 @@
 | macOS 설치 이미지(Universal) | `MuseLink-<version>-macos-universal.dmg`를 열고 `MuseLink.app`을 `Applications` 폴더로 드래그합니다(Apple Silicon 및 Intel 지원, 업데이트 알림 및 직접 다운로드 링크 지원). |
 | macOS 포터블(Universal) | `MuseLink-<version>-macos-universal.app.zip`의 압축을 풀어 `MuseLink.app`을 바로 사용합니다. |
 
-같은 릴리스의 `SHA256SUMS.txt`를 사용해 다운로드한 파일의 무결성을 검증할 수 있습니다. MuseLink 실행 파일과 설치 프로그램은 코드 서명이 되어 있지 않으므로 Windows에서 알 수 없는 게시자 경고가 표시될 수 있습니다.
+같은 릴리스의 `SHA256SUMS.txt`를 사용해 다운로드한 파일의 무결성을 검증할 수 있습니다. MuseLink 실행 파일과 설치 프로그램은 코드 서명이 되어 있지 않으므로 Windows에서 알 수 없는 게시자 경고가 표시될 수 있습니다. Windows 릴리스용 무료 코드 서명을 [SignPath Foundation](https://signpath.org)에 신청했으며, 서명 정책은 [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md)에서 확인할 수 있습니다.
 
 > **macOS 첫 실행 시 중요 안내:** 현재 macOS 빌드는 임시(ad-hoc) 서명만 되어 있으며 Apple Developer ID로 공증(Notarization)되지 않았기 때문에, 브라우저에서 다운로드한 빌드를 처음 실행할 때 Gatekeeper가 실행을 차단합니다.
 > 1. `MuseLink.app`을 한 번 실행해 본 뒤, **시스템 설정 → 개인정보 보호 및 보안**에서 **보안** 섹션으로 스크롤하여 **확인 없이 열기**를 클릭합니다.
