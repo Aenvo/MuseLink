@@ -28,6 +28,9 @@
       recentTitle: "最近命令执行",
       recentSub: "展示最近 30 条本机命令执行状态与审批来源（仅内存留存）。",
       recentEmpty: "暂无命令执行记录。",
+      pagePrev: "上一页",
+      pageNext: "下一页",
+      pageSummary: "第 {0}/{1} 页 · 共 {2} 条",
       timedTitle: "允许 Muse 自动执行",
       timedBadge: "无需审批",
       timedSub: "远程期间可为单个 Muse 令牌临时放宽审批。",
@@ -170,6 +173,9 @@
       recentTitle: "Recent Executions",
       recentSub: "Shows the last 30 local command executions and approval sources (memory-only).",
       recentEmpty: "No recent command executions.",
+      pagePrev: "Prev",
+      pageNext: "Next",
+      pageSummary: "Page {0}/{1} · {2} total",
       timedTitle: "Allow Muse Auto-Execution",
       timedBadge: "No Approval",
       timedSub: "Temporarily relax approval for a single Muse token while remote.",
@@ -312,6 +318,9 @@
       recentTitle: "最近のコマンド実行",
       recentSub: "直近 30 件の実行状態と承認元を表示します（メモリ内のみ保持）。",
       recentEmpty: "実行履歴はありません。",
+      pagePrev: "前へ",
+      pageNext: "次へ",
+      pageSummary: "{0}/{1} ページ · 全 {2} 件",
       timedTitle: "Muse 自動実行を許可",
       timedBadge: "承認不要",
       timedSub: "リモート操作中、特定の Muse トークンに対して一時的に承認を緩和できます。",
@@ -454,6 +463,9 @@
       recentTitle: "최근 명령 실행",
       recentSub: "최근 30건의 로컬 명령 실행 상태와 승인 출처를 표시합니다(메모리 전용).",
       recentEmpty: "최근 실행 기록이 없습니다.",
+      pagePrev: "이전",
+      pageNext: "다음",
+      pageSummary: "{0}/{1} 페이지 · 총 {2}건",
       timedTitle: "Muse 자동 실행 허용",
       timedBadge: "승인 불필요",
       timedSub: "원격 작업 중 단일 Muse 토큰의 승인을 일시 완화할 수 있습니다.",
@@ -582,6 +594,8 @@
   let alertsEnabled = localStorage.getItem("ml_approval_alerts") === "1";
   let knownPendingIds = new Set();
   let toastTimer = null;
+  const RECENT_PAGE_SIZE = 5;
+  let recentPage = 1;
 
   // Timed modal state
   let modalTier = "sandbox";
@@ -1228,8 +1242,11 @@
     const d = t();
     const list = (appState && appState.recent_execs) || [];
     const container = $("recent-list");
+    const pager = $("recent-pagination");
     container.textContent = "";
+    if (pager) pager.textContent = "";
     if (list.length === 0) {
+      if (pager) pager.classList.add("hidden");
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = d.recentEmpty;
@@ -1237,7 +1254,13 @@
       return;
     }
 
-    for (const item of list) {
+    const totalPages = Math.max(1, Math.ceil(list.length / RECENT_PAGE_SIZE));
+    if (recentPage > totalPages) recentPage = totalPages;
+    if (recentPage < 1) recentPage = 1;
+    const start = (recentPage - 1) * RECENT_PAGE_SIZE;
+    const pageItems = list.slice(start, start + RECENT_PAGE_SIZE);
+
+    for (const item of pageItems) {
       const row = document.createElement("div");
       row.className = "recent-row";
 
@@ -1272,6 +1295,68 @@
       row.append(head, cmd, meta);
       container.append(row);
     }
+
+    if (pager) {
+      if (totalPages <= 1) {
+        pager.classList.add("hidden");
+      } else {
+        pager.classList.remove("hidden");
+        const controls = document.createElement("div");
+        controls.className = "pagination-controls";
+
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "page-btn";
+        prevBtn.textContent = d.pagePrev;
+        prevBtn.disabled = recentPage <= 1;
+        prevBtn.addEventListener("click", () => {
+          if (recentPage > 1) {
+            recentPage -= 1;
+            renderRecent();
+          }
+        });
+        controls.append(prevBtn);
+
+        for (let p = 1; p <= totalPages; p += 1) {
+          const numBtn = document.createElement("button");
+          numBtn.type = "button";
+          numBtn.className = `page-btn${p === recentPage ? " is-active" : ""}`;
+          numBtn.textContent = String(p);
+          if (p === recentPage) {
+            numBtn.setAttribute("aria-current", "page");
+          }
+          numBtn.addEventListener("click", () => {
+            if (recentPage !== p) {
+              recentPage = p;
+              renderRecent();
+            }
+          });
+          controls.append(numBtn);
+        }
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "page-btn";
+        nextBtn.textContent = d.pageNext;
+        nextBtn.disabled = recentPage >= totalPages;
+        nextBtn.addEventListener("click", () => {
+          if (recentPage < totalPages) {
+            recentPage += 1;
+            renderRecent();
+          }
+        });
+        controls.append(nextBtn);
+
+        const summary = document.createElement("span");
+        summary.className = "pagination-summary";
+        summary.textContent = d.pageSummary
+          .replace("{0}", String(recentPage))
+          .replace("{1}", String(totalPages))
+          .replace("{2}", String(list.length));
+
+        pager.append(controls, summary);
+      }
+    }
   }
 
   function applyState(next) {
@@ -1287,6 +1372,7 @@
     if (!next.authenticated) {
       csrfToken = "";
       currentSeq = 0;
+      recentPage = 1;
       knownPendingIds.clear();
       stopPolling();
       closeTimedModal();

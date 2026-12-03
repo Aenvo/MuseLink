@@ -437,7 +437,7 @@ export default function RemoteApprovalPanel({
                       {t("全部解绑")}
                     </Button>
                   ) : null}
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={openPairDialog}>
+                  <Button type="button" size="sm" variant="default" disabled={busy} onClick={openPairDialog}>
                     {t("新增设备")}
                   </Button>
                 </div>
@@ -706,7 +706,7 @@ export default function RemoteApprovalPanel({
               {remote.has_pin ? t("修改高风险确认密码") : t("设置高风险确认密码")}
             </DialogTitle>
             <DialogDescription>
-              {t("这是你新设的 4–32 位自定义密码（无需和电脑开机密码相同），本机只保存高迭代加密哈希。仅当在手机或另一台电脑网页放行高风险/非沙箱命令，或远程开启完全放行时要求输入；点击「拒绝」和紧急停止无需密码。")}
+              {t("用于远程放行高风险命令或开启完全免审批时的二次确认（4–32 位，拒绝与紧急停用无需密码）。")}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">

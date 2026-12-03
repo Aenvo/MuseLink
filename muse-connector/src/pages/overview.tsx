@@ -132,10 +132,13 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
         })()
       ) : (
         <Card>
-          <CardContent className="flex flex-col items-start gap-5">
-            <p className="text-caption text-muted-foreground">
+          <CardHeader>
+            <CardTitle>{t("远程审批")}</CardTitle>
+            <CardDescription>
               {t("开启后可授权 Muse 在本机执行命令，并支持跨设备远程审批。")}
-            </p>
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col items-start">
             <Button type="button" size="sm" variant="outline" onClick={onOpenRemoteApproval}>
               {t("前往文件权限页")}
             </Button>
