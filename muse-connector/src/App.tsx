@@ -1,6 +1,6 @@
 import { useLanguage } from "@/lib/i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { Play, Pause, X } from "lucide-react";
+import { AlertTriangle, Play, Pause, X } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -63,7 +63,15 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const [guideActivation, setGuideActivation] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [changelogModal, setChangelogModal] = useState<"all" | "release" | null>(null);
+  const [bannerNow, setBannerNow] = useState(() => Date.now());
   const updater = useUpdater(s, bridge.windowVisible);
+  const activeTimedGrants = s?.timed_grants ?? [];
+  useEffect(() => {
+    if (activeTimedGrants.length === 0) return;
+    setBannerNow(Date.now());
+    const timer = setInterval(() => setBannerNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [activeTimedGrants.length]);
   const scroll = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const clearGuideTestError = useRef(false);
@@ -212,7 +220,54 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const presentation = connectionPresentation(t, s, busy);
   const needsAttention = !!s?.connection_configured && !s.setup_error && (presentation.tone === "warning" || presentation.tone === "error");
   const showConnectionControl = !!s && (!paused || s.connection_configured && !guiding);
+  const leadTimedGrant = activeTimedGrants.find((g) => g.tier === "full") ?? activeTimedGrants[0] ?? null;
+  const formatBannerTime = (msLeft: number) => {
+    const totalSec = Math.max(0, Math.ceil(msLeft / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const sec = totalSec % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${pad(h)}:${pad(m)}:${pad(sec)}`;
+  };
   return <TooltipProvider><main className="flex h-dvh flex-col" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
+    {leadTimedGrant ? (
+      <div
+        role="alert"
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium ${
+          leadTimedGrant.tier === "full"
+            ? "border-status-error/30 bg-banner-full-bg text-banner-full-fg"
+            : "border-status-warning/30 bg-banner-sandbox-bg text-banner-sandbox-fg"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>
+            {leadTimedGrant.tier === "full"
+              ? t("完全放行进行中：{0}", leadTimedGrant.token_label)
+              : t("沙箱内免审批进行中：{0}", leadTimedGrant.token_label)}
+          </span>
+          <span className="rounded-full bg-black/30 px-2 py-0.5 font-mono tabular-nums">
+            {formatBannerTime(leadTimedGrant.expires_at_ms - bannerNow)}
+          </span>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 border-white/35 bg-black/30 px-2.5 text-xs text-white hover:bg-black/50 hover:text-white"
+          disabled={!!busy}
+          onClick={() =>
+            void bridge.run(
+              t("正在收回限时免审批"),
+              "revoke_all_timed_auto_approve",
+              { abortRunning: true },
+              t("已收回限时免审批并中止运行中命令"),
+            )
+          }
+        >
+          {t("收回授权并中止")}
+        </Button>
+      </div>
+    ) : null}
     <header className="app-shell app-header flex shrink-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("Muse连接器")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : `v${s.version}`}</Badge> : null}</div>
@@ -242,9 +297,9 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
           {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</Notice> : null}
           {s?.log_errors?.length ? <Notice title={t("日志未能完整保存")} error>{s.log_errors.map(diagnostic).join(" · ")}</Notice> : null}
           {s ? <>
-            <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>
+            <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onOpenRemoteApproval={() => navigate("roots", "exec-and-remote-approval")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>
             {visited.has("connection") ? <TabsContent value="connection" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Connection bridge={bridge} deviceName={deviceName} confirm={confirm} guiding={guiding} onDirtyChange={setConnectionDirty} onStartGuide={expandGuide} onCollapseGuide={() => setGuideMode("collapsed")} /></Suspense></TabsContent> : null}
-            <TabsContent value="roots">{page === "roots" ? <Suspense fallback={loadingPage}><Roots bridge={bridge} guided={guideVisible && !hasFileGrant(s.file_access)} guiding={guiding} onAccessSaved={expandGuide} confirm={confirm} /></Suspense> : null}</TabsContent>
+            <TabsContent value="roots">{page === "roots" ? <Suspense fallback={loadingPage}><Roots bridge={bridge} guided={guideVisible && !hasFileGrant(s.file_access)} guiding={guiding} onAccessSaved={expandGuide} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} /></Suspense> : null}</TabsContent>
             {visited.has("logs") ? <TabsContent value="logs" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Logs key={s.run_id} bridge={bridge} selected={page === "logs"} /></Suspense></TabsContent> : null}
             {visited.has("settings") ? <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Settings bridge={bridge} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} /></Suspense></TabsContent> : null}
             <TabsContent value="about">{page === "about" ? <Suspense fallback={loadingPage}><About version={s.version} updater={updater} onOpenChangelog={() => setChangelogModal("all")} onTriggerUpdate={triggerInstallUpdate} onError={bridge.setError} /></Suspense> : null}</TabsContent>

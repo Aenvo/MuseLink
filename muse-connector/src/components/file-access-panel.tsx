@@ -169,7 +169,7 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
       void save();
     }}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <CardTitle>{t("文件权限")}</CardTitle>
+        <CardTitle>{t("文件管理")}</CardTitle>
         <Button type="submit" size="sm" disabled={!canSave}>
           {guided ? t("确认并继续") : t("保存授权")}
         </Button>

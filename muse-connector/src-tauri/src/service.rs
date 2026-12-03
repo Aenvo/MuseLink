@@ -7,7 +7,11 @@ use crate::core::{
     audit::{Audit, AuditEntry, now_iso},
     config::BridgeConfig,
     exec_runtime::{
-        ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime, SessionGrantView,
+        ApprovalActor, ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime,
+        RecentExecView, SessionGrantView, TimedGrantTier, TimedGrantView,
+    },
+    remote_approval::{
+        IssuedPairingCode, RemoteApprovalMode, RemoteApprovalRuntime, RemoteApprovalSnapshot,
     },
     search::{SearchRequest, SearchResponse},
     token,
@@ -69,6 +73,9 @@ pub struct Snapshot {
     pub legacy_api_can_enable: bool,
     pub pending_approvals: Vec<ApprovalView>,
     pub exec_sessions: Vec<SessionGrantView>,
+    pub timed_grants: Vec<TimedGrantView>,
+    pub recent_execs: Vec<RecentExecView>,
+    pub remote_approval: RemoteApprovalSnapshot,
     pub fresh_setup: bool,
     pub setup_error: Option<String>,
     pub file_token_version: Option<String>,
@@ -108,6 +115,7 @@ pub struct ServiceController {
     pub logs: Arc<Audit>,
     access: Arc<AccessRuntime>,
     exec: Arc<ExecRuntime>,
+    remote_approval: Arc<RemoteApprovalRuntime>,
     access_update: Mutex<()>,
     desktop: RwLock<DesktopState>,
     runtime: Mutex<Runtime>,
@@ -203,10 +211,21 @@ impl ServiceController {
         api.attach_access(access.clone());
         api.set_legacy_api_enabled(desktop.legacy_api_enabled);
         desktop.exec_enabled &= cfg!(windows);
+        desktop.remote_approval_enabled &= cfg!(windows);
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
+        let (remote_approval, remote_approval_err) = RemoteApprovalRuntime::open(
+            &profile.home,
+            desktop.remote_approval_enabled,
+            desktop.remote_approval_mode,
+        );
+        exec.set_remote_approval_ttl(remote_approval.is_enabled());
+        api.attach_remote_approval(remote_approval.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
+        if let Some(err) = remote_approval_err {
+            logs.runtime_entry("warning", &err);
+        }
         logs.protect_secret(&api.token());
         if let Some(secret) = access.take_migrated_legacy_secret() {
             api.audit().protect_secret(&secret);
@@ -231,6 +250,7 @@ impl ServiceController {
             logs,
             access,
             exec,
+            remote_approval,
             access_update: Mutex::new(()),
             desktop: RwLock::new(desktop),
             runtime: Mutex::new(Runtime {
@@ -260,6 +280,17 @@ impl ServiceController {
         controller
             .api
             .attach_device_names(Arc::downgrade(&controller));
+        {
+            let weak = Arc::downgrade(&controller);
+            controller
+                .remote_approval
+                .attach_change_listener(Arc::new(move || {
+                    if let Some(ctrl) = weak.upgrade() {
+                        ctrl.exec.bump_external_event();
+                        ctrl.status.send_modify(|_| {});
+                    }
+                }));
+        }
         controller
     }
     pub fn snapshot(&self) -> Snapshot {
@@ -306,6 +337,9 @@ impl ServiceController {
             legacy_api_can_enable,
             pending_approvals: self.exec.pending_approvals(),
             exec_sessions: self.exec.active_sessions(),
+            timed_grants: self.exec.active_timed_grants(),
+            recent_execs: self.exec.recent_executions(),
+            remote_approval: self.remote_approval.snapshot(),
             setup_error,
             file_token_version: if legacy_active {
                 token::file_version(&self.api.paths().token)
@@ -1291,6 +1325,7 @@ impl ServiceController {
             Ok(true)
         })?;
         if changed {
+            self.exec.bump_external_event();
             self.status.send_modify(|_| {});
         }
         Ok(receipt)
@@ -1440,6 +1475,200 @@ impl ServiceController {
         self.logs
             .runtime_entry("info", "已收回所有项目会话执行授权");
         self.status.send_modify(|_| {});
+    }
+
+    pub(crate) fn remote_host_name(&self) -> String {
+        let desktop = self.desktop.read().unwrap();
+        if !desktop.device_name.trim().is_empty() {
+            return desktop.device_name.trim().to_owned();
+        }
+        suggested_device_name().unwrap_or_else(|| "MuseLink".to_owned())
+    }
+
+    pub(crate) fn language_code(&self) -> &'static str {
+        self.desktop.read().unwrap().language.code()
+    }
+
+    pub(crate) fn exposure_mode(&self) -> &'static str {
+        let provider = self.desktop.read().unwrap().provider.kind.clone();
+        match provider {
+            ProviderKind::TailscaleServe => "tailnet",
+            ProviderKind::Tailscale | ProviderKind::CloudflareNamed => "public",
+        }
+    }
+
+    pub(crate) fn exec_enabled(&self) -> bool {
+        self.exec.is_enabled()
+    }
+
+    pub(crate) fn should_popup_local_desktop(&self) -> bool {
+        self.remote_approval.should_popup_local_desktop()
+    }
+
+    pub(crate) fn pending_approval_count(&self) -> usize {
+        self.exec.pending_approvals().len()
+    }
+
+    pub(crate) fn active_timed_grant_summary(&self) -> (usize, bool) {
+        let grants = self.exec.active_timed_grants();
+        let has_full = grants.iter().any(|g| g.tier == TimedGrantTier::Full);
+        (grants.len(), has_full)
+    }
+
+    pub async fn set_remote_approval_config(
+        &self,
+        enabled: bool,
+        mode: RemoteApprovalMode,
+    ) -> Result<(), String> {
+        if enabled && !cfg!(windows) {
+            return Err("跨设备远程命令审批仅支持 Windows".into());
+        }
+        let _operation = self.runtime.lock().await;
+        self.update_desktop(|state| {
+            state.remote_approval_enabled = enabled;
+            state.remote_approval_mode = mode;
+            Ok(true)
+        })?;
+        self.remote_approval.set_config(enabled, mode);
+        self.exec.set_remote_approval_ttl(enabled);
+        self.logs.runtime_entry(
+            "info",
+            if enabled {
+                "已开启跨设备远程审批控制台（独立于 Muse 令牌）"
+            } else {
+                "已关闭跨设备远程审批控制台，/approval 入口已停用"
+            },
+        );
+        self.status.send_modify(|_| {});
+        Ok(())
+    }
+
+    pub fn create_remote_pairing_code(&self, label: &str) -> Result<IssuedPairingCode, String> {
+        let issued = self.remote_approval.create_pairing_code(label)?;
+        self.logs
+            .runtime_entry("info", "已生成 3 分钟一次性远程审批配对码");
+        Ok(issued)
+    }
+
+    pub fn cancel_remote_pairing_code(&self) {
+        self.remote_approval.cancel_pairing_code();
+    }
+
+    pub fn update_remote_approval_device_note(
+        &self,
+        device_id: &str,
+        note: &str,
+        icon: Option<&str>,
+    ) -> Result<bool, String> {
+        let updated = self
+            .remote_approval
+            .update_device_note(device_id, note, icon)?;
+        if updated {
+            self.logs
+                .runtime_entry("info", &format!("已更新远程审批设备信息（{device_id}）"));
+        }
+        Ok(updated)
+    }
+
+    pub fn revoke_remote_approval_device(&self, device_id: &str) -> Result<bool, String> {
+        let removed = self.remote_approval.revoke_device(device_id)?;
+        if removed {
+            self.logs
+                .runtime_entry("info", &format!("已解绑远程审批设备（{device_id}）"));
+        }
+        Ok(removed)
+    }
+
+    pub fn revoke_all_remote_approval_devices(&self) -> Result<usize, String> {
+        let count = self.remote_approval.revoke_all_devices()?;
+        if count > 0 {
+            self.logs
+                .runtime_entry("info", &format!("已撤销全部 {count} 台远程审批设备"));
+        }
+        Ok(count)
+    }
+
+    pub fn set_remote_approval_pin(&self, pin: &str) -> Result<(), String> {
+        self.remote_approval.set_pin(pin)?;
+        self.logs
+            .runtime_entry("info", "已更新跨设备远程审批独立 PIN");
+        Ok(())
+    }
+
+    pub fn clear_remote_approval_pin(&self) -> Result<(), String> {
+        self.remote_approval.clear_pin()?;
+        self.logs
+            .runtime_entry("info", "已移除跨设备远程审批独立 PIN");
+        Ok(())
+    }
+
+    pub fn grant_timed_auto_approve(
+        &self,
+        token_id: &str,
+        tier: TimedGrantTier,
+        duration_sec: u64,
+    ) -> Result<TimedGrantView, String> {
+        let view = self.exec.grant_timed_auto_approve(
+            token_id,
+            tier,
+            duration_sec,
+            ApprovalActor::LocalDesktop,
+        )?;
+        self.logs.runtime_entry(
+            "warning",
+            &format!(
+                "已为 {} 开启限时免审批（档位：{}，时长：{} 秒，仅存内存）",
+                view.token_label,
+                tier.as_str(),
+                duration_sec
+            ),
+        );
+        self.status.send_modify(|_| {});
+        Ok(view)
+    }
+
+    pub fn revoke_timed_auto_approve(&self, token_id: &str, abort_running: bool) -> bool {
+        let changed =
+            self.exec
+                .revoke_timed_grant(token_id, abort_running, ApprovalActor::LocalDesktop);
+        if changed {
+            self.logs
+                .runtime_entry("info", "已收回指定令牌的限时免审批授权");
+            self.status.send_modify(|_| {});
+        }
+        changed
+    }
+
+    pub fn revoke_all_timed_auto_approve(&self, abort_running: bool) -> usize {
+        let count = self
+            .exec
+            .revoke_all_timed_grants(abort_running, ApprovalActor::LocalDesktop);
+        if count > 0 {
+            self.logs
+                .runtime_entry("info", "已收回全部限时免审批授权并中止运行中任务");
+            self.status.send_modify(|_| {});
+        }
+        count
+    }
+
+    pub(crate) fn disable_agent_token_emergency(
+        &self,
+        token_id: &str,
+        actor: &str,
+    ) -> Result<bool, String> {
+        let changed = self.access.disable_agent_token_only(token_id)?;
+        if let Some(label) = changed {
+            self.exec
+                .abort_token(token_id, "Muse 专用令牌已被远程审批台紧急停用");
+            self.logs.runtime_entry(
+                "warning",
+                &format!("远程审批台（{actor}）已紧急停用 Muse 令牌：{label}"),
+            );
+            self.status.send_modify(|_| {});
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -3630,6 +3859,534 @@ mod tests {
 
         controller.shutdown().await;
         drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn remote_approval_isolation_pairing_csrf_pin_and_routing_work_end_to_end() {
+        use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::core::remote_approval::RemoteApprovalMode;
+        use reqwest::header::{COOKIE, HeaderValue};
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let proj = home.join("files/diag-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        let tok = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "remote-helper".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: true,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // 1) Disabled by default -> /approval and /approval/api/state return 404
+        assert_eq!(
+            client
+                .get(format!("{origin}/approval"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .get(format!("{origin}/approval/api/state"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert!(controller.should_popup_local_desktop());
+
+        // 2) Enable remote approval in RemotePreferred mode
+        controller
+            .set_remote_approval_config(true, RemoteApprovalMode::RemotePreferred)
+            .await
+            .unwrap();
+        // Agent token MUST be rejected on /approval/*
+        assert_eq!(
+            client
+                .get(format!("{origin}/approval/api/state"))
+                .bearer_auth(&tok.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // Unauthenticated HTML page serves with strict CSP & no-store
+        let html_resp = client
+            .get(format!("{origin}/approval"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(html_resp.status(), 200);
+        assert_eq!(
+            html_resp
+                .headers()
+                .get("x-frame-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert!(html_resp.headers().get("content-security-policy").is_some());
+
+        // 3) Pair with 3-min one-time code
+        let issued = controller.create_remote_pairing_code("Mac Safari").unwrap();
+        let pair_resp = client
+            .post(format!("{origin}/approval/api/pair"))
+            .json(&json!({"code": issued.code, "label": "My Mac"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), 200);
+        let set_cookie = pair_resp
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_owned();
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Strict"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+        let raw_sid = cookie_pair.strip_prefix("ml_approval_sid=").unwrap();
+        assert!(raw_sid.starts_with("mas_"));
+        let pair_json: Value = pair_resp.json().await.unwrap();
+        assert_eq!(pair_json["authenticated"], true);
+        let csrf = pair_json["csrf_token"].as_str().unwrap().to_owned();
+
+        // Reusing the one-time pairing code fails with 401
+        assert_eq!(
+            client
+                .post(format!("{origin}/approval/api/pair"))
+                .json(&json!({"code": issued.code}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
+        // Approval session secret MUST NOT work on /agent/v1/*
+        assert_eq!(
+            client
+                .get(format!("{origin}/agent/v1/roots"))
+                .bearer_auth(raw_sid)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
+        // 4) Start active long-poll -> RemotePreferred suppresses local popup
+        let seq = pair_json["seq"].as_u64().unwrap_or(0);
+        let poll_client = client.clone();
+        let poll_url = format!("{origin}/approval/api/poll?since={seq}&wait_ms=10000");
+        let poll_cookie = cookie_pair.clone();
+        let poll_task = tokio::spawn(async move {
+            poll_client
+                .get(poll_url)
+                .header(COOKIE, HeaderValue::from_str(&poll_cookie).unwrap())
+                .send()
+                .await
+                .unwrap()
+        });
+        for _ in 0..30 {
+            if !controller.should_popup_local_desktop() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !controller.should_popup_local_desktop(),
+            "active remote approval client should suppress local focus-stealing popup"
+        );
+
+        // 5) Submit Session command -> wakes remote long-poll -> CSRF enforced -> remote AllowOnce succeeds
+        let sub: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "diag-proj",
+                "mode": "cmd",
+                "command": "echo remote-ok",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub["status"], "awaiting_approval");
+        let job_id = sub["job_id"].as_str().unwrap().to_owned();
+
+        let poll_resp = poll_task.await.unwrap();
+        assert_eq!(poll_resp.status(), 200);
+        let poll_body: Value = poll_resp.json().await.unwrap();
+        let approval_id = poll_body["pending_approvals"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Missing CSRF header -> 403
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/approvals/{approval_id}/decide"
+                ))
+                .header(COOKIE, &cookie_pair)
+                .json(&json!({"decision": "allow_once"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // Cross-site header -> 403
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/approvals/{approval_id}/decide"
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .header("sec-fetch-site", "cross-site")
+                .json(&json!({"decision": "allow_once"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // Valid CSRF + cookie -> 200
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/approvals/{approval_id}/decide"
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .json(&json!({"decision": "allow_once"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        // Agent exec long-poll observes completion
+        let done: Value = client
+            .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=10000"))
+            .bearer_auth(&tok.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(done["status"], "completed");
+        assert!(done["stdout"].as_str().unwrap().contains("remote-ok"));
+
+        // 6) PIN enforcement on Always / unsandboxed remote approval; Deny never requires PIN
+        controller.set_remote_approval_pin("246810").unwrap();
+        let high_sub: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "diag-proj",
+                "mode": "cmd",
+                "command": "echo unsandboxed-check",
+                "unsandboxed": true,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(high_sub["status"], "awaiting_approval");
+        let high_approval_id = controller.snapshot().pending_approvals[0].id.clone();
+
+        // Approving without PIN -> 403 pin_required
+        let no_pin = client
+            .post(format!(
+                "{origin}/approval/api/approvals/{high_approval_id}/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({"decision": "allow_once"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_pin.status(), 403);
+        let no_pin_body: Value = no_pin.json().await.unwrap();
+        assert_eq!(no_pin_body["error"], "pin_required");
+
+        // Wrong PIN -> 403 pin_invalid
+        let bad_pin = client
+            .post(format!(
+                "{origin}/approval/api/approvals/{high_approval_id}/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({"decision": "allow_once", "pin": "000000"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_pin.status(), 403);
+        let bad_pin_body: Value = bad_pin.json().await.unwrap();
+        assert_eq!(bad_pin_body["error"], "pin_invalid");
+
+        // Deny without PIN -> 200 immediately
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/approvals/{high_approval_id}/decide"
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .json(&json!({"decision": "deny"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+
+        // 7) L1 remote emergency disable disables the Muse token immediately
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/tokens/{}/disable",
+                    tok.token.id
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{origin}/agent/v1/roots"))
+                .bearer_auth(&tok.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn timed_auto_approve_tiers_hard_floor_and_memory_only() {
+        use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::core::exec_runtime::TimedGrantTier;
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let proj = home.join("files/ops-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        let tok = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "ops-muse".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: true,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // Reject duration > 24h
+        assert!(
+            controller
+                .grant_timed_auto_approve(&tok.token.id, TimedGrantTier::Full, 24 * 3600 + 1)
+                .is_err()
+        );
+
+        // 1) Tier 2 (Sandbox): auto-approves sandboxed Session cmd, still prompts on unsandboxed
+        controller
+            .grant_timed_auto_approve(&tok.token.id, TimedGrantTier::Sandbox, 900)
+            .unwrap();
+        let s_res: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "ops-proj",
+                "mode": "cmd",
+                "command": "echo tier2-ok",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_ne!(s_res["status"], "awaiting_approval");
+
+        let unsand_res: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "ops-proj",
+                "mode": "cmd",
+                "command": "echo need-prompt",
+                "unsandboxed": true,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unsand_res["status"], "awaiting_approval");
+        let pending_id = controller.snapshot().pending_approvals[0].id.clone();
+        controller
+            .resolve_exec_approval(&pending_id, ApprovalDecision::Deny)
+            .unwrap();
+
+        // Tier 2 (Sandbox) still requires manual approval for obfuscated_command
+        let obf_tier2: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "ops-proj",
+                "mode": "powershell",
+                "command": "powershell -enc ZQBjAGgAbwAgADEA",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(obf_tier2["status"], "awaiting_approval");
+        let obf_id = controller.snapshot().pending_approvals[0].id.clone();
+        controller
+            .resolve_exec_approval(&obf_id, ApprovalDecision::Deny)
+            .unwrap();
+
+        // 2) Tier 3 (Full): auto-approves unsandboxed & high-risk commands without prompting
+        controller
+            .grant_timed_auto_approve(&tok.token.id, TimedGrantTier::Full, 900)
+            .unwrap();
+        let full_res: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "ops-proj",
+                "mode": "cmd",
+                "command": "echo tier3-ok",
+                "unsandboxed": true,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_ne!(full_res["status"], "awaiting_approval");
+
+        let obf_res: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "ops-proj",
+                "mode": "powershell",
+                "command": "powershell -enc ZQBjAGgAbwAgADEA",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_ne!(obf_res["status"], "awaiting_approval");
+
+        // 3) Pause / restart clears all timed grants (memory-only)
+        controller.shutdown().await;
+        drop(controller);
+
+        let reopened = ServiceController::open_inner(profile.clone(), Some(0));
+        assert!(reopened.snapshot().timed_grants.is_empty());
+        reopened.shutdown().await;
+        drop(reopened);
         std::fs::remove_dir_all(home).unwrap();
     }
 }

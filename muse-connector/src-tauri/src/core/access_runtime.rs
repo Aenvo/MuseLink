@@ -212,6 +212,7 @@ impl AccessRuntime {
                 "token",
                 LEGACY_AGENT_TOKEN_FILE,
                 AGENT_TOKENS_FILE,
+                super::remote_approval::REMOTE_APPROVAL_FILE,
                 "desktop-state.json",
                 "file-access.json",
                 "file-name-index.json",
@@ -614,6 +615,33 @@ impl AccessRuntime {
             self.invalidate_search(&mut active);
         }
         Ok(self.build_token_view(active.policy.as_ref(), &updated_record, global_exec_enabled))
+    }
+
+    /// L1 紧急停用单个 Muse 专用令牌（不修改其目录或能力范围，仅立即设为禁用）。
+    pub(crate) fn disable_agent_token_only(&self, id: &str) -> Result<Option<String>, String> {
+        let _requests = self.legacy_requests.write().unwrap();
+        let mut active = self.active.write().unwrap();
+        let mut next = active.tokens.clone();
+        let Some(entry) = next.iter_mut().find(|item| item.record.id == id) else {
+            return Err("未找到指定的 Muse 专用令牌".into());
+        };
+        let label = entry
+            .record
+            .muse_name
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!entry.record.note.is_empty()).then(|| entry.record.note.clone()))
+            .unwrap_or_else(|| entry.record.id.clone());
+        if !entry.record.enabled {
+            return Ok(None);
+        }
+        entry.record.enabled = false;
+        agent_tokens::save_store(&self.agent_tokens_path, &next)
+            .map_err(|_| "无法停用该 Muse 专用令牌，原配置仍有效".to_string())?;
+        active.tokens = next;
+        active.tokens_version = active.tokens_version.wrapping_add(1);
+        self.invalidate_search(&mut active);
+        Ok(Some(label))
     }
 
     pub(crate) fn rotate_agent_token(

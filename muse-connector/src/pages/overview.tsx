@@ -6,21 +6,24 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Notice, type Confirmation } from "@/components/feedback";
+import { publicAddress } from "@/lib/setup-progress";
 import { formatBytes, formatTime, providerLabels, type BridgeModel } from "@/lib/use-bridge";
 const RequestTrend = lazy(() => import("@/components/request-trend"));
 
-export default function Overview({ bridge, confirm, guideVisible, guiding, onStartGuide, onOpenConnection, onTestPublicConnection }: {
+export default function Overview({ bridge, confirm, guideVisible, guiding, onStartGuide, onOpenConnection, onOpenRemoteApproval, onTestPublicConnection }: {
   bridge: BridgeModel;
   confirm: (value: Confirmation) => void;
   guideVisible: boolean;
   guiding: boolean;
   onStartGuide: () => void;
   onOpenConnection: () => void;
+  onOpenRemoteApproval: () => void;
   onTestPublicConnection: () => void;
 }) {
   const { language, t } = useLanguage();
   const { snapshot: s, run, busy, legacy } = bridge;
   const [copied, setCopied] = useState(false);
+  const [copiedApproval, setCopiedApproval] = useState(false);
   if (!s) return null;
   if (s.fresh_setup) return guiding ? null : <Card>
     <CardHeader><CardTitle>{t("首次配置")}</CardTitle><CardDescription>{t("选择 Muse 的文件管理方式。")}</CardDescription></CardHeader>
@@ -78,6 +81,67 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, onSta
         {!guiding ? <div className="flex flex-wrap gap-3"><Button variant="outline" size="sm" disabled={!!busy || development || !s.status.api_up || !s.status.funnel_up || !s.status.url || (!s.agent_ready && !(s.legacy_api_enabled && s.initialized))} onClick={onTestPublicConnection}><ShieldCheck data-icon="inline-start" />{tailnetOnly ? t("测试 Tailnet 连接") : t("测试公网健康")}</Button><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void bridge.refresh()}><RefreshCw data-icon="inline-start" />{t("刷新状态")}</Button></div> : null}
       </CardContent>
     </Card>
+    {s.exec_supported && !guiding ? (
+      s.exec_enabled && s.remote_approval.enabled ? (
+        (() => {
+          const origin = publicAddress(s);
+          const approvalUrl = origin
+            ? `${origin.replace(/\/+$/, "")}/approval`
+            : development && s.status.api_up
+              ? `http://127.0.0.1:${s.status.api_port}/approval`
+              : null;
+          return (
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("远程审批")}</CardTitle>
+                <CardDescription>{t("我的远程审批网址")}</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-5">
+                {approvalUrl ? (
+                  <div className="flex min-w-0 items-center gap-3">
+                    <code className="flex min-h-10 min-w-0 flex-1 items-center select-text break-all rounded-md border border-input bg-transparent px-3 py-2 text-sm font-normal">
+                      {approvalUrl}
+                    </code>
+                    <Button
+                      variant="outline"
+                      aria-label={t("复制远程审批网址")}
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(approvalUrl);
+                          setCopiedApproval(true);
+                          setTimeout(() => setCopiedApproval(false), 1800);
+                        } catch {
+                          bridge.setError(t("复制地址失败，请选择地址后手动复制。"));
+                        }
+                      }}
+                    >
+                      {copiedApproval ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+                      {copiedApproval ? t("已复制") : t("复制")}
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-muted-foreground">{t("开启连接后将在此显示远程审批入口地址。")}</p>
+                )}
+                <p className="text-caption text-muted-foreground">
+                  {t("已匹配 {0} 台设备 · 当前在线（{1}）", s.remote_approval.devices.length, s.remote_approval.active_clients)}
+                </p>
+              </CardContent>
+            </Card>
+          );
+        })()
+      ) : (
+        <Card>
+          <CardContent className="flex flex-col items-start gap-5">
+            <p className="text-caption text-muted-foreground">
+              {t("开启后可授权 Muse 在本机执行命令，并支持跨设备远程审批。")}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={onOpenRemoteApproval}>
+              {t("前往文件权限页")}
+            </Button>
+          </CardContent>
+        </Card>
+      )
+    ) : null}
     <Card><CardHeader><CardTitle>{t("本次会话的文件活动")}</CardTitle><CardDescription>{t("统计目录列表、读取、写入和新建目录，包含失败请求，不含健康探测。")}</CardDescription></CardHeader><CardContent className="flex flex-col gap-5">
       <dl className="metric-grid">{[[t("文件请求"), stats.total.toLocaleString(language)], [t("鉴权失败"), stats.auth_failures.toLocaleString(language)], [t("读取"), formatBytes(stats.read_bytes)], [t("写入"), formatBytes(stats.written_bytes)]].map(([label, value]) => <div key={label}><dt className="text-caption text-muted-foreground">{label}</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{value}</dd></div>)}</dl>
       <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-caption text-muted-foreground">{t("最近 15 分钟 · 实线请求，虚线错误")}</span><Badge variant="outline">{t("文件请求错误率 {0}", errorRate)}</Badge></div>
