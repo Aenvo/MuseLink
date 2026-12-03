@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-03
+
 ### 新增功能
 - **跨设备远程命令审批控制台**：在 Windows「文件权限」按需开启后，可通过另一台电脑或手机浏览器打开独立的 `/approval` 审批台确认命令，支持「远程优先 / 仅远程 / 双端提醒」弹窗路由、3 分钟一次性配对码与可选独立审批 PIN，避免远程排障时只在本机抢焦点弹窗。
   - 复用既有 HTTPS 隧道（兼容 Tailscale Serve 仅内网、Tailscale Funnel 与 Cloudflare 命名隧道）挂载 `/approval`，默认关闭并返回 404；拒绝携带 `Authorization` 头的请求，仅使用独立 `HttpOnly; SameSite=Strict` 会话 Cookie（`mas_`）与 `X-MuseLink-CSRF` 防跨站校验，磁盘文件 `remote-approval.json` 仅存加盐哈希与 10 万次迭代 PIN 哈希（纳入敏感路径保护与 `mas_` 日志脱敏）。

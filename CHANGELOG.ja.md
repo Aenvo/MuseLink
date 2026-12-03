@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-03
+
 ### 新機能
 - **クロスデバイス リモートコマンド承認コンソール**：Windows の「ファイル権限」で有効化すると、別の PC やスマートフォンのブラウザーから独立した `/approval` 画面でコマンドを承認でき、「リモート優先 / リモートのみ / 両方同時通知」のルーティング、3 分間有効なワンタイムペアリングコード、任意の独立承認 PIN に対応しました。
   - 既存の HTTPS トンネル（Tailscale Serve の Tailnet 限定・Tailscale Funnel・Cloudflare 名前付きトンネル）上に `/approval` をマウントし、既定はオフ（404）です。`Authorization` ヘッダー付きリクエストを拒否して Muse `agent-token` と完全分離し、`HttpOnly; SameSite=Strict` セッション Cookie（`mas_`）と `X-MuseLink-CSRF` で保護します。`remote-approval.json` にはソルト付きハッシュと 10 万回反復 PIN ハッシュのみ保存します（機密パス保護および `mas_` ログ伏せ字対象）。

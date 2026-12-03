@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-03
+
 ### Added
 - **Cross-device remote command approval console**: Optionally enable `/approval` under Windows **File Access** to approve commands from another computer or phone browser, with **Remote preferred / Remote only / Notify both** popup routing, 3-minute one-time pairing codes, and an optional independent approval PIN so remote troubleshooting no longer pops up only on the target PC.
   - Mounts `/approval` on the existing HTTPS tunnel (compatible with Tailscale Serve Tailnet-only, Tailscale Funnel, and Cloudflare Named Tunnels), disabled by default (returns 404). Strictly isolated from Muse `agent-token` (`Authorization` headers rejected), using `HttpOnly; SameSite=Strict` session cookies (`mas_`) + `X-MuseLink-CSRF` validation; `remote-approval.json` stores only salted hashes and 100k-round PIN hashes (protected from agent access and redacted in logs).

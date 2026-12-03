@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-03
+
 ### 추가됨
 - **크로스 디바이스 원격 명령 승인 콘솔**: Windows의 **파일 권한**에서 선택적으로 활성화하면 다른 PC나 모바일 브라우저의 독립된 `/approval` 콘솔에서 명령을 승인할 수 있으며, **원격 우선 / 원격 전용 / 양쪽 동시 알림** 팝업 라우팅, 3분 일회용 페어링 코드, 선택적 독립 승인 PIN을 지원합니다.
   - 기존 HTTPS 터널(Tailscale Serve 사설망 전용, Tailscale Funnel, Cloudflare 네임드 터널 호환)에 `/approval`을 마운트하며 기본값은 비활성화(404)입니다. `Authorization` 헤더를 거부해 Muse `agent-token`과 완전히 격리하고, `HttpOnly; SameSite=Strict` 세션 쿠키(`mas_`)와 `X-MuseLink-CSRF` 검증을 적용하며, `remote-approval.json`에는 솔트 해시와 10만 회 반복 PIN 해시만 저장합니다(민감 경로 보호 및 `mas_` 로그 마스킹 적용).

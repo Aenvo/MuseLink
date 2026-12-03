@@ -1,6 +1,6 @@
 [package]
 name = "muse-connector"
-version = "0.4.1"
+version = "0.5.0"
 description = "MuseLink remotely connects multiple Muses to authorized files across Windows, Linux, and macOS devices with per-Muse tokens, folder-tree scoping, and optional Windows sandboxed commands."
 license = "MIT"
 repository = "https://github.com/Aenvo/MuseLink"
