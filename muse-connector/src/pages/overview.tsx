@@ -10,11 +10,12 @@ import { publicAddress } from "@/lib/setup-progress";
 import { formatBytes, formatTime, providerLabels, type BridgeModel } from "@/lib/use-bridge";
 const RequestTrend = lazy(() => import("@/components/request-trend"));
 
-export default function Overview({ bridge, confirm, guideVisible, guiding, onStartGuide, onOpenConnection, onOpenRemoteApproval, onTestPublicConnection }: {
+export default function Overview({ bridge, confirm, guideVisible, guiding, guideCanContinue, onStartGuide, onOpenConnection, onOpenRemoteApproval, onTestPublicConnection }: {
   bridge: BridgeModel;
   confirm: (value: Confirmation) => void;
   guideVisible: boolean;
   guiding: boolean;
+  guideCanContinue: boolean;
   onStartGuide: () => void;
   onOpenConnection: () => void;
   onOpenRemoteApproval: () => void;
@@ -27,7 +28,7 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, onSta
   if (!s) return null;
   if (s.fresh_setup) return guiding ? null : <Card>
     <CardHeader><CardTitle>{t("首次配置")}</CardTitle><CardDescription>{t("选择 Muse 的文件管理方式。")}</CardDescription></CardHeader>
-    {!guideVisible ? <CardFooter><Button size="sm" onClick={onStartGuide}>{t("开始指引")}</Button></CardFooter> : null}
+    {!guideVisible ? <CardFooter><Button size="sm" onClick={onStartGuide}>{guideCanContinue ? t("继续指引") : t("开始指引")}</Button></CardFooter> : null}
   </Card>;
   const accessCard = guiding ? null : <Card>
     <CardHeader><CardTitle>{t("本机文件授权已保存")}</CardTitle><CardDescription>

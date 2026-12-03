@@ -55,7 +55,9 @@ export default function Connection({
   bridge,
   deviceName,
   confirm,
+  guideVisible,
   guiding,
+  guideCanContinue,
   onDirtyChange,
   onStartGuide,
   onCollapseGuide,
@@ -63,7 +65,9 @@ export default function Connection({
   bridge: BridgeModel;
   deviceName: DeviceNameModel;
   confirm: (value: Confirmation) => void;
+  guideVisible: boolean;
   guiding: boolean;
+  guideCanContinue: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onStartGuide: () => void;
   onCollapseGuide: () => void;
@@ -139,8 +143,8 @@ export default function Connection({
     <Card>
       <CardContent className="flex items-center justify-between gap-4">
         <CardTitle>{t("指引")}</CardTitle>
-        <Button size="sm" variant={guiding ? "outline" : "default"} onClick={guiding ? onCollapseGuide : onStartGuide}>
-          {guiding ? t("收起指引") : t("开始指引")}
+        <Button size="sm" variant={guideVisible ? "outline" : "default"} onClick={guideVisible ? onCollapseGuide : onStartGuide}>
+          {guideVisible ? t("收起指引") : guideCanContinue ? t("继续指引") : t("开始指引")}
         </Button>
       </CardContent>
     </Card>

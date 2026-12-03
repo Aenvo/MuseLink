@@ -58,7 +58,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const [connectionDirty, setConnectionDirty] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ page: string; target: string } | null>(null);
-  const [guideOverride, setGuideMode] = useState<"collapsed" | "expanded" | null>(null);
+  const [guideOverride, setGuideMode] = useState<"hidden" | "collapsed" | "expanded" | null>(null);
   const [guideSpace, setGuideSpace] = useState(0);
   const [guideActivation, setGuideActivation] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -77,7 +77,14 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const clearGuideTestError = useRef(false);
   const storageKey = s ? setupStorageKey(s) : "";
   const useLegacyGuide = s?.profile === "production" && s.initialized;
-  const resumeGuide = useMemo(() => !!storageKey && shouldResumeGuide(storageKey, useLegacyGuide), [storageKey, useLegacyGuide]);
+  const museEverConnected = Boolean(
+    s && !s.fresh_setup && s.agent_ready && s.connection_configured
+      && (s.agent_tokens.some((tok) => Boolean(tok.last_used_at || tok.muse_name)) || Boolean(s.stats.file_activity.last_request)),
+  );
+  const resumeGuide = useMemo(
+    () => !!storageKey && !museEverConnected && shouldResumeGuide(storageKey, useLegacyGuide),
+    [storageKey, useLegacyGuide, museEverConnected],
+  );
   const guideMode = guideOverride ?? (resumeGuide ? "collapsed" : "hidden");
   const guideVisible = guideMode !== "hidden";
   const guiding = guideMode === "expanded";
@@ -92,7 +99,20 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
       // 浏览器存储不可用时仍保留本次会话的进度。
     }
   }, [storageKey, useLegacyGuide]);
+  useEffect(() => {
+    if (museEverConnected && storageKey) rememberGuide(false);
+  }, [museEverConnected, storageKey, rememberGuide]);
+  const dismissGuide = useCallback(() => {
+    setGuideMode("hidden");
+    rememberGuide(false);
+  }, [rememberGuide]);
+  const handleGuideProgress = useCallback((inProgress: boolean) => {
+    rememberGuide(inProgress && !museEverConnected);
+  }, [rememberGuide, museEverConnected]);
   const verified = !!storageKey && readSetupVerification(storageKey + ":agent")?.read === true;
+  const guideCompleted = verified || museEverConnected;
+  const hasPartialSetup = Boolean(s && (s.access_configured || s.agent_ready || s.connection_configured));
+  const guideCanContinue = !guideCompleted && (guideOverride === "hidden" || hasPartialSetup);
   const deviceName = useDeviceName(bridge, verified || (!guiding && page === "connection" && !!s?.agent_ready && !!s.desktop.device_name), (name, copy, pending) => {
     if (!pending) { toast.success(t("设备名称已保存")); return; }
     toast(t("本机已改名为「{0}」", name), {
@@ -297,8 +317,8 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
           {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</Notice> : null}
           {s?.log_errors?.length ? <Notice title={t("日志未能完整保存")} error>{s.log_errors.map(diagnostic).join(" · ")}</Notice> : null}
           {s ? <>
-            <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onOpenRemoteApproval={() => navigate("roots", "exec-and-remote-approval")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>
-            {visited.has("connection") ? <TabsContent value="connection" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Connection bridge={bridge} deviceName={deviceName} confirm={confirm} guiding={guiding} onDirtyChange={setConnectionDirty} onStartGuide={expandGuide} onCollapseGuide={() => setGuideMode("collapsed")} /></Suspense></TabsContent> : null}
+            <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} guideCanContinue={guideCanContinue} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onOpenRemoteApproval={() => navigate("roots", "exec-and-remote-approval")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>
+            {visited.has("connection") ? <TabsContent value="connection" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Connection bridge={bridge} deviceName={deviceName} confirm={confirm} guideVisible={guideVisible} guiding={guiding} guideCanContinue={guideCanContinue} onDirtyChange={setConnectionDirty} onStartGuide={expandGuide} onCollapseGuide={dismissGuide} /></Suspense></TabsContent> : null}
             <TabsContent value="roots">{page === "roots" ? <Suspense fallback={loadingPage}><Roots bridge={bridge} guided={guideVisible && !hasFileGrant(s.file_access)} guiding={guiding} onAccessSaved={expandGuide} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} /></Suspense> : null}</TabsContent>
             {visited.has("logs") ? <TabsContent value="logs" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Logs key={s.run_id} bridge={bridge} selected={page === "logs"} /></Suspense></TabsContent> : null}
             {visited.has("settings") ? <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Settings bridge={bridge} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} /></Suspense></TabsContent> : null}
@@ -316,7 +336,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     {s && guideVisible ? <Suspense fallback={null}>
       <SetupGuide key={storageKey} snapshot={s} bridge={bridge} deviceName={deviceName} storageKey={storageKey} page={page} expanded={guiding} suspended={guideSuspended} activation={guideActivation}
         onExpand={expandGuide} onCollapse={() => setGuideMode("collapsed")} onNavigate={navigate}
-        onHeightChange={setGuideSpace} onProgressChange={rememberGuide} confirm={confirm} onTestPublicConnection={() => testPublicConnection(true)} />
+        onHeightChange={setGuideSpace} onProgressChange={handleGuideProgress} confirm={confirm} onTestPublicConnection={() => testPublicConnection(true)} />
     </Suspense> : null}
     {s ? <ChangelogDialog
       open={changelogModal !== null}
