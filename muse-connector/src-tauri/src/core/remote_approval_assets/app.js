@@ -1289,6 +1289,7 @@
       currentSeq = 0;
       knownPendingIds.clear();
       stopPolling();
+      closeTimedModal();
       setConnBadge("offline");
       $("pair-view").classList.remove("hidden");
       $("console-view").classList.add("hidden");
@@ -1654,6 +1655,17 @@
     closeLangMenu();
     applyStaticCopy();
     if (appState) applyState(appState);
+    if (!$("timed-modal-backdrop").classList.contains("hidden")) {
+      updateModalCopy();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    closeLangMenu();
+    if (!$("timed-modal-backdrop").classList.contains("hidden")) {
+      closeTimedModal();
+    }
   });
 
   document.addEventListener("click", (e) => {
@@ -1759,15 +1771,16 @@
 
   $("tm-tier-group").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-tier]");
-    if (!btn) return;
+    if (!btn || btn.dataset.tier === modalTier) return;
     modalTier = btn.dataset.tier;
+    $("tm-ack-checkbox").checked = false;
     updateModalCopy();
     startModalCountdownIfNeeded();
   });
 
   $("tm-preset-row").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sec]");
-    if (!btn) return;
+    if (!btn || btn.dataset.sec === modalPreset) return;
     modalPreset = btn.dataset.sec;
     updateModalCopy();
     startModalCountdownIfNeeded();

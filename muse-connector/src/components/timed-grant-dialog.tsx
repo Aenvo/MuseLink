@@ -147,7 +147,11 @@ export default function TimedGrantDialog({
             <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-segmented-bg p-1">
               <button
                 type="button"
-                onClick={() => setTier("sandbox")}
+                onClick={() => {
+                  if (tier === "sandbox") return;
+                  setTier("sandbox");
+                  setAcknowledged(false);
+                }}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   !isFull
                     ? "border border-border bg-accent text-foreground"
@@ -158,7 +162,11 @@ export default function TimedGrantDialog({
               </button>
               <button
                 type="button"
-                onClick={() => setTier("full")}
+                onClick={() => {
+                  if (tier === "full") return;
+                  setTier("full");
+                  setAcknowledged(false);
+                }}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   isFull
                     ? "border border-border bg-accent text-foreground"
