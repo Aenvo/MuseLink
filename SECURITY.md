@@ -8,12 +8,19 @@ Security updates are provided for the latest released version.
 
 | 版本 / Version | 是否支持 / Supported |
 | --- | --- |
-| `0.2.x`（最新 / Latest） | ✅ |
-| `< 0.2.0` | ❌ |
+| `0.5.x`（最新 / Latest） | ✅ |
+| `< 0.5.0` | ❌ |
+
+## 安全架构摘要 / Security Architecture Summary
+
+- **按暴露面可选零公网暴露 / Exposure-aware endpoints**: 支持仅 Tailnet 内网可达的 Tailscale Serve，以及需令牌鉴权的 Tailscale Funnel / Cloudflare 命名隧道。
+- **文件句柄与敏感路径防护 / OS-handle & sensitive-path protection**: 读写均经打开后的 OS 内核句柄复核，默认屏蔽私钥、凭证目录、浏览器凭据库及 `remote-approval.json`。
+- **带外隔离远程审批 / Out-of-band remote approval (`/approval`)**: 默认关闭（404）；拒绝 `Authorization` 头，使 Muse `mfa_` 令牌与审批台 `HttpOnly; SameSite=Strict` 会话 Cookie（`mas_`）严格双向隔离；配对码仅存内存 3 分钟单次有效，所有写请求校验 `X-MuseLink-CSRF` + 同源头，支持 100,000 次迭代加盐独立 PIN 锁与 L1 令牌紧急停用，严禁远程扩大本机授权目录。
+- **零持久化限时免审批 / Memory-only timed auto-approve**: 按单令牌隔离、最长 24 小时封顶、仅存内存，重启/暂停/停用立即清空，全程审计。
 
 ## 报告安全漏洞 / Reporting a Vulnerability
 
-**请勿通过公开 GitHub Issue 披露安全漏洞**，尤其是涉及权限边界绕过、路径逃逸、写受限沙箱绕过、令牌泄露或本地提权的问题。
+**请勿通过公开 GitHub Issue 披露安全漏洞**，尤其是涉及权限边界绕过、路径逃逸、写受限沙箱绕过、远程审批会话/CSRF 绕过、令牌泄露或本地提权的问题。
 
 请通过以下方式私下提交：
 
@@ -21,15 +28,15 @@ Security updates are provided for the latest released version.
 
 提交报告时，请尽量提供：
 
-1. 受影响的 MuseLink 版本与 Windows 系统版本。
+1. 受影响的 MuseLink 版本与操作系统版本（Windows / Linux / macOS）。
 2. 最小复现步骤、触发条件与预期/实际行为。
-3. 请先脱敏真实令牌（`mfa_*`）、公网隧道域名与个人文件路径。
+3. 请先脱敏真实令牌（`mfa_*`）、远程审批会话（`mas_*`）、隧道域名与个人文件路径。
 
 收到报告后会尽快确认并在修复发布后协调公开说明。
 
 ---
 
-**Please do not disclose security vulnerabilities in public GitHub Issues**, especially issues involving file access scope bypasses, symlink/junction escapes, write-restricted sandbox escapes, token exposure, or local privilege escalation.
+**Please do not disclose security vulnerabilities in public GitHub Issues**, especially issues involving file access scope bypasses, symlink/junction escapes, write-restricted sandbox escapes, remote approval session/CSRF bypasses, token exposure, or local privilege escalation.
 
 Please report vulnerabilities privately via:
 
@@ -37,8 +44,8 @@ Please report vulnerabilities privately via:
 
 When submitting a report, please include:
 
-1. Affected MuseLink version and Windows OS version.
+1. Affected MuseLink version and OS version (Windows / Linux / macOS).
 2. Minimal reproduction steps, prerequisites, and expected vs. actual behavior.
-3. Redacted logs only — never include real `mfa_*` tokens, private tunnel hostnames, or sensitive personal paths.
+3. Redacted logs only — never include real `mfa_*` tokens, `mas_*` approval cookies, private tunnel hostnames, or sensitive personal paths.
 
 We will acknowledge your report as soon as possible and coordinate disclosure once a fix is released.
