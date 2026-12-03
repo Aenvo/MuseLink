@@ -3857,6 +3857,19 @@ mod tests {
             .unwrap();
         assert_eq!(status_b["status"], "awaiting_approval");
 
+        // Wait for Token A's cancelled worker thread & child process to release Windows handles before removing `home`.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while controller
+                .exec
+                .get_job_for(&tok_a.token.id, &job_a)
+                .is_some_and(|job| job.duration_ms.is_none())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+
         controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
@@ -4378,6 +4391,25 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(obf_res["status"], "awaiting_approval");
+
+        // Wait for spawned cmd/powershell jobs to release Windows directory handles before cleanup.
+        let launched_jobs = [
+            s_res["job_id"].as_str().unwrap().to_owned(),
+            full_res["job_id"].as_str().unwrap().to_owned(),
+            obf_res["job_id"].as_str().unwrap().to_owned(),
+        ];
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while launched_jobs.iter().any(|job_id| {
+                controller
+                    .exec
+                    .get_job_for(&tok.token.id, job_id)
+                    .is_some_and(|job| job.duration_ms.is_none())
+            }) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
 
         // 3) Pause / restart clears all timed grants (memory-only)
         controller.shutdown().await;
