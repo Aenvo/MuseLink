@@ -4331,15 +4331,17 @@ mod tests {
             .resolve_exec_approval(&pending_id, ApprovalDecision::Deny)
             .unwrap();
 
-        // Tier 2 (Sandbox) still requires manual approval for obfuscated_command
+        // Tier 2 (Sandbox) still requires manual approval for obfuscated_command.
+        // Use a benign `cmd` echo containing `-enc` instead of spawning real `powershell -enc`,
+        // so Windows AV/HIPS (e.g. Huorong) never flags `cargo test` as suspicious PowerShell.
         let obf_tier2: Value = client
             .post(format!("{origin}/agent/v1/exec"))
             .bearer_auth(&tok.secret)
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "powershell",
-                "command": "powershell -enc ZQBjAGgAbwAgADEA",
+                "mode": "cmd",
+                "command": "echo -enc benign-fixture",
             }))
             .send()
             .await
@@ -4348,9 +4350,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(obf_tier2["status"], "awaiting_approval");
-        let obf_id = controller.snapshot().pending_approvals[0].id.clone();
+        let pending_obf = controller.snapshot().pending_approvals[0].clone();
+        assert!(pending_obf.risk_tags.contains(&"obfuscated_command"));
         controller
-            .resolve_exec_approval(&obf_id, ApprovalDecision::Deny)
+            .resolve_exec_approval(&pending_obf.id, ApprovalDecision::Deny)
             .unwrap();
 
         // 2) Tier 3 (Full): auto-approves unsandboxed & high-risk commands without prompting
@@ -4381,8 +4384,8 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "powershell",
-                "command": "powershell -enc ZQBjAGgAbwAgADEA",
+                "mode": "cmd",
+                "command": "echo -enc benign-fixture",
             }))
             .send()
             .await
@@ -4392,7 +4395,7 @@ mod tests {
             .unwrap();
         assert_ne!(obf_res["status"], "awaiting_approval");
 
-        // Wait for spawned cmd/powershell jobs to release Windows directory handles before cleanup.
+        // Wait for spawned cmd jobs to release Windows directory handles before cleanup.
         let launched_jobs = [
             s_res["job_id"].as_str().unwrap().to_owned(),
             full_res["job_id"].as_str().unwrap().to_owned(),
