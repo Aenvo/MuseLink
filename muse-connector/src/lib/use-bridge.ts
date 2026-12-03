@@ -105,6 +105,7 @@ export interface SessionGrantView {
   token_label: string;
   workspace_path: string;
   expires_at_ms: number;
+  expired?: boolean;
 }
 export interface TimedGrantView {
   grant_id: string;
@@ -128,6 +129,8 @@ export interface RecentExecView {
   exit_code: number | null;
   approval_source: string;
   actor: string | null;
+  created_at?: string | null;
+  expired_at?: string | null;
   updated_at: string;
 }
 export type RemoteDeviceIcon = "phone" | "computer";

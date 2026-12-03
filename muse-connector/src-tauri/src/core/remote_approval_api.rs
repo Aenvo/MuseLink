@@ -283,10 +283,6 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
     let Some(device) = auth else {
         return json!({
             "authenticated": false,
-            "host_name": host_name,
-            "language": language,
-            "exposure": exposure,
-            "mode": remote_snap.as_ref().map(|s| s.mode),
         });
     };
 
@@ -543,19 +539,22 @@ async fn api_pair(State(state): State<ApiState>, req: Request) -> Response {
         Err(PairError::Disabled) => {
             json_response(StatusCode::NOT_FOUND, json!({"error": "not found"}))
         }
-        Err(PairError::Locked) => {
+        Err(PairError::Locked(retry_after_sec)) => {
             record_audit(
                 &state,
                 "POST",
                 "/approval/api/pair",
                 false,
-                Some("pairing_locked".into()),
+                Some(format!("pairing_locked:{retry_after_sec}s")),
                 429,
                 None,
             );
             json_response(
                 StatusCode::TOO_MANY_REQUESTS,
-                json!({"error": "pairing_locked"}),
+                json!({
+                    "error": "pairing_locked",
+                    "retry_after_sec": retry_after_sec,
+                }),
             )
         }
         Err(PairError::InvalidCode) => {
@@ -636,7 +635,7 @@ async fn api_logout(State(state): State<ApiState>, req: Request) -> Response {
 
 #[derive(Deserialize)]
 struct DecideRequest {
-    decision: ApprovalDecision,
+    decision: String,
     #[serde(default)]
     pin: Option<String>,
 }
@@ -670,14 +669,37 @@ async fn api_decide_approval(
         Ok(p) => p,
         Err(resp) => return resp,
     };
+    let decision = match payload.decision.as_str() {
+        "deny" => ApprovalDecision::Deny,
+        "allow_once" => ApprovalDecision::AllowOnce,
+        "allow_session" => ApprovalDecision::AllowSession,
+        _ => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "invalid_decision",
+                    "allowed": ["deny", "allow_once", "allow_session"],
+                }),
+            );
+        }
+    };
     let Some(exec) = state.exec() else {
         return json_response(StatusCode::NOT_FOUND, json!({"error": "exec_unavailable"}));
     };
     let remote = state.remote_approval().unwrap();
     let actor_label = format!("remote_web:{}:{}", device.device_id, device.label);
 
-    if payload.decision != ApprovalDecision::Deny {
+    if decision != ApprovalDecision::Deny {
         let Some((risk, sandboxed)) = exec.approval_risk(&id) else {
+            record_audit(
+                &state,
+                "POST",
+                "/approval/api/approvals/decide",
+                true,
+                Some(format!("rejected:{id}")),
+                404,
+                Some(actor_label),
+            );
             return json_response(
                 StatusCode::NOT_FOUND,
                 json!({"error": "approval_not_found"}),
@@ -707,13 +729,22 @@ async fn api_decide_approval(
         device_id: device.device_id.clone(),
         label: device.label.clone(),
     };
-    let resolved = match exec.resolve_approval_by(&id, payload.decision, actor) {
+    let resolved = match exec.resolve_approval_by(&id, decision, actor) {
         Ok(v) => v,
         Err(msg) => {
             return json_response(StatusCode::TOO_MANY_REQUESTS, json!({"error": msg}));
         }
     };
     if !resolved {
+        record_audit(
+            &state,
+            "POST",
+            "/approval/api/approvals/decide",
+            true,
+            Some(format!("rejected:{id}")),
+            404,
+            Some(actor_label),
+        );
         return json_response(
             StatusCode::NOT_FOUND,
             json!({"error": "approval_not_found"}),
@@ -724,7 +755,7 @@ async fn api_decide_approval(
         "POST",
         "/approval/api/approvals/decide",
         true,
-        Some(format!("{id}:{:?}", payload.decision)),
+        Some(format!("{id}:{decision:?}")),
         200,
         Some(actor_label),
     );

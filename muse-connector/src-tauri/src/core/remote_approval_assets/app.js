@@ -97,12 +97,16 @@
       tmAckFull: "我已充分理解 {0}，并愿意自行承担后果",
       tmAckSandbox: "我已了解沙箱免审批范围，确认开启",
       tmPinLabel: "高风险确认密码",
+      tmLongConfirmLabel: "超过 4 小时的完全放行需二次确认：请输入时长数字「{0}」",
+      tmLongConfirmPlaceholder: "输入 {0}",
       tmCancel: "取消",
       tmConfirm: "确认开启",
       tmConfirmCountdown: "确认（{0}s）",
       tmNoExecToken: "暂无具备命令执行权限的已启用 Muse 令牌",
+      sessionExpired: "已过期",
+      btnDismiss: "清除",
       errInvalidCode: "配对码无效或已过期，请在目标电脑重新生成。",
-      errPairingLocked: "连续尝试失败过多，配对已锁定 60 秒且原配对码已作废。",
+      errPairingLocked: "连续尝试失败过多，配对已锁定（剩余 {0} 秒）且原配对码已作废。",
       errRateLimited: "请求过于频繁，请稍后再试。",
       errDeviceLimit: "已达最大绑定设备数量（16 台），请先在目标电脑移除旧设备。",
       errPinRequired: "此高风险操作需要输入高风险确认密码。",
@@ -242,12 +246,16 @@
       tmAckFull: "I fully understand the {0} and accept all consequences",
       tmAckSandbox: "I understand the sandbox auto-approve scope and confirm",
       tmPinLabel: "High-Risk Confirmation Password",
+      tmLongConfirmLabel: "Full auto-approve over 4h requires confirmation: type \"{0}\"",
+      tmLongConfirmPlaceholder: "Type {0}",
       tmCancel: "Cancel",
       tmConfirm: "Confirm",
       tmConfirmCountdown: "Confirm ({0}s)",
       tmNoExecToken: "No enabled Muse token with command execution permission",
+      sessionExpired: "Expired",
+      btnDismiss: "Dismiss",
       errInvalidCode: "Invalid or expired pairing code. Generate a new one on the target host.",
-      errPairingLocked: "Too many failed attempts. Pairing is locked for 60s and the code was invalidated.",
+      errPairingLocked: "Too many failed attempts. Pairing is locked ({0}s remaining) and the code was invalidated.",
       errRateLimited: "Too many requests. Please try again shortly.",
       errDeviceLimit: "Device limit (16) reached. Remove an old device on the target host first.",
       errPinRequired: "High-risk confirmation password is required.",
@@ -387,12 +395,16 @@
       tmAckFull: "{0}を十分に理解し、自己責任で有効化します",
       tmAckSandbox: "サンドボックス自動承認の範囲を理解し、有効化します",
       tmPinLabel: "高リスク確認パスワード",
+      tmLongConfirmLabel: "4 時間を超える完全許可は追加確認が必要です：時間数「{0}」を入力してください",
+      tmLongConfirmPlaceholder: "{0} を入力",
       tmCancel: "キャンセル",
       tmConfirm: "有効化",
       tmConfirmCountdown: "確認（{0}s）",
       tmNoExecToken: "コマンド実行権限を持つ有効な Muse トークンがありません",
+      sessionExpired: "期限切れ",
+      btnDismiss: "クリア",
       errInvalidCode: "ペアリングコードが無効または期限切れです。",
-      errPairingLocked: "失敗回数が上限に達しました。60 秒間ロックされコードは無効化されました。",
+      errPairingLocked: "失敗回数が上限に達しました。あと {0} 秒間ロックされコードは無効化されました。",
       errRateLimited: "リクエストが多すぎます。しばらく待ってから再試行してください。",
       errDeviceLimit: "最大登録端末数（16 台）に達しています。",
       errPinRequired: "この高リスク操作には高リスク確認パスワードが必要です。",
@@ -532,12 +544,16 @@
       tmAckFull: "{0}를 충분히 이해했으며 모든 결과를 스스로 감수합니다",
       tmAckSandbox: "샌드박스 자동 승인 범위를 이해했으며 켜기를 확인합니다",
       tmPinLabel: "고위험 확인 비밀번호",
+      tmLongConfirmLabel: "4시간 초과 전체 허용은 추가 확인이 필요합니다: 시간 숫자 \"{0}\" 입력",
+      tmLongConfirmPlaceholder: "{0} 입력",
       tmCancel: "취소",
       tmConfirm: "켜기 확인",
       tmConfirmCountdown: "확인 ({0}s)",
       tmNoExecToken: "명령 실행 권한이 있는 활성 Muse 토큰이 없습니다",
+      sessionExpired: "만료됨",
+      btnDismiss: "지우기",
       errInvalidCode: "페어링 코드가 잘못되었거나 만료되었습니다.",
-      errPairingLocked: "실패 횟수 초과로 60초간 잠겼으며 기존 코드는 폐기되었습니다.",
+      errPairingLocked: "실패 횟수 초과로 {0}초간 잠겼으며 기존 코드는 폐기되었습니다.",
       errRateLimited: "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
       errDeviceLimit: "최대 등록 기기 수(16대)에 도달했습니다.",
       errPinRequired: "이 고위험 작업에는 고위험 확인 비밀번호가 필요합니다.",
@@ -584,8 +600,21 @@
     },
   };
 
-  let lang = localStorage.getItem("ml_approval_lang") || "zh-CN";
-  let langManuallyPicked = Boolean(localStorage.getItem("ml_approval_lang"));
+  function detectBrowserLang() {
+    const candidates = Array.isArray(navigator && navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : [(navigator && navigator.language) || ""];
+    for (const item of candidates) {
+      const raw = String(item || "").toLowerCase();
+      if (raw.startsWith("zh")) return "zh-CN";
+      if (raw.startsWith("ja")) return "ja";
+      if (raw.startsWith("ko")) return "ko";
+      if (raw.startsWith("en")) return "en";
+    }
+    return "en";
+  }
+
+  let lang = localStorage.getItem("ml_approval_lang") || detectBrowserLang();
   let appState = null;
   let csrfToken = "";
   let currentSeq = 0;
@@ -595,7 +624,9 @@
   let knownPendingIds = new Set();
   let toastTimer = null;
   const RECENT_PAGE_SIZE = 5;
+  const SESSIONS_PAGE_SIZE = 5;
   let recentPage = 1;
+  let sessionsPage = 1;
 
   // Timed modal state
   let modalTier = "sandbox";
@@ -713,13 +744,13 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 4500);
   }
 
-  function errorMessage(code) {
+  function errorMessage(code, retryAfterSec) {
     const d = t();
     switch (code) {
       case "invalid_code":
         return d.errInvalidCode;
       case "pairing_locked":
-        return d.errPairingLocked;
+        return d.errPairingLocked.replace("{0}", String(retryAfterSec || 60));
       case "rate_limited":
         return d.errRateLimited;
       case "device_limit":
@@ -1146,8 +1177,11 @@
     btn.classList.toggle("hidden", list.length === 0);
 
     const container = $("sessions-list");
+    const pager = $("sessions-pagination");
     container.textContent = "";
+    if (pager) pager.textContent = "";
     if (list.length === 0) {
+      if (pager) pager.classList.add("hidden");
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = d.sessionsEmpty;
@@ -1155,7 +1189,13 @@
       return;
     }
 
-    for (const s of list) {
+    const totalPages = Math.max(1, Math.ceil(list.length / SESSIONS_PAGE_SIZE));
+    if (sessionsPage > totalPages) sessionsPage = totalPages;
+    if (sessionsPage < 1) sessionsPage = 1;
+    const start = (sessionsPage - 1) * SESSIONS_PAGE_SIZE;
+    const pageItems = list.slice(start, start + SESSIONS_PAGE_SIZE);
+
+    for (const s of pageItems) {
       const row = document.createElement("div");
       row.className = "folder-row";
 
@@ -1167,12 +1207,19 @@
       const title = document.createElement("span");
       title.className = "folder-row-primary";
       title.textContent = s.token_label;
-      const timer = document.createElement("span");
-      timer.className = "folder-row-meta";
-      timer.dataset.expiresAt = String(s.expires_at_ms);
-      timer.dataset.forceHours = "1";
-      timer.textContent = formatDuration(s.expires_at_ms - Date.now(), true);
-      top.append(title, timer);
+      if (s.expired) {
+        const expBadge = document.createElement("span");
+        expBadge.className = "pill pill-outline";
+        expBadge.textContent = d.sessionExpired;
+        top.append(title, expBadge);
+      } else {
+        const timer = document.createElement("span");
+        timer.className = "folder-row-meta";
+        timer.dataset.expiresAt = String(s.expires_at_ms);
+        timer.dataset.forceHours = "1";
+        timer.textContent = formatDuration(s.expires_at_ms - Date.now(), true);
+        top.append(title, timer);
+      }
 
       const path = document.createElement("div");
       path.className = "item-mono";
@@ -1183,11 +1230,73 @@
       const revokeBtn = document.createElement("button");
       revokeBtn.type = "button";
       revokeBtn.className = "btn btn-ghost btn-sm";
-      revokeBtn.textContent = d.btnRevoke;
+      revokeBtn.textContent = s.expired ? d.btnDismiss : d.btnRevoke;
       revokeBtn.addEventListener("click", () => handleRevokeSessions(s.token_id, s.workspace_path));
 
       row.append(left, revokeBtn);
       container.append(row);
+    }
+
+    if (pager) {
+      if (totalPages <= 1) {
+        pager.classList.add("hidden");
+      } else {
+        pager.classList.remove("hidden");
+        const controls = document.createElement("div");
+        controls.className = "pagination-controls";
+
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "page-btn";
+        prevBtn.textContent = d.pagePrev;
+        prevBtn.disabled = sessionsPage <= 1;
+        prevBtn.addEventListener("click", () => {
+          if (sessionsPage > 1) {
+            sessionsPage -= 1;
+            renderSessions();
+          }
+        });
+        controls.append(prevBtn);
+
+        for (let p = 1; p <= totalPages; p += 1) {
+          const numBtn = document.createElement("button");
+          numBtn.type = "button";
+          numBtn.className = `page-btn${p === sessionsPage ? " is-active" : ""}`;
+          numBtn.textContent = String(p);
+          if (p === sessionsPage) {
+            numBtn.setAttribute("aria-current", "page");
+          }
+          numBtn.addEventListener("click", () => {
+            if (sessionsPage !== p) {
+              sessionsPage = p;
+              renderSessions();
+            }
+          });
+          controls.append(numBtn);
+        }
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "page-btn";
+        nextBtn.textContent = d.pageNext;
+        nextBtn.disabled = sessionsPage >= totalPages;
+        nextBtn.addEventListener("click", () => {
+          if (sessionsPage < totalPages) {
+            sessionsPage += 1;
+            renderSessions();
+          }
+        });
+        controls.append(nextBtn);
+
+        const summary = document.createElement("span");
+        summary.className = "pagination-summary";
+        summary.textContent = d.pageSummary
+          .replace("{0}", String(sessionsPage))
+          .replace("{1}", String(totalPages))
+          .replace("{2}", String(list.length));
+
+        pager.append(controls, summary);
+      }
     }
   }
 
@@ -1361,22 +1470,20 @@
 
   function applyState(next) {
     if (!next) return;
-    if (!langManuallyPicked && next.language && I18N[next.language]) {
-      lang = next.language;
-      applyStaticCopy();
-    }
     appState = next;
-    $("host-label").textContent = `${t().hostPrefix}${next.host_name || "MuseLink"}`;
-    renderExposure(next.exposure);
 
     if (!next.authenticated) {
       csrfToken = "";
       currentSeq = 0;
       recentPage = 1;
+      sessionsPage = 1;
       knownPendingIds.clear();
       stopPolling();
       closeTimedModal();
       setConnBadge("offline");
+      $("host-label").textContent = "";
+      $("host-label").classList.add("hidden");
+      renderExposure(null);
       $("pair-view").classList.remove("hidden");
       $("console-view").classList.add("hidden");
       $("device-rename-btn").classList.add("hidden");
@@ -1385,6 +1492,10 @@
       $("timed-banner").classList.add("hidden");
       return;
     }
+
+    $("host-label").textContent = `${t().hostPrefix}${next.host_name || "MuseLink"}`;
+    $("host-label").classList.remove("hidden");
+    renderExposure(next.exposure);
 
     csrfToken = next.csrf_token || "";
     if (typeof next.seq === "number") {
@@ -1545,6 +1656,13 @@
     $("tm-tier-full").className = `seg-btn ${isFull ? "active" : ""}`;
 
     $("tm-custom-wrap").classList.toggle("hidden", modalPreset !== "custom");
+    const durHours = Math.round(getSelectedDurationSec() / 3600);
+    const needsLongConfirm = isFull && getSelectedDurationSec() > 4 * 3600;
+    $("tm-long-confirm-field").classList.toggle("hidden", !needsLongConfirm);
+    if (needsLongConfirm) {
+      $("tm-long-confirm-label").textContent = d.tmLongConfirmLabel.replace("{0}", String(durHours));
+      $("tm-long-confirm-input").placeholder = d.tmLongConfirmPlaceholder.replace("{0}", String(durHours));
+    }
     $("tm-pin-field").classList.toggle("hidden", !(isFull && appState && appState.has_pin));
 
     document.querySelectorAll("#tm-preset-row .preset-btn").forEach((btn) => {
@@ -1574,11 +1692,15 @@
     const isFull = modalTier === "full";
     const ack = $("tm-ack-checkbox").checked;
     const tokId = $("tm-token-select").value;
+    const durSec = getSelectedDurationSec();
+    const needsLongConfirm = isFull && durSec > 4 * 3600;
+    const expectedHours = String(Math.round(durSec / 3600));
+    const longConfirmOk = !needsLongConfirm || $("tm-long-confirm-input").value.trim() === expectedHours;
     const needsPin = Boolean(isFull && appState && appState.has_pin);
     const pinOk = !needsPin || $("tm-pin-input").value.trim().length > 0;
     const btn = $("tm-confirm-btn");
     btn.className = `btn ${isFull ? "btn-danger-confirm" : "btn-warn-confirm"}`;
-    btn.disabled = !ack || !tokId || !pinOk || modalCountdownLeft > 0;
+    btn.disabled = !ack || !tokId || !longConfirmOk || !pinOk || modalCountdownLeft > 0;
     btn.textContent = "";
     btn.append(
       createWarnIcon(),
@@ -1607,6 +1729,7 @@
     modalTier = "sandbox";
     modalPreset = "1800";
     $("tm-hours-input").value = "2";
+    $("tm-long-confirm-input").value = "";
     $("tm-ack-checkbox").checked = false;
     $("tm-pin-input").value = "";
     $("tm-error").classList.add("hidden");
@@ -1668,7 +1791,7 @@
         });
         if (resp.status === 401 || resp.status === 404) {
           stopPolling();
-          applyState({ authenticated: false, host_name: appState ? appState.host_name : "MuseLink" });
+          applyState({ authenticated: false });
           showToast(t().toastRevoked);
           return;
         }
@@ -1736,7 +1859,6 @@
     const btn = e.target.closest("[data-lang]");
     if (!btn) return;
     lang = btn.dataset.lang;
-    langManuallyPicked = true;
     localStorage.setItem("ml_approval_lang", lang);
     closeLangMenu();
     applyStaticCopy();
@@ -1795,7 +1917,7 @@
     try {
       await apiPost("/approval/api/logout", {});
     } catch (_) {}
-    applyState({ authenticated: false, host_name: appState ? appState.host_name : "MuseLink" });
+    applyState({ authenticated: false });
   });
 
   $("pair-code-input").addEventListener("input", (e) => {
@@ -1822,7 +1944,7 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        errEl.textContent = errorMessage(data.error);
+        errEl.textContent = errorMessage(data.error, data.retry_after_sec);
         errEl.classList.remove("hidden");
         return;
       }
@@ -1873,9 +1995,11 @@
   });
 
   $("tm-hours-input").addEventListener("input", () => {
+    $("tm-long-confirm-input").value = "";
     updateModalCopy();
     startModalCountdownIfNeeded();
   });
+  $("tm-long-confirm-input").addEventListener("input", updateModalConfirmState);
   $("tm-ack-checkbox").addEventListener("change", updateModalConfirmState);
   $("tm-pin-input").addEventListener("input", updateModalConfirmState);
   $("tm-token-select").addEventListener("change", updateModalConfirmState);

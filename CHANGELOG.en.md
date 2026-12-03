@@ -6,6 +6,15 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Security
+- **Minimize unauthenticated approval state & warn on public exposure without PIN**: Unauthenticated `GET /approval/api/state` now returns only `{"authenticated": false}` without exposing host name or mode before pairing; when remote approval is enabled over a public HTTPS tunnel without a high-risk PIN, both **Connection** and **File Access → Remote Approval** show a warning banner with direct **Set PIN** and **Switch to Serve** actions.
+  - Pairing lockouts now return `retry_after_sec` in the HTTP 429 response so the web console shows exact remaining seconds; rejected `decide` calls (404 for replay/expired/unknown IDs) and expired approvals are now recorded in the audit log (`actor = "expired"` with creation and expiration timestamps), while external responses stay uniform 404.
+  - Custom Tier 3 (full auto-approve) durations over 4 hours now require typing the hour count for extra confirmation on both desktop and web; all 4 README locales highlight the recommended **Tailscale Serve (Tailnet only) + PIN** setup.
+
+### Fixed & Improved
+- **Fix paired device list spacing & clarify routing modes and expired sessions**: Fixed missing top padding on the second and subsequent paired devices in **My Remote Devices**, clarified the exact behavior of **Remote preferred / Remote only / Notify both** routing, retained recently expired 4-hour folder grants with an **Expired** badge instead of silently disappearing, and standardized invalid decision errors to `invalid_decision`.
+  - Unified separator grouping and `py-4` spacing in `remote-approval-panel.tsx`; `remote_approval_api.rs` now returns `400 {"error":"invalid_decision","allowed":["deny","allow_once","allow_session"]}`; added regression tests for R7 disabled 404 / `remote_only` offline behavior, R8 cross-token isolation on emergency disable, and sensitive env scrubbing on remote-approved executions.
+
 ## [v0.5.0] - 2026-12-03
 
 ### Added

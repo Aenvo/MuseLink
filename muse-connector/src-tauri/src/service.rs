@@ -4424,4 +4424,305 @@ mod tests {
         drop(reopened);
         std::fs::remove_dir_all(home).unwrap();
     }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn remote_approval_v051_hardening_r7_r8_audit_and_env_scrub() {
+        use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::core::remote_approval::RemoteApprovalMode;
+        use reqwest::header::COOKIE;
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let proj = home.join("files/hardening-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller
+            .set_remote_approval_config(true, RemoteApprovalMode::RemoteOnly)
+            .await
+            .unwrap();
+
+        let tok_a = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "token-alpha".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: true,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+        let tok_b = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "token-beta".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: true,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // #1: Unauthenticated /approval/api/state returns ONLY {"authenticated": false}
+        let unauth_state: Value = client
+            .get(format!("{origin}/approval/api/state"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unauth_state, json!({"authenticated": false}));
+
+        // #6 (R7): RemoteOnly with no active remote client never pops up local desktop
+        assert!(!controller.should_popup_local_desktop());
+
+        // #3: Pairing lockout returns 429 with retry_after_sec > 0
+        let _ = controller.create_remote_pairing_code("Lock Test").unwrap();
+        for _ in 0..4 {
+            assert_eq!(
+                client
+                    .post(format!("{origin}/approval/api/pair"))
+                    .json(&json!({"code": "XXXX-YYYY-ZZZZ"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+        }
+        let locked_resp = client
+            .post(format!("{origin}/approval/api/pair"))
+            .json(&json!({"code": "XXXX-YYYY-ZZZZ"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked_resp.status(), 429);
+        let locked_body: Value = locked_resp.json().await.unwrap();
+        assert_eq!(locked_body["error"], "pairing_locked");
+        assert!(locked_body["retry_after_sec"].as_u64().unwrap_or(0) > 0);
+
+        // Fresh pairing code resets lockout and pairs cleanly
+        let issued = controller.create_remote_pairing_code("QA Browser").unwrap();
+        let pair_resp = client
+            .post(format!("{origin}/approval/api/pair"))
+            .json(&json!({"code": issued.code, "label": "QA-Edge"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), 200);
+        let cookie_pair = pair_resp
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let pair_json: Value = pair_resp.json().await.unwrap();
+        let csrf = pair_json["csrf_token"].as_str().unwrap().to_owned();
+
+        // #10: Invalid decision returns 400 invalid_decision with allowed values
+        let bad_dec = client
+            .post(format!("{origin}/approval/api/approvals/apr_fake/decide"))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({"decision": "allow_forever"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_dec.status(), 400);
+        let bad_dec_body: Value = bad_dec.json().await.unwrap();
+        assert_eq!(bad_dec_body["error"], "invalid_decision");
+        assert_eq!(
+            bad_dec_body["allowed"],
+            json!(["deny", "allow_once", "allow_session"])
+        );
+
+        // #4: Unknown approval decide returns 404 and writes an audit record
+        let miss_dec = client
+            .post(format!(
+                "{origin}/approval/api/approvals/apr_nonexistent/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({"decision": "allow_once"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(miss_dec.status(), 404);
+        let audit_raw = std::fs::read_to_string(home.join("audit.log")).unwrap();
+        assert!(
+            audit_raw.contains("rejected:apr_nonexistent") && audit_raw.contains("\"code\":404"),
+            "rejected decide attempt should be audited"
+        );
+
+        // #5 (R8) + #14 (env scrub on remote approval):
+        // Submit concurrent pending approvals for token A and token B.
+        let sub_a: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok_a.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "hardening-proj",
+                "mode": "cmd",
+                "command": "echo token-a-cmd",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub_a["status"], "awaiting_approval");
+        let job_a = sub_a["job_id"].as_str().unwrap().to_owned();
+
+        // Inject a sensitive env var into our own process temporarily to verify remote-approved child scrubs it
+        // SAFETY: test-scoped unique key checked only by this spawned child.
+        unsafe {
+            std::env::set_var("MUSE_R14_TEST_API_KEY", "sk-secret-do-not-leak");
+        }
+        let sub_b: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok_b.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "hardening-proj",
+                "mode": "cmd",
+                "command": "echo KEY=[%MUSE_R14_TEST_API_KEY%]",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub_b["status"], "awaiting_approval");
+        let job_b = sub_b["job_id"].as_str().unwrap().to_owned();
+        let approval_b = sub_b["approval"]["id"].as_str().unwrap().to_owned();
+
+        // Emergency-disable token A via remote approval API
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/tokens/{}/disable",
+                    tok_a.token.id
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+
+        // Token A's pending approval must vanish immediately; Token B's remains intact
+        let pending = controller.snapshot().pending_approvals;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, approval_b);
+        assert_eq!(pending[0].token_id, tok_b.token.id);
+        let job_a_state = controller
+            .exec
+            .get_job_for(&tok_a.token.id, &job_a)
+            .unwrap();
+        assert_eq!(
+            job_a_state.status,
+            crate::core::exec_runtime::ExecJobStatus::Denied
+        );
+
+        // Approve token B remotely and verify sensitive env var was scrubbed (#14)
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/approvals/{approval_b}/decide"
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .json(&json!({"decision": "allow_once"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let done_b: Value = client
+            .get(format!("{origin}/agent/v1/exec/{job_b}?wait_ms=10000"))
+            .bearer_auth(&tok_b.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        unsafe {
+            std::env::remove_var("MUSE_R14_TEST_API_KEY");
+        }
+        assert_eq!(done_b["status"], "completed");
+        let stdout_b = done_b["stdout"].as_str().unwrap_or("");
+        assert!(
+            !stdout_b.contains("sk-secret-do-not-leak"),
+            "remote-approved command must scrub sensitive env vars, got: {stdout_b}"
+        );
+
+        // #6 (R7): Turning remote approval off returns 404 on /approval/* and restores local popup
+        controller
+            .set_remote_approval_config(false, RemoteApprovalMode::RemoteOnly)
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .get(format!("{origin}/approval"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .get(format!("{origin}/approval/api/state"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert!(controller.should_popup_local_desktop());
+
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }

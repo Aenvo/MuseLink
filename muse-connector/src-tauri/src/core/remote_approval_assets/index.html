@@ -24,7 +24,7 @@
       </div>
 
       <div class="topbar-center">
-        <span id="host-label" class="host-label">—</span>
+        <span id="host-label" class="host-label hidden"></span>
         <span id="exposure-badge" class="pill pill-outline hidden"></span>
         <span id="conn-badge" class="pill pill-ok hidden"></span>
       </div>
@@ -159,6 +159,7 @@
             <button id="revoke-sessions-btn" class="btn-topbar hidden" type="button"></button>
           </div>
           <div id="sessions-list" class="stack-sm"></div>
+          <nav id="sessions-pagination" class="pagination hidden" aria-label="Pagination"></nav>
         </section>
 
         <!-- L1 Token Emergency Controls -->
@@ -265,6 +266,11 @@
         <label class="checkbox-row">
           <input id="tm-ack-checkbox" class="ack-checkbox" type="checkbox" />
           <span id="tm-ack-label"></span>
+        </label>
+
+        <label id="tm-long-confirm-field" class="field hidden">
+          <span id="tm-long-confirm-label" class="field-label"></span>
+          <input id="tm-long-confirm-input" class="input input-mono" type="text" inputmode="numeric" autocomplete="off" />
         </label>
 
         <label id="tm-pin-field" class="field hidden">

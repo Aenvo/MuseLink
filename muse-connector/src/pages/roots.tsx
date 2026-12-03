@@ -11,6 +11,8 @@ import { Switch } from "@/components/ui/switch";
 import type { Confirmation } from "@/components/feedback";
 import type { BridgeModel } from "@/lib/use-bridge";
 
+const SESSIONS_PAGE_SIZE = 6;
+
 function formatRemaining(msLeft: number) {
   const totalSec = Math.max(0, Math.ceil(msLeft / 1000));
   const h = Math.floor(totalSec / 3600);
@@ -27,6 +29,7 @@ export default function Roots({
   onAccessSaved,
   confirm,
   onManageTokens,
+  onOpenConnection,
 }: {
   bridge: BridgeModel;
   guided: boolean;
@@ -34,12 +37,19 @@ export default function Roots({
   onAccessSaved: () => void;
   confirm: (value: Confirmation) => void;
   onManageTokens: () => void;
+  onOpenConnection?: () => void;
 }) {
   const { t } = useLanguage();
   const [timedOpen, setTimedOpen] = useState(false);
+  const [sessionPage, setSessionPage] = useState(1);
   const [now, setNow] = useState(() => Date.now());
   const snapshot = bridge.snapshot;
   const timedGrants = snapshot?.timed_grants ?? [];
+  const totalSessionPages = Math.max(1, Math.ceil((snapshot?.exec_sessions.length ?? 0) / SESSIONS_PAGE_SIZE));
+
+  useEffect(() => {
+    setSessionPage((prev) => Math.min(Math.max(1, prev), totalSessionPages));
+  }, [totalSessionPages]);
 
   useEffect(() => {
     if (timedGrants.length === 0) return;
@@ -54,6 +64,11 @@ export default function Roots({
   const execEnabled = snapshot.exec_enabled;
   const execAvailable = snapshot.exec_available;
   const execSessions = snapshot.exec_sessions;
+  const safeSessionPage = Math.min(Math.max(1, sessionPage), totalSessionPages);
+  const pagedExecSessions = execSessions.slice(
+    (safeSessionPage - 1) * SESSIONS_PAGE_SIZE,
+    safeSessionPage * SESSIONS_PAGE_SIZE,
+  );
   const hasExecTokens = snapshot.agent_tokens.some((tok) => tok.enabled && tok.effective_exec);
   const hasActiveTimedGrants = timedGrants.length > 0;
 
@@ -158,16 +173,44 @@ export default function Roots({
                       </Button>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {execSessions.map((session) => (
+                      {pagedExecSessions.map((session) => (
                         <Badge
                           key={`${session.token_id}:${session.workspace_path}`}
                           variant="outline"
-                          className="max-w-full truncate"
+                          className={`max-w-full truncate ${session.expired ? "opacity-60" : ""}`}
                         >
                           {session.token_label} · {session.workspace_path}
+                          {session.expired ? ` · ${t("已过期")}` : ""}
                         </Badge>
                       ))}
                     </div>
+                    {totalSessionPages > 1 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-caption text-muted-foreground">
+                          {t("第 {0}/{1} 页", safeSessionPage, totalSessionPages)}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={safeSessionPage <= 1}
+                            onClick={() => setSessionPage((p) => Math.max(1, p - 1))}
+                          >
+                            {t("上一页")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={safeSessionPage >= totalSessionPages}
+                            onClick={() => setSessionPage((p) => Math.min(totalSessionPages, p + 1))}
+                          >
+                            {t("下一页")}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 </>
               ) : null}
@@ -271,7 +314,12 @@ export default function Roots({
           </Card>
 
           {/* 3. Cross-device remote approval console (independent card) */}
-          <RemoteApprovalPanel bridge={bridge} confirm={confirm} execEnabled={execEnabled} />
+          <RemoteApprovalPanel
+            bridge={bridge}
+            confirm={confirm}
+            execEnabled={execEnabled}
+            onOpenConnection={onOpenConnection ?? onManageTokens}
+          />
         </>
       ) : null}
 

@@ -40,6 +40,7 @@ export default function TimedGrantDialog({
   const [tier, setTier] = useState<TimedGrantTier>("sandbox");
   const [preset, setPreset] = useState<string>("1800");
   const [customHours, setCustomHours] = useState<string>("2");
+  const [longConfirmInput, setLongConfirmInput] = useState<string>("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -53,6 +54,9 @@ export default function TimedGrantDialog({
   }, [preset, customHours]);
 
   const isFull = tier === "full";
+  const durationHours = Math.round(durationSec / 3600);
+  const needsLongConfirm = isFull && durationSec > 4 * 3600;
+  const longConfirmOk = !needsLongConfirm || longConfirmInput.trim() === String(durationHours);
   const delaySeconds = isFull ? 5 : durationSec > 3600 ? 3 : 0;
 
   useEffect(() => {
@@ -60,6 +64,7 @@ export default function TimedGrantDialog({
     setTier("sandbox");
     setPreset("1800");
     setCustomHours("2");
+    setLongConfirmInput("");
     setAcknowledged(false);
   }, [open]);
 
@@ -88,7 +93,7 @@ export default function TimedGrantDialog({
   }, [open, delaySeconds, tier, preset, customHours]);
 
   const submit = async () => {
-    if (!tokenId || !acknowledged || countdown > 0 || submitting) return;
+    if (!tokenId || !acknowledged || !longConfirmOk || countdown > 0 || submitting) return;
     setSubmitting(true);
     try {
       const res = await bridge.run(
@@ -217,6 +222,7 @@ export default function TimedGrantDialog({
                     }
                     const n = Math.max(1, Math.min(24, Math.floor(Number(val) || 1)));
                     setCustomHours(String(n));
+                    setLongConfirmInput("");
                   }}
                   className="w-24 font-mono"
                 />
@@ -312,6 +318,21 @@ export default function TimedGrantDialog({
               <span>{t("我已了解沙箱免审批范围，确认开启")}</span>
             )}
           </label>
+          {needsLongConfirm ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-caption font-medium text-status-error">
+                {t("超过 4 小时的完全放行需二次确认：请输入时长数字「{0}」", String(durationHours))}
+              </span>
+              <Input
+                type="text"
+                inputMode="numeric"
+                value={longConfirmInput}
+                onChange={(e) => setLongConfirmInput(e.target.value)}
+                placeholder={t("输入 {0}", String(durationHours))}
+                className="w-32 font-mono"
+              />
+            </div>
+          ) : null}
         </div>
 
         <DialogFooter className="gap-2 pt-1">
@@ -321,7 +342,7 @@ export default function TimedGrantDialog({
           <Button
             type="button"
             variant="outline"
-            disabled={!tokenId || !acknowledged || countdown > 0 || submitting}
+            disabled={!tokenId || !acknowledged || !longConfirmOk || countdown > 0 || submitting}
             onClick={() => void submit()}
             className={
               isFull
