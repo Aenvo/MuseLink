@@ -4,7 +4,7 @@
 
 本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
-## [Unreleased]
+## [v0.5.1] - 2026-12-04
 
 ### 安全加固
 - **最小化未认证审批台状态响应、强化「仅远程网页」边界并补齐公网无 PIN 告警**：未登录调用 `/approval/api/state` 现仅返回 `{"authenticated": false}`，配对前不再暴露电脑名与模式；「仅远程网页」模式现真正禁止本机桌面端放行命令（本机仅可查看或拒绝），避免远程排障时误点放行；当远程审批开启、隧道为公网 HTTPS 且未设置高风险确认密码（PIN）时，在「连接」与「文件权限 → 远程审批」页面展示告警横幅，提供「开启 PIN」与「切换 Serve」直达操作。
@@ -12,10 +12,11 @@
   - 档位 3（高风险完全免审批）自定义时长超过 4 小时时，桌面端与网页端均需输入时长数字进行二次确认；四语 README 同步强化「Tailscale Serve 内网 + PIN」推荐组合说明；`service.rs` 与 `approval-dialog.tsx` 在 `remote_only` 激活时同步拦截本机 `allow_once` / `allow_session`（保留本机紧急拒绝）。
 - **升级传递依赖 `cookie` 至 `0.18.3` 修复已知安全公告**（[#22](https://github.com/Aenvo/MuseLink/issues/22)，感谢 [@ujjwalD16](https://github.com/ujjwalD16) 反馈）：在 `Cargo.lock` 中将 Tauri 传递依赖 `cookie` 从 `0.18.2` 升级至 `0.18.3`，修复 GHSA-8wcq-xq25-7fhm / RUSTSEC-2026-0594。
   - 同步评估了同报告中的 Linux GTK3 传递依赖 `glib 0.18.5`（RUSTSEC-2024-0429）：受 Tauri 2.x 上游 GTK3 绑定（`gtk 0.18` / `webkit2gtk 2.0`）约束暂无法独立升级至 `0.20`；该依赖仅编入 Linux 构建，且 MuseLink 不直接调用受影响的 `glib::VariantStrIter`。
+- **补充开源代码签名政策文档**（[#21](https://github.com/Aenvo/MuseLink/pull/21)）：新增 `CODE_SIGNING_POLICY.md` 并在四语 README 同步关联代码签名与发布验证说明。
 
 ### 问题修复与体验优化
-- **修复远程设备列表间距、优化接入说明并完善审批会话分页与浏览器语言适配**：修复「我的远程设备」列表顶部内边距缺失的问题，远程审批网页按浏览器语言自动适配四语（其余语种默认英文），为 4 小时目录会话新增过期标记与双端分页，并优化多令牌防撞名与 Tailscale Serve 首次接入指引。
-  - `agent-setup.ts` 四语接入说明新增多令牌防覆盖规则（同名连接器已绑定另一枚令牌时先询问并用备注做后缀区分）及 Tailscale Serve 内网模式首次验证指引（提示可临时切 Funnel 完成首次校验后再切回 Serve）。
+- **修复新建令牌弹窗按钮与复制反馈、设备列表间距并完善会话分页与接入说明**：将新建令牌弹窗主按钮调整为「复制接入说明」、次级按钮为「安全复制令牌」，修复弹窗内点击复制接入说明无反馈以及复制令牌后按钮仍残留「说明已复制」的问题；修复「我的远程设备」列表顶部内边距缺失；远程审批网页按浏览器语言自动适配四语（其余语种默认英文）；为 4 小时目录会话新增过期标记与双端分页，并优化多令牌防撞名与 Tailscale Serve 接入指引。
+  - `agent-connection.tsx` 为复制接入说明新增右下角 toast、适配 Dialog 焦点锁定的剪贴板兜底、2 秒自动复位，以及复制令牌或关闭弹窗时互斥清理瞬态复制反馈；`agent-setup.ts` 四语接入说明新增多令牌防覆盖规则（同名连接器已绑定另一枚令牌时先询问并用备注做后缀区分）及 Tailscale Serve 内网模式首次验证指引。
   - `remote-approval-panel.tsx` 统一设备列表分割线与 `py-4` 间距；`remote_approval_api.rs` 非法决定值返回 `400 {"error":"invalid_decision","allowed":["deny","allow_once","allow_session"]}`；补齐 R7 关闭 404 / `remote_only` 禁止本机放行、R8 跨令牌紧急停用隔离与远程批准路径环境变量剥离回归测试。
 
 ## [v0.5.0] - 2026-12-03

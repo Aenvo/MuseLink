@@ -4,7 +4,7 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
-## [Unreleased]
+## [v0.5.1] - 2026-12-04
 
 ### Security
 - **Minimize unauthenticated approval state, enforce Remote Web Only locally, & warn on public exposure without PIN**: Unauthenticated `GET /approval/api/state` now returns only `{"authenticated": false}` without exposing host name or mode before pairing; **Remote Web Only** mode now strictly blocks local desktop approvals (view and deny only) to prevent accidental local clicks; when remote approval is enabled over a public HTTPS tunnel without a high-risk PIN, both **Connection** and **File Access → Remote Approval** show a warning banner with direct **Set PIN** and **Switch to Serve** actions.
@@ -12,10 +12,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - Custom Tier 3 (full auto-approve) durations over 4 hours now require typing the hour count for extra confirmation on both desktop and web; all 4 README locales highlight the recommended **Tailscale Serve (Tailnet only) + PIN** setup; `service.rs` and `approval-dialog.tsx` enforce blocking local `allow_once`/`allow_session` when `remote_only` is active while keeping local emergency deny available.
 - **Upgrade transitive `cookie` crate to `0.18.3` for security advisory** ([#22](https://github.com/Aenvo/MuseLink/issues/22), reported by [@ujjwalD16](https://github.com/ujjwalD16)): Bumped Tauri's transitive `cookie` dependency in `Cargo.lock` from `0.18.2` to `0.18.3` to address GHSA-8wcq-xq25-7fhm / RUSTSEC-2026-0594.
   - Reviewed the accompanying Linux-only `glib 0.18.5` advisory (RUSTSEC-2024-0429): upgrading to `glib 0.20` is currently blocked upstream by Tauri 2.x's GTK3 bindings (`gtk 0.18` / `webkit2gtk 2.0`); Windows and macOS builds do not link `glib`, and MuseLink does not call the affected `glib::VariantStrIter` API.
+- **Add open-source code signing policy** ([#21](https://github.com/Aenvo/MuseLink/pull/21)): Added `CODE_SIGNING_POLICY.md` and linked it across all 4 README locales.
 
 ### Fixed & Improved
-- **Fix device list spacing, improve setup briefs, & add session pagination and browser locale detection**: Fixed missing top padding in **My Remote Devices**, auto-matched the remote web console language to the browser locale (defaulting unsupported locales to English), added **Expired** badges and pagination to 4-hour folder grants, and refined setup briefs for multi-token naming and Tailscale Serve onboarding.
-  - Updated 4-locale setup briefs in `agent-setup.ts` to prevent overwriting an existing connector owned by another token (prompting to suffix the connector name with the token note) and to guide temporary switching to Funnel if initial platform verification cannot reach Tailscale Serve directly.
+- **Fix new-token dialog buttons & copy feedback, device list spacing, session pagination, & setup briefs**: Promoted **Copy instructions** to the primary button and **Secure copy token** to secondary in the new-token dialog, fixed missing copy feedback and stale "Instructions copied" state after copying a token, fixed missing top padding in **My Remote Devices**, auto-matched the remote web console language to the browser locale (defaulting unsupported locales to English), added **Expired** badges and pagination to 4-hour folder grants, and refined setup briefs for multi-token naming and Tailscale Serve onboarding.
+  - Updated `agent-connection.tsx` with copy-instructions toast notifications, Dialog-safe clipboard fallback, 2-second auto-reset, and clearing the copied state whenever a token is copied or the dialog closes; updated 4-locale setup briefs in `agent-setup.ts` to prevent overwriting an existing connector owned by another token (prompting to suffix the connector name with the token note) and to guide Tailscale Serve first-time verification checks.
   - Unified separator grouping and `py-4` spacing in `remote-approval-panel.tsx`; `remote_approval_api.rs` now returns `400 {"error":"invalid_decision","allowed":["deny","allow_once","allow_session"]}`; added regression tests for R7 disabled 404 / `remote_only` local-allow blocking, R8 cross-token isolation on emergency disable, and sensitive env scrubbing on remote-approved executions.
 
 ## [v0.5.0] - 2026-12-03

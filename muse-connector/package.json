@@ -1,7 +1,7 @@
 {
   "name": "muse-connector",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "MuseLink desktop UI for securely connecting multiple Muses to Windows, Linux, and macOS devices with Tailnet-only/HTTPS tunnels, per-Muse folder-tree tokens, Windows write-restricted command sandboxing, and out-of-band cross-device remote approval.",
   "license": "MIT",
   "homepage": "https://github.com/Aenvo/MuseLink",
