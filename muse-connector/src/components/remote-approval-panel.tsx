@@ -132,7 +132,7 @@ export default function RemoteApprovalPanel({
   const publicWithoutPin = execEnabled && remote.enabled && !isDev && !tailnetOnly && !remote.has_pin;
   const modeHint =
     remote.mode === "remote_only"
-      ? t("仅远程提醒，无远程在线也不触发本机强制弹窗（超时自动过期）。")
+      ? t("仅允许在远程网页放行；本机不弹窗且禁用放行按钮（无远程在线时超时过期）。")
       : remote.mode === "both"
         ? t("本机强制弹窗与远程网页同时提醒，先确认的一端立即生效。")
         : t("远程在线时不强制弹窗提醒（主窗口已打开仍可见），离线时自动回退本机弹窗。");

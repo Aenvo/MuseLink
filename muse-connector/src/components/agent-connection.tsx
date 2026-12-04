@@ -226,6 +226,7 @@ export default function AgentConnection({
       deviceName.saved,
       tokenCapabilities(token),
       token.note,
+      snapshot.desktop.provider.kind === "tailscale_serve",
     );
   };
 

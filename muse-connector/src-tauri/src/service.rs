@@ -1463,6 +1463,17 @@ impl ServiceController {
         id: &str,
         decision: ApprovalDecision,
     ) -> Result<bool, String> {
+        if decision != ApprovalDecision::Deny && self.remote_approval.is_remote_only_active() {
+            let language = self.desktop.read().unwrap().language;
+            return Err(language
+                .text(
+                    "当前已设为「仅远程网页」审批，禁止在本机放行；请在远程审批台批准，或切回「优先远程」/关闭远程审批后再由本机放行。",
+                    "Remote Web Only mode is active; local desktop approval is disabled. Approve from the remote console, or switch back to Remote Preferred / disable remote approval first.",
+                    "現在「リモート画面のみ」モードのため、この PC からの許可は無効です。リモート承認コンソールから承認するか、「リモート優先」へ戻す／リモート承認をオフにしてください。",
+                    "현재 '원격 웹 페이지만' 모드가 활성화되어 이 PC에서의 승인이 비활성화되어 있습니다. 원격 승인 콘솔에서 승인하거나 '원격 우선'으로 전환 / 원격 승인을 끈 뒤 진행하세요.",
+                )
+                .to_owned());
+        }
         let handled = self.exec.resolve_approval(id, decision)?;
         if handled {
             self.status.send_modify(|_| {});
@@ -4662,6 +4673,19 @@ mod tests {
             crate::core::exec_runtime::ExecJobStatus::Denied
         );
 
+        // A7: In RemoteOnly mode, local desktop allow decisions must be blocked while pending stays intact
+        assert!(
+            controller
+                .resolve_exec_approval(&approval_b, ApprovalDecision::AllowOnce)
+                .is_err()
+        );
+        assert!(
+            controller
+                .resolve_exec_approval(&approval_b, ApprovalDecision::AllowSession)
+                .is_err()
+        );
+        assert_eq!(controller.snapshot().pending_approvals.len(), 1);
+
         // Approve token B remotely and verify sensitive env var was scrubbed (#14)
         assert_eq!(
             client
@@ -4694,6 +4718,31 @@ mod tests {
         assert!(
             !stdout_b.contains("sk-secret-do-not-leak"),
             "remote-approved command must scrub sensitive env vars, got: {stdout_b}"
+        );
+
+        // A7: Local desktop Deny remains permitted in RemoteOnly mode as an emergency stop
+        let sub_deny: Value = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok_b.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "hardening-proj",
+                "mode": "cmd",
+                "command": "echo local-deny-ok",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sub_deny["status"], "awaiting_approval");
+        let deny_approval_id = sub_deny["approval"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            controller
+                .resolve_exec_approval(&deny_approval_id, ApprovalDecision::Deny)
+                .unwrap(),
+            true
         );
 
         // #6 (R7): Turning remote approval off returns 404 on /approval/* and restores local popup

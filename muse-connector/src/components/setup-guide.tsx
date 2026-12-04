@@ -105,6 +105,7 @@ export default function SetupGuide({
       deviceName.saved,
       primaryToken ? tokenCapabilities(primaryToken) : snapshot.exec_available,
       primaryToken?.note ?? "",
+      kind === "tailscale_serve",
     )
     : null;
 
