@@ -190,7 +190,7 @@ export function connectorBrief(
       ? `같은 이름의 커넥터가 이미 다른 토큰(또는 다른 URL)에서 사용 중이라면 기존 인증 정보를 덮어쓰지 말고, 기존 커넥터를 유지한 채 메모를 접미사로 붙인 별도 커넥터(예: 「Muse 로컬 파일 - ${deviceName} (${trimmedNote})」)를 만들지 먼저 물어봐 주세요. 동일한 토큰을 갱신하는 경우에만 기존 커넥터를 덮어쓰세요.`
       : `같은 이름의 커넥터가 이미 다른 토큰(또는 다른 URL)에서 사용 중이라면 기존 인증 정보를 덮어쓰지 말고, 기존 토큰을 교체할지 다른 이름으로 새 커넥터를 만들지 먼저 물어봐 주세요.`;
     const serveHint = tailnetOnly
-      ? `\n현재 주소는 Tailscale Serve(동일 Tailnet 내부 전용) 모드입니다. 처음 보안 카드로 커넥터를 추가할 때 플랫폼 검증이 사설 주소에 직접 도달하지 못해 실패하면, MuseLink를 잠시 공개 모드(Tailscale Funnel)로 전환해 최초 검증을 마친 뒤 다시 Tailscale Serve로 되돌리도록 안내해 주세요.`
+      ? `\n현재 주소는 Tailscale Serve(동일 Tailnet 내부 전용) 모드입니다. 최초 연결 검증이 시간 초과되거나 도달할 수 없는 경우 먼저 Muse가 같은 Tailnet에 있는지 확인해 주세요. 같은 Tailnet 밖에 있는 경우에만 MuseLink를 잠시 공개 모드(Tailscale Funnel)로 전환해 검증을 마친 뒤 다시 Tailscale Serve로 되돌리도록 안내해 주세요.`
       : "";
     const introduction = deviceName
       ? `기기 「${deviceName}」용으로 이름이 「Muse 로컬 파일 - ${deviceName}」인 Custom Connector를 설정해 주세요. HTTPS 기본 URL은 ${origin}, API 접두사는 /agent/v1입니다.${noteLine}
@@ -237,7 +237,7 @@ ${lines.join("\n")}
       ? `同名のコネクタが既に別のトークン（または別の URL）で使われている場合は、既存の認証情報を上書きせず、既存のコネクタを残してメモを接尾辞にした別コネクタ（例：「Muse ローカルファイル - ${deviceName}（${trimmedNote}）」）を作成するか先に私へ確認してください。同じトークンを更新する場合に限り既存コネクタを上書きしてください。`
       : `同名のコネクタが既に別のトークン（または別の URL）で使われている場合は、既存の認証情報を上書きせず、古いトークンを置き換えるか別の名前で新規作成するか先に私へ確認してください。`;
     const serveHint = tailnetOnly
-      ? `\n現在のアドレスは Tailscale Serve（同一 Tailnet 内のみ到達可能）です。初回にセキュリティカードでコネクタを追加する際、プラットフォーム側の疎通確認がプライベートアドレスへ届かず失敗した場合は、MuseLink を一時的にパブリックモード（Tailscale Funnel）へ切り替えて初回検証を完了し、その後に Tailscale Serve へ戻すよう私に案内してください。`
+      ? `\n現在のアドレスは Tailscale Serve（同一 Tailnet 内のみ到達可能）です。初回セットアップの疎通確認がタイムアウトまたは到達不能となった場合は、まず Muse が同じ Tailnet 内にあるか確認してください。別のネットワークにある場合に限り、MuseLink を一時的にパブリックモード（Tailscale Funnel）へ切り替えて検証し、完了後に Tailscale Serve へ戻すよう私に案内してください。`
       : "";
     const introduction = deviceName
       ? `デバイス「${deviceName}」用に、名前が「Muse ローカルファイル - ${deviceName}」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}
@@ -284,7 +284,7 @@ ${lines.join("\n")}
       ? `If a connector with the same name already exists for a different token (or a different URL), do not overwrite its existing credential—ask me first whether to keep the existing connector and create a separate one suffixed with the note (e.g., “Muse Local Files - ${deviceName} (${trimmedNote})”). Only update an existing connector in place when replacing the same token.`
       : `If a connector with the same name already exists for a different token (or a different URL), do not overwrite its existing credential—ask me first whether to replace the old token or choose a distinct name for a separate connector.`;
     const serveHint = tailnetOnly
-      ? `\nThis address uses Tailscale Serve (Tailnet-only, reachable only within the same Tailnet). If the initial security-card setup check fails because the platform cannot reach the private address directly, ask me to temporarily switch MuseLink to a public mode (Tailscale Funnel) to complete the initial verification, then switch back to Tailscale Serve.`
+      ? `\nThis address uses Tailscale Serve (Tailnet-only, reachable only within the same Tailnet). If the initial setup verification times out or is unreachable, first confirm that Muse is on the same Tailnet; only if it is outside this Tailnet, ask me to temporarily switch MuseLink to a public mode (Tailscale Funnel) for verification and switch back to Tailscale Serve afterward.`
       : "";
     const introduction = deviceName
       ? `Set up a Custom Connector for the device “${deviceName}”, named “Muse Local Files - ${deviceName}”. Its HTTPS base URL is ${origin} and its API prefix is /agent/v1.${noteLine}
@@ -330,7 +330,7 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
     ? `若同名连接器已存在且正在使用另一枚令牌（或指向其他地址），请不要直接覆盖原有凭证，先向我确认是否保留原连接器，并使用备注作为后缀新建独立连接器（例如「Muse 本机文件 - ${deviceName}（${trimmedNote}）」）。仅在确定是更新同一枚令牌时才覆盖现有连接器。`
     : `若同名连接器已存在且正在使用另一枚令牌（或指向其他地址），请不要直接覆盖原有凭证，先询问我是替换旧令牌还是另选不同名称新建独立连接器。`;
   const serveHint = tailnetOnly
-    ? `\n当前地址为 Tailscale Serve 内网模式（仅同 Tailnet 内设备可达）。若首次通过安全卡片添加连接器时，平台端校验因无法直连内网而失败，请提醒我在 MuseLink 中临时切换到公网模式（Tailscale Funnel）完成首次接入校验，接入成功后再切回 Tailscale Serve。`
+    ? `\n当前地址为 Tailscale Serve 内网模式（仅同 Tailnet 内设备可达）。若首次添加连接器时校验超时或不可达，请先确认 Muse 所在环境与本机在同一 Tailnet；如确实不在同一 Tailnet，再提醒我临时切换到公网模式（Tailscale Funnel）完成校验后切回 Tailscale Serve。`
     : "";
   const introduction = deviceName
     ? `请为设备「${deviceName}」配置名为「Muse 本机文件 - ${deviceName}」的 Custom Connector。HTTPS 地址为 ${origin}，接口前缀为 /agent/v1。${noteLine}

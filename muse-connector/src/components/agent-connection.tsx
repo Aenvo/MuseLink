@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import {
   Check,
   ChevronDown,
@@ -166,6 +167,7 @@ export default function AgentConnection({
 }) {
   const { language, t, diagnostic } = useLanguage();
   const [clipboard, setClipboard] = useState<{ tokenId: string; instructions: string; copied: boolean } | null>(null);
+  const copyResetTimer = useRef<number | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<RevealState | null>(null);
@@ -187,9 +189,27 @@ export default function AgentConnection({
   const execEnabled = !!snapshot.desktop.exec_enabled;
   const openFolderTip = isMacOS() ? t("点击在访达中打开") : t("点击在文件管理器中打开");
 
+  const clearCopiedFeedback = () => {
+    if (copyResetTimer.current !== null) {
+      window.clearTimeout(copyResetTimer.current);
+      copyResetTimer.current = null;
+    }
+    setClipboard((prev) => (prev?.copied ? null : prev));
+  };
+
   useEffect(() => {
+    if (copyResetTimer.current !== null) {
+      window.clearTimeout(copyResetTimer.current);
+      copyResetTimer.current = null;
+    }
     setClipboard(null);
   }, [deviceName.saved, origin]);
+
+  useEffect(() => () => {
+    if (copyResetTimer.current !== null) {
+      window.clearTimeout(copyResetTimer.current);
+    }
+  }, []);
 
   useEffect(() => {
     if (!editor) return;
@@ -241,11 +261,40 @@ export default function AgentConnection({
   const copyInstructions = async (token: AgentTokenView) => {
     const instructions = instructionsForToken(token);
     if (!instructions || busy) return;
+    let copied = false;
     try {
       await navigator.clipboard.writeText(instructions);
-      setClipboard({ tokenId: token.id, instructions, copied: true });
+      copied = true;
     } catch {
-      setClipboard({ tokenId: token.id, instructions, copied: false });
+      try {
+        const container = document.activeElement?.closest('[role="dialog"]') ?? document.body;
+        const textarea = document.createElement("textarea");
+        textarea.value = instructions;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        container.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        copied = document.execCommand("copy");
+        container.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copyResetTimer.current !== null) {
+      window.clearTimeout(copyResetTimer.current);
+      copyResetTimer.current = null;
+    }
+    setClipboard({ tokenId: token.id, instructions, copied });
+    if (copied) {
+      toast.success(t("说明已复制，可以发给 Muse。"));
+      copyResetTimer.current = window.setTimeout(() => {
+        copyResetTimer.current = null;
+        setClipboard((prev) => (prev?.copied ? null : prev));
+      }, 2000);
+    } else {
+      toast.error(t("复制失败，请手动选中复制。"));
     }
   };
 
@@ -258,7 +307,9 @@ export default function AgentConnection({
       t("令牌已安全复制，请粘贴到 Muse 安全卡片"),
       false,
     );
-    if (!result.ok) {
+    if (result.ok) {
+      clearCopiedFeedback();
+    } else {
       setRevealCopyError(result.error);
     }
   };
@@ -269,7 +320,11 @@ export default function AgentConnection({
       "copy_pending_agent_token",
       { id: token.id },
       t("令牌已安全复制，请粘贴到 Muse 安全卡片"),
-    );
+    ).then((result) => {
+      if (result.ok) {
+        clearCopiedFeedback();
+      }
+    });
   };
 
   const openFolderInOs = (path: string) => {
@@ -956,7 +1011,7 @@ export default function AgentConnection({
       </Dialog>
 
       {/* 一次性明文展示弹窗 */}
-      <Dialog open={revealed !== null} onOpenChange={(open) => { if (!open) { setRevealed(null); setRevealCopyError(null); } }}>
+      <Dialog open={revealed !== null} onOpenChange={(open) => { if (!open) { setRevealed(null); setRevealCopyError(null); clearCopiedFeedback(); } }}>
         <DialogContent
           className="max-w-lg gap-4 rounded-xl"
           onPointerDownOutside={(event) => event.preventDefault()}
@@ -973,57 +1028,65 @@ export default function AgentConnection({
             </DialogDescription>
           </DialogHeader>
 
-          {revealed ? (
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2 rounded-md border bg-muted/40 p-3">
-                <code className="min-w-0 flex-1 select-text break-all font-mono text-caption text-foreground">
-                  {revealed.visible ? revealed.secret : `${revealed.token.token_hint}  (••••••••••••••••••••)`}
-                </code>
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={revealed.visible ? t("隐藏明文") : t("显示明文")}
-                  onClick={() => setRevealed(prev => prev ? { ...prev, visible: !prev.visible } : null)}
-                >
-                  {revealed.visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                </Button>
-              </div>
+          {revealed ? (() => {
+            const revealedInstructions = instructionsForToken(revealed.token);
+            const revealedCopied =
+              !!revealedInstructions &&
+              clipboard?.tokenId === revealed.token.id &&
+              clipboard.instructions === revealedInstructions &&
+              clipboard.copied;
+            return (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center gap-2 rounded-md border bg-muted/40 p-3">
+                  <code className="min-w-0 flex-1 select-text break-all font-mono text-caption text-foreground">
+                    {revealed.visible ? revealed.secret : `${revealed.token.token_hint}  (••••••••••••••••••••)`}
+                  </code>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={revealed.visible ? t("隐藏明文") : t("显示明文")}
+                    onClick={() => setRevealed(prev => prev ? { ...prev, visible: !prev.visible } : null)}
+                  >
+                    {revealed.visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </Button>
+                </div>
 
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void copySecret(revealed.secret)}
-                >
-                  <Copy data-icon="inline-start" />
-                  {t("安全复制令牌")}
-                </Button>
-                {instructionsForToken(revealed.token) ? (
+                <div className="flex flex-wrap gap-2">
+                  {revealedInstructions ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void copyInstructions(revealed.token)}
+                    >
+                      {revealedCopied ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
+                      {revealedCopied ? t("说明已复制") : t("复制接入说明")}
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     size="sm"
-                    variant="outline"
+                    variant={revealedInstructions ? "outline" : "default"}
                     disabled={busy}
-                    onClick={() => void copyInstructions(revealed.token)}
+                    onClick={() => void copySecret(revealed.secret)}
                   >
-                    <Clipboard data-icon="inline-start" />
-                    {t("复制接入说明")}
+                    <Copy data-icon="inline-start" />
+                    {t("安全复制令牌")}
                   </Button>
+                </div>
+
+                {revealCopyError ? (
+                  <p className="text-caption text-status-error" role="alert">
+                    {diagnostic(revealCopyError)}
+                  </p>
                 ) : null}
               </div>
-
-              {revealCopyError ? (
-                <p className="text-caption text-status-error" role="alert">
-                  {diagnostic(revealCopyError)}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
+            );
+          })() : null}
 
           <DialogFooter className="gap-2">
-            <Button type="button" onClick={() => { setRevealed(null); setRevealCopyError(null); }}>
+            <Button type="button" onClick={() => { setRevealed(null); setRevealCopyError(null); clearCopiedFeedback(); }}>
               {t("我已妥善保存")}
             </Button>
           </DialogFooter>
