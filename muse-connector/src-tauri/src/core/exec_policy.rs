@@ -286,12 +286,27 @@ fn classify_direct(program: &str, args: &[String]) -> (RiskTier, Vec<&'static st
     let name = normalized_program(program);
     let args_lower: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
 
+    // 纯只读系统诊断子命令可走项目会话免打扰（仍不自动直通）；写入/导出/修改服务等维持强制单次确认
+    if name == "sc" {
+        if matches!(
+            args_lower.first().map(String::as_str),
+            Some("query" | "queryex" | "qc" | "qdescription" | "enumdepend")
+        ) {
+            return (RiskTier::Session, vec!["system_diag_readonly"]);
+        }
+        return (RiskTier::Always, vec!["system_admin_tool"]);
+    }
+    if name == "reg" {
+        if args_lower.first().map(String::as_str) == Some("query") {
+            return (RiskTier::Session, vec!["system_diag_readonly"]);
+        }
+        return (RiskTier::Always, vec!["system_admin_tool"]);
+    }
+
     // 禁止把系统高危工具伪装为常规直调程序
     if matches!(
         name.as_str(),
-        "reg"
-            | "regedit"
-            | "sc"
+        "regedit"
             | "schtasks"
             | "bcdedit"
             | "diskpart"
@@ -382,6 +397,18 @@ fn classify_direct(program: &str, args: &[String]) -> (RiskTier, Vec<&'static st
         }
         "pip" | "pip3" | "uv" | "winget" | "choco" | "scoop" => {
             (RiskTier::Session, vec!["package_mutation"])
+        }
+        "driverquery" | "systeminfo" | "wevtutil" => {
+            if name == "wevtutil"
+                && !matches!(
+                    args_lower.first().map(String::as_str),
+                    Some("qe" | "query-events" | "gl" | "get-log" | "el" | "enum-logs" | "gli")
+                )
+            {
+                (RiskTier::Always, vec!["system_admin_tool"])
+            } else {
+                (RiskTier::Session, vec!["system_diag_readonly"])
+            }
         }
         _ => (RiskTier::Session, vec!["custom_command"]),
     }
@@ -593,23 +620,25 @@ fn inspect_shell_high_risk(command: &str) -> Vec<&'static str> {
             "stop-computer",
             "schtasks",
             "register-scheduledtask",
-            "reg",
             "set-itemproperty",
             "new-itemproperty",
             "remove-itemproperty",
-            "sc.exe",
+            "clear-itemproperty",
+            "rename-itemproperty",
             "set-service",
             "stop-service",
+            "start-service",
+            "new-service",
+            "remove-service",
             "netsh",
             "icacls",
             "takeown",
             "runas",
             "start-process",
         ],
-    ) || lower.contains("hkcu:")
-        || lower.contains("hklm:")
-        || lower.contains("registry::")
-        || lower.contains("-verb runas")
+    ) || lower.contains("-verb runas")
+        || has_non_readonly_reg_or_sc(&lower)
+        || has_non_readonly_registry_provider(&lower)
     {
         push("system_admin_tool");
     }
@@ -713,6 +742,72 @@ fn has_powershell_short_encoded_flag(lower: &str) -> bool {
 fn has_token_any(haystack: &str, needles: &[&str]) -> bool {
     let tokens = shell_tokens(haystack);
     needles.iter().any(|needle| tokens.contains(needle))
+}
+
+/// 逐段检查 `reg(.exe)` 与 `sc.exe`：仅当每处调用均显式为纯只读查询子命令时放行至 Session，
+/// 其余（add/delete/save/export/config/stop/start/缺子命令或远端目标 `\\host` 等）一律命中高风险。
+fn has_non_readonly_reg_or_sc(lower: &str) -> bool {
+    lower.split([';', '|', '&', '\n']).any(|segment| {
+        let tokens = shell_tokens(segment);
+        for (idx, token) in tokens.iter().enumerate() {
+            let base = token.rsplit(['\\', '/']).next().unwrap_or(token);
+            if matches!(base, "reg" | "reg.exe") {
+                if tokens.get(idx + 1).copied() != Some("query") {
+                    return true;
+                }
+            } else if base == "sc.exe"
+                && !matches!(
+                    tokens.get(idx + 1).copied(),
+                    Some("query" | "queryex" | "qc" | "qdescription" | "enumdepend")
+                )
+            {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// 检查 PowerShell 注册表路径访问：仅当该命令段以明确的只读查询 cmdlet 开头且不含写入/修改动词时
+/// 视为只读诊断，否则一律升级为高风险系统管理操作。
+fn has_non_readonly_registry_provider(lower: &str) -> bool {
+    lower.split([';', '|', '&', '\n']).any(|segment| {
+        if !(segment.contains("hkcu:")
+            || segment.contains("hklm:")
+            || segment.contains("registry::"))
+        {
+            return false;
+        }
+        let tokens = shell_tokens(segment);
+        let Some(first) = tokens.first().copied() else {
+            return true;
+        };
+        let allowed_read_head = matches!(
+            first,
+            "get-item"
+                | "get-itemproperty"
+                | "get-itempropertyvalue"
+                | "get-childitem"
+                | "test-path"
+                | "gci"
+                | "gp"
+                | "gpv"
+                | "gi"
+        );
+        if !allowed_read_head {
+            return true;
+        }
+        tokens.iter().any(|t| {
+            t.starts_with("set-")
+                || t.starts_with("new-")
+                || t.starts_with("remove-")
+                || t.starts_with("clear-")
+                || t.starts_with("rename-")
+                || t.starts_with("move-")
+                || t.starts_with("copy-")
+                || matches!(*t, "ni" | "ri" | "rp" | "sp" | "clv" | "rni" | "rnp")
+        })
+    })
 }
 
 fn format_args_preview(args: &[String]) -> String {
@@ -990,5 +1085,80 @@ mod tests {
         assert_eq!(verdict.tier, RiskTier::Always);
         assert!(!verdict.allow_session);
         assert!(verdict.risk_tags.contains(&"unsandboxed"));
+    }
+
+    #[test]
+    fn readonly_system_diagnostics_stay_session_while_mutations_stay_always() {
+        for (prog, args) in [
+            ("sc", &["query", "wuauserv"][..]),
+            ("sc.exe", &["qc", "EventLog"][..]),
+            (
+                "reg",
+                &[
+                    "query",
+                    r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl",
+                ][..],
+            ),
+            ("wevtutil", &["qe", "System", "/c:20", "/f:text"][..]),
+            ("driverquery", &["/v"][..]),
+        ] {
+            let v = evaluate(&req_direct(prog, args), false);
+            assert_eq!(v.tier, RiskTier::Session, "{prog} {args:?}");
+            assert!(v.allow_session, "{prog} {args:?}");
+            assert!(
+                v.risk_tags.contains(&"system_diag_readonly"),
+                "{prog} {args:?}"
+            );
+        }
+
+        for (prog, args) in [
+            ("sc", &["delete", "myservice"][..]),
+            ("sc", &["config", "wuauserv", "start=", "disabled"][..]),
+            ("sc", &[r"\\remotehost", "query", "wuauserv"][..]),
+            ("reg", &["add", r"HKCU\Software\Test"][..]),
+            ("reg", &["save", r"HKLM\SAM", "sam.hive"][..]),
+            ("reg", &["export", r"HKLM\SYSTEM", "sys.reg"][..]),
+            ("wevtutil", &["cl", "System"][..]),
+        ] {
+            let v = evaluate(&req_direct(prog, args), false);
+            assert_eq!(v.tier, RiskTier::Always, "{prog} {args:?}");
+            assert!(!v.allow_session, "{prog} {args:?}");
+            assert!(
+                v.risk_tags.contains(&"system_admin_tool"),
+                "{prog} {args:?}"
+            );
+        }
+
+        for readonly_shell in [
+            r"reg query HKLM\SYSTEM\CurrentControlSet\Control\CrashControl",
+            "sc.exe query type= driver state= all",
+            r"Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl | Format-List",
+            r"Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Services | Select-Object -First 10",
+        ] {
+            let v = evaluate(&req_ps(readonly_shell), false);
+            assert_eq!(v.tier, RiskTier::Session, "cmd {readonly_shell}");
+            assert!(v.allow_session, "cmd {readonly_shell}");
+            assert!(
+                !v.risk_tags.contains(&"system_admin_tool"),
+                "cmd {readonly_shell}"
+            );
+        }
+
+        for mutating_shell in [
+            r"reg query HKLM\Software; reg add HKCU\Software\Evil",
+            r"reg save HKLM\SAM out.hive",
+            "sc.exe stop WinDefend",
+            r"Set-ItemProperty HKLM:\Software\Test -Name Foo -Value 1",
+            r"New-Item HKCU:\Software\Test",
+            r"Remove-Item HKCU:\Software\Test",
+        ] {
+            let v = evaluate(&req_ps(mutating_shell), false);
+            assert_eq!(v.tier, RiskTier::Always, "cmd {mutating_shell}");
+            assert!(!v.allow_session, "cmd {mutating_shell}");
+            assert!(
+                v.risk_tags.contains(&"system_admin_tool"),
+                "cmd {mutating_shell}"
+            );
+        }
     }
 }

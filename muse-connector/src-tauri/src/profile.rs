@@ -128,6 +128,15 @@ impl Language {
     pub fn product_name(self) -> &'static str {
         self.text("Muse连接器", "MuseLink", "MuseLink", "MuseLink")
     }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Chinese => "zh-CN",
+            Self::English => "en",
+            Self::Japanese => "ja",
+            Self::Korean => "ko",
+        }
+    }
 }
 
 fn normalize_locale_primary(raw: &str) -> Option<String> {
@@ -303,6 +312,8 @@ pub struct DesktopState {
     pub device_name: String,
     pub device_name_update: Option<DeviceNameUpdate>,
     pub exec_enabled: bool,
+    pub remote_approval_enabled: bool,
+    pub remote_approval_mode: crate::core::remote_approval::RemoteApprovalMode,
     pub legacy_api_enabled: bool,
     pub permission_mode: String,
     pub capabilities: Vec<String>,
@@ -320,6 +331,8 @@ impl Default for DesktopState {
             device_name: String::new(),
             device_name_update: None,
             exec_enabled: false,
+            remote_approval_enabled: false,
+            remote_approval_mode: crate::core::remote_approval::RemoteApprovalMode::default(),
             legacy_api_enabled: false,
             permission_mode: "request_approval".into(),
             capabilities: vec![],

@@ -38,6 +38,8 @@ export type DeviceNameUpdate = { id: string; pending: boolean };
 export type ExecMode = "direct" | "powershell" | "cmd";
 export type RiskTier = "auto" | "session" | "always";
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
+export type TimedGrantTier = "sandbox" | "full";
+export type RemoteApprovalMode = "remote_preferred" | "remote_only" | "both";
 export interface AgentTokenScopes {
   computer_use?: boolean;
   search: boolean;
@@ -104,6 +106,63 @@ export interface SessionGrantView {
   token_label: string;
   workspace_path: string;
   expires_at_ms: number;
+  expired?: boolean;
+}
+export interface TimedGrantView {
+  grant_id: string;
+  token_id: string;
+  token_label: string;
+  tier: TimedGrantTier;
+  duration_sec: number;
+  created_at: string;
+  expires_at_ms: number;
+  granted_by: string;
+}
+export interface RecentExecView {
+  job_id: string;
+  token_id: string;
+  token_label: string;
+  command: string;
+  workspace_path: string;
+  sandboxed: boolean;
+  tier: RiskTier;
+  status: string;
+  exit_code: number | null;
+  approval_source: string;
+  actor: string | null;
+  created_at?: string | null;
+  expired_at?: string | null;
+  updated_at: string;
+}
+export type RemoteDeviceIcon = "phone" | "computer";
+export interface RemoteApprovalDeviceView {
+  id: string;
+  label: string;
+  platform: string;
+  note: string;
+  icon?: RemoteDeviceIcon | null;
+  created_at: string;
+  last_seen_at: string | null;
+  online: boolean;
+}
+export interface PendingPairingView {
+  label: string;
+  created_at: string;
+  expires_at_ms: number;
+}
+export interface IssuedPairingCode {
+  code: string;
+  label: string;
+  expires_at_ms: number;
+}
+export interface RemoteApprovalSnapshot {
+  enabled: boolean;
+  mode: RemoteApprovalMode;
+  has_pin: boolean;
+  pin_locked_until_ms: number | null;
+  active_clients: number;
+  devices: RemoteApprovalDeviceView[];
+  pending_pairing: PendingPairingView | null;
 }
 export interface Snapshot {
   run_id: string; profile: "development" | "production"; initialized: boolean; fresh_setup: boolean; setup_error: string | null;
@@ -126,8 +185,11 @@ export interface Snapshot {
   legacy_api_can_enable: boolean;
   pending_approvals: ApprovalView[];
   exec_sessions: SessionGrantView[];
+  timed_grants: TimedGrantView[];
+  recent_execs: RecentExecView[];
+  remote_approval: RemoteApprovalSnapshot;
   home: string; config: BridgeConfig;
-  desktop: { desired_enabled: boolean; provider: ProviderSettings; start_minimized: boolean; close_to_tray: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean; legacy_api_enabled?: boolean };
+  desktop: { desired_enabled: boolean; provider: ProviderSettings; start_minimized: boolean; close_to_tray: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean; remote_approval_enabled?: boolean; remote_approval_mode?: RemoteApprovalMode; legacy_api_enabled?: boolean };
   suggested_device_name: string | null;
   status: TunnelStatus;
   stats: ActivityStats & { file_activity: ActivityStats };
@@ -216,7 +278,9 @@ export function useBridge() {
   }, []);
   const fastPoll = snapshot?.index_status?.state === "indexing"
     || Boolean(snapshot?.file_access && snapshot.file_access.search !== "off" && snapshot.index_status?.state === "waiting")
-    || Boolean(snapshot?.pending_approvals?.length);
+    || Boolean(snapshot?.pending_approvals?.length)
+    || Boolean(snapshot?.timed_grants?.length)
+    || Boolean(snapshot?.remote_approval?.pending_pairing);
   useEffect(() => {
     if (!windowVisible) return;
     void refresh();

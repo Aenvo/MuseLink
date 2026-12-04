@@ -11,6 +11,7 @@ import { formatBytes } from "@/lib/use-bridge";
 import type { UpdaterModel } from "@/lib/use-updater";
 
 const githubRepositoryUrl = "https://github.com/Aenvo/MuseLink";
+const invoXUrl = "https://x.com/Invouxly";
 
 export default function About({
   version,
@@ -33,6 +34,14 @@ export default function About({
       await openUrl(githubRepositoryUrl);
     } catch {
       onError(t("无法打开 GitHub 仓库，请稍后重试。"));
+    }
+  };
+
+  const openInvoX = async () => {
+    try {
+      await openUrl(invoXUrl);
+    } catch {
+      onError(t("无法打开外部链接，请稍后重试。"));
     }
   };
 
@@ -147,7 +156,30 @@ export default function About({
 
       <Separator />
       <CardFooter className="bg-muted px-6 py-4">
-        <p>{t("如果 Muse连接器帮到了你，欢迎在 GitHub 点个 Star :)")}</p>
+        <p>
+          {(() => {
+            const template = t("如果 Muse连接器 帮到了你，欢迎在 GitHub 点个 Star，也可关注 {0} 获取更多更新动态 :)");
+            const [before, after] = template.split("{0}");
+            return (
+              <>
+                {before}
+                <a
+                  href={invoXUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="cursor-pointer text-link-accent underline underline-offset-2 transition-opacity hover:opacity-85"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openInvoX();
+                  }}
+                >
+                  Invo
+                </a>
+                {after}
+              </>
+            );
+          })()}
+        </p>
       </CardFooter>
     </Card>
   );

@@ -41,6 +41,8 @@ use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
 use super::handle;
 use super::path_guard;
+use super::remote_approval::RemoteApprovalRuntime;
+use super::remote_approval_api;
 use super::search::{SearchError, SearchRequest};
 use super::token;
 
@@ -204,6 +206,7 @@ struct Inner {
     access: std::sync::OnceLock<Arc<AccessRuntime>>,
     exec: std::sync::OnceLock<Arc<ExecRuntime>>,
     computer_use: std::sync::OnceLock<Arc<DesktopRuntime>>,
+    remote_approval: std::sync::OnceLock<Arc<RemoteApprovalRuntime>>,
     device_names: std::sync::OnceLock<std::sync::Weak<crate::service::ServiceController>>,
 }
 
@@ -240,6 +243,7 @@ impl ApiState {
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
                     computer_use: std::sync::OnceLock::new(),
+                    remote_approval: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -276,6 +280,7 @@ impl ApiState {
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
                     computer_use: std::sync::OnceLock::new(),
+                    remote_approval: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -332,11 +337,29 @@ impl ApiState {
         let _ = self.inner.computer_use.set(desktop.clone());
         desktop
     }
+    pub(crate) fn attach_remote_approval(&self, remote: Arc<RemoteApprovalRuntime>) {
+        let _ = self.inner.remote_approval.set(remote);
+    }
     pub(crate) fn attach_device_names(
         &self,
         controller: std::sync::Weak<crate::service::ServiceController>,
     ) {
         let _ = self.inner.device_names.set(controller);
+    }
+    pub(crate) fn access(&self) -> Option<&Arc<AccessRuntime>> {
+        self.inner.access.get()
+    }
+    pub(crate) fn exec(&self) -> Option<&Arc<ExecRuntime>> {
+        self.inner.exec.get()
+    }
+    pub(crate) fn remote_approval(&self) -> Option<&Arc<RemoteApprovalRuntime>> {
+        self.inner.remote_approval.get()
+    }
+    pub(crate) fn controller(&self) -> Option<Arc<crate::service::ServiceController>> {
+        self.inner
+            .device_names
+            .get()
+            .and_then(|weak| weak.upgrade())
     }
     fn as_agent(&self) -> Self {
         Self {
@@ -730,6 +753,7 @@ pub fn router(state: ApiState) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(state.as_agent());
+    let approval = remote_approval_api::router(state.clone());
     Router::new()
         .route("/api/health", get(health))
         .route("/api/list", get(list))
@@ -741,6 +765,7 @@ pub fn router(state: ApiState) -> Router {
         .method_not_allowed_fallback(not_found)
         .with_state(state)
         .nest("/agent/v1", agent)
+        .nest("/approval", approval)
 }
 
 /// 在 127.0.0.1 上启动服务（与 Python 版一致的绑定面）。

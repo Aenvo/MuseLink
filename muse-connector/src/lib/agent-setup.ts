@@ -193,6 +193,7 @@ export function connectorBrief(
   deviceName: string,
   capabilities: ConnectorCapabilities | boolean = true,
   tokenNote = "",
+  tailnetOnly = false,
 ) {
   const caps: ConnectorCapabilities = typeof capabilities === "boolean"
     ? { search: true, read: true, write: true, exec: capabilities }
@@ -201,9 +202,15 @@ export function connectorBrief(
 
   if (language === "ko") {
     const noteLine = trimmedNote ? `\n이 토큰의 용도 메모(로컬 참고용): ${trimmedNote}` : "";
+    const namingConflictRule = trimmedNote
+      ? `같은 이름의 커넥터가 이미 다른 토큰(또는 다른 URL)에서 사용 중이라면 기존 인증 정보를 덮어쓰지 말고, 기존 커넥터를 유지한 채 메모를 접미사로 붙인 별도 커넥터(예: 「Muse 로컬 파일 - ${deviceName} (${trimmedNote})」)를 만들지 먼저 물어봐 주세요. 동일한 토큰을 갱신하는 경우에만 기존 커넥터를 덮어쓰세요.`
+      : `같은 이름의 커넥터가 이미 다른 토큰(또는 다른 URL)에서 사용 중이라면 기존 인증 정보를 덮어쓰지 말고, 기존 토큰을 교체할지 다른 이름으로 새 커넥터를 만들지 먼저 물어봐 주세요.`;
+    const serveHint = tailnetOnly
+      ? `\n현재 주소는 Tailscale Serve(동일 Tailnet 내부 전용) 모드입니다. 최초 연결 검증이 시간 초과되거나 도달할 수 없는 경우 먼저 Muse가 같은 Tailnet에 있는지 확인해 주세요. 같은 Tailnet 밖에 있는 경우에만 MuseLink를 잠시 공개 모드(Tailscale Funnel)로 전환해 검증을 마친 뒤 다시 Tailscale Serve로 되돌리도록 안내해 주세요.`
+      : "";
     const introduction = deviceName
       ? `기기 「${deviceName}」용으로 이름이 「Muse 로컬 파일 - ${deviceName}」인 Custom Connector를 설정해 주세요. HTTPS 기본 URL은 ${origin}, API 접두사는 /agent/v1입니다.${noteLine}
-커넥터를 생성하거나 이름을 변경하기 전에 기기 이름을 저에게 확인해 주세요. 이미 이 URL을 사용하는 커넥터가 있다면 그 표시 이름을 업데이트하세요. 요청한 이름이 다른 URL에서 이미 사용 중이라면 진행하기 전에 다른 이름을 선택하도록 물어봐 주세요.
+커넥터를 생성하거나 이름을 변경하기 전에 기기 이름을 저에게 확인해 주세요. ${namingConflictRule}
 이 커넥터는 기기 「${deviceName}」 전용입니다. 제가 기기를 지정하지 않았거나 이름이 모호한 경우 어느 기기를 사용할지 물어봐 주세요. 제가 이 기기를 지정했다면 반드시 이 커넥터만 사용하고, 사용할 수 없는 경우 다른 기기로 전환하지 말고 그 사실을 보고해 주세요. 아래 설정 테스트에도 이 커넥터를 사용해 주세요.`
       : `이름이 「Muse 로컬 파일」인 Custom Connector를 설정해 주세요. HTTPS 기본 URL은 ${origin}, API 접두사는 /agent/v1입니다.${noteLine}`;
     const lines: string[] = [
@@ -230,10 +237,10 @@ export function connectorBrief(
     }
     if (caps.computerUse) lines.push(desktopInstructions[language]);
     if (caps.exec) {
-      lines.push("- POST /agent/v1/exec는 허용된 프로젝트 하위 폴더 내에서 명령을 실행합니다(드라이브 루트 직접 실행 불가). {\"root\":\"alias\",\"cwd\":\"프로젝트 폴더 상대 경로\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"실행 목적 요약\"} 형식을 우선 사용하세요. 셸 파이프라인이나 스크립트가 필요하면 program/args 대신 mode를 \"powershell\" 또는 \"cmd\"로 지정하고 \"command\"를 전달하세요. 명령은 기본적으로 Windows 쓰기 제한 샌드박스에서 실행됩니다. 빠르고 자동 허용되는 명령은 HTTP 200을 즉시 반환합니다. 시간이 오래 걸리거나 승인이 필요한 작업은 job_id, status(\"running\" 또는 \"awaiting_approval\"), retry_after_ms와 함께 HTTP 202를 반환합니다. status가 \"awaiting_approval\" 또는 \"running\"인 동안에는 멈춰서 채팅 답변을 기다리지 마세요. 승인 창은 Windows에 자동으로 표시됩니다(120초 제한). status가 종료 상태(\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", \"expired\")가 될 때까지 GET /agent/v1/exec/<job_id>?wait_ms=20000을 즉시 반복 폴링하세요. 제가 승인/거부하거나 작업이 끝나면 엔드포인트가 즉시 응답합니다. status가 \"expired\" 또는 \"denied\"이면 자동 재시도하지 말고 그 사실을 명확히 보고하세요. 폴링은 \"awaiting_approval\" 최대 연속 8회, \"running\" 최대 연속 18회까지 시도하고, 그래도 끝나지 않으면 job_id와 현재 status를 보고한 뒤 POST /agent/v1/exec/<job_id>/cancel로 취소할지 물어봐 주세요.");
+      lines.push("- POST /agent/v1/exec는 허용된 프로젝트 하위 폴더 내에서 명령을 실행합니다(드라이브 루트 직접 실행 불가). {\"root\":\"alias\",\"cwd\":\"프로젝트 폴더 상대 경로\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"실행 목적 요약\"} 형식을 우선 사용하세요. 셸 파이프라인이나 스크립트가 필요하면 program/args 대신 mode를 \"powershell\" 또는 \"cmd\"로 지정하고 \"command\"를 전달하세요. 명령은 기본적으로 Windows 쓰기 제한 샌드박스에서 실행됩니다. 빠르고 자동 허용되는 명령은 HTTP 200을 즉시 반환합니다. 시간이 오래 걸리거나 승인이 필요한 작업은 job_id, status(\"running\" 또는 \"awaiting_approval\"), retry_after_ms와 함께 HTTP 202를 반환합니다. status가 \"awaiting_approval\" 또는 \"running\"인 동안에는 멈춰서 채팅 답변을 기다리지 마세요. 승인 요청은 대상 Windows 또는 페어링된 원격 승인 콘솔에 자동으로 표시됩니다(180초 제한). status가 종료 상태(\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", \"expired\")가 될 때까지 GET /agent/v1/exec/<job_id>?wait_ms=20000을 즉시 반복 폴링하세요. 제가 승인/거부하거나 작업이 끝나면 엔드포인트가 즉시 응답합니다. status가 \"expired\" 또는 \"denied\"이면 자동 재시도하지 말고 그 사실을 명확히 보고하세요. 폴링은 \"awaiting_approval\" 최대 연속 12회, \"running\" 최대 연속 18회까지 시도하고, 그래도 끝나지 않으면 job_id와 현재 status를 보고한 뒤 POST /agent/v1/exec/<job_id>/cancel로 취소할지 물어봐 주세요.");
     }
     return `${introduction}
-전용 agent-token은 보안 카드로 수집해 주세요. 각 요청에는 Authorization: Bearer <token>을 포함하세요. 토큰은 별도로 보관하고 ${origin}/agent/v1/ 요청에만 사용하며, 대화에는 결과만 표시하세요.
+전용 agent-token은 보안 카드로 수집해 주세요. 각 요청에는 Authorization: Bearer <token>을 포함하세요. 토큰은 별도로 보관하고 ${origin}/agent/v1/ 요청에만 사용하며, 대화에는 결과만 표시하세요.${serveHint}
 
 API는 JSON을 반환합니다. POST 요청에는 Content-Type: application/json을 보내고, GET 쿼리 매개변수는 URL 인코딩하세요. root에는 허용된 별칭을, path에는 그 안의 상대 경로를 사용하세요.
 ${lines.join("\n")}
@@ -243,9 +250,15 @@ ${lines.join("\n")}
 
   if (language === "ja") {
     const noteLine = trimmedNote ? `\nこのトークンの用途メモ（ローカル参考）: ${trimmedNote}` : "";
+    const namingConflictRule = trimmedNote
+      ? `同名のコネクタが既に別のトークン（または別の URL）で使われている場合は、既存の認証情報を上書きせず、既存のコネクタを残してメモを接尾辞にした別コネクタ（例：「Muse ローカルファイル - ${deviceName}（${trimmedNote}）」）を作成するか先に私へ確認してください。同じトークンを更新する場合に限り既存コネクタを上書きしてください。`
+      : `同名のコネクタが既に別のトークン（または別の URL）で使われている場合は、既存の認証情報を上書きせず、古いトークンを置き換えるか別の名前で新規作成するか先に私へ確認してください。`;
+    const serveHint = tailnetOnly
+      ? `\n現在のアドレスは Tailscale Serve（同一 Tailnet 内のみ到達可能）です。初回セットアップの疎通確認がタイムアウトまたは到達不能となった場合は、まず Muse が同じ Tailnet 内にあるか確認してください。別のネットワークにある場合に限り、MuseLink を一時的にパブリックモード（Tailscale Funnel）へ切り替えて検証し、完了後に Tailscale Serve へ戻すよう私に案内してください。`
+      : "";
     const introduction = deviceName
       ? `デバイス「${deviceName}」用に、名前が「Muse ローカルファイル - ${deviceName}」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}
-コネクタを作成または名前変更する前に、デバイス名を私に確認してください。この URL を使うコネクタが既にある場合は、その表示名を更新してください。要求された名前が別の URL で使われている場合は、進める前に別の名前を選ばせてください。
+コネクタを作成または名前変更する前に、デバイス名を私に確認してください。${namingConflictRule}
 このコネクタはデバイス「${deviceName}」専用です。私がデバイスを指定していない、または名前が曖昧な場合は、どのデバイスを使うか聞いてください。このデバイスを名指しした場合は、このコネクタだけを使ってください。利用できない場合は、その旨を報告し、別のデバイスへ切り替えないでください。以下のセットアップテストにはこのコネクタを使ってください。`
       : `名前が「Muse ローカルファイル」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}`;
     const lines: string[] = [
@@ -272,10 +285,10 @@ ${lines.join("\n")}
     }
     if (caps.computerUse) lines.push(desktopInstructions[language]);
     if (caps.exec) {
-      lines.push("- POST /agent/v1/exec は、許可済みプロジェクトのサブフォルダー内でコマンドを実行します（ドライブのルート直下は不可）。{\"root\":\"alias\",\"cwd\":\"プロジェクトフォルダーの相対パス\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"意図の要約\"} の形式を優先してください。シェルのパイプラインやスクリプトには、program/args の代わりに mode を \"powershell\" または \"cmd\" にして \"command\" を渡してください。コマンドは既定で Windows の書き込み制限付きサンドボックス内で実行されます。高速で自動許可されるコマンドは HTTP 200 を直接返します。長時間かかるジョブや承認が必要なジョブは、job_id、status（\"running\" または \"awaiting_approval\"）、retry_after_ms とともに HTTP 202 を返します。status が \"awaiting_approval\" または \"running\" の間は、止まってチャットでの私の返信を待たないでください。承認ダイアログは Windows 上に自動で表示されます（120 秒でタイムアウト）。status が終端状態（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）になるまで、GET /agent/v1/exec/<job_id>?wait_ms=20000 をすぐにポーリングし続けてください。私が承認または拒否するか、ジョブが終われば、エンドポイントは即座に返ります。status が \"expired\" または \"denied\" になった場合は、自動で再試行せず、その旨を明確に報告してください。ポーリングの上限は \"awaiting_approval\" で連続 8 回、\"running\" で連続 18 回までとし、それでも終わらない場合は job_id と現在の status を報告し、POST /agent/v1/exec/<job_id>/cancel で中止するか尋ねてください。");
+      lines.push("- POST /agent/v1/exec は、許可済みプロジェクトのサブフォルダー内でコマンドを実行します（ドライブのルート直下は不可）。{\"root\":\"alias\",\"cwd\":\"プロジェクトフォルダーの相対パス\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"意図の要約\"} の形式を優先してください。シェルのパイプラインやスクリプトには、program/args の代わりに mode を \"powershell\" または \"cmd\" にして \"command\" を渡してください。コマンドは既定で Windows の書き込み制限付きサンドボックス内で実行されます。高速で自動許可されるコマンドは HTTP 200 を直接返します。長時間かかるジョブや承認が必要なジョブは、job_id、status（\"running\" または \"awaiting_approval\"）、retry_after_ms とともに HTTP 202 を返します。status が \"awaiting_approval\" または \"running\" の間は、止まってチャットでの私の返信を待たないでください。承認要求は対象 Windows またはペアリング済みのリモート承認コンソールへ自動で届きます（180 秒でタイムアウト）。status が終端状態（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）になるまで、GET /agent/v1/exec/<job_id>?wait_ms=20000 をすぐにポーリングし続けてください。私が承認または拒否するか、ジョブが終われば、エンドポイントは即座に返ります。status が \"expired\" または \"denied\" になった場合は、自動で再試行せず、その旨を明確に報告してください。ポーリングの上限は \"awaiting_approval\" で連続 12 回、\"running\" で連続 18 回までとし、それでも終わらない場合は job_id と現在の status を報告し、POST /agent/v1/exec/<job_id>/cancel で中止するか尋ねてください。");
     }
     return `${introduction}
-専用の agent-token はセキュリティカードで収集してください。各リクエストには Authorization: Bearer <token> を送ってください。トークンは別々に保管し、${origin}/agent/v1/ へのリクエストにだけ使ってください。会話には結果だけを表示してください。
+専用の agent-token はセキュリティカードで収集してください。各リクエストには Authorization: Bearer <token> を送ってください。トークンは別々に保管し、${origin}/agent/v1/ へのリクエストにだけ使ってください。会話には結果だけを表示してください。${serveHint}
 
 API は JSON を返します。POST リクエストでは Content-Type: application/json を送り、GET のクエリパラメータは URL エンコードしてください。root には許可済みの別名を、path にはその中の相対パスを使ってください。
 ${lines.join("\n")}
@@ -285,9 +298,15 @@ ${lines.join("\n")}
 
   if (language === "en") {
     const noteLine = trimmedNote ? `\nToken local note (for reference): ${trimmedNote}` : "";
+    const namingConflictRule = trimmedNote
+      ? `If a connector with the same name already exists for a different token (or a different URL), do not overwrite its existing credential—ask me first whether to keep the existing connector and create a separate one suffixed with the note (e.g., “Muse Local Files - ${deviceName} (${trimmedNote})”). Only update an existing connector in place when replacing the same token.`
+      : `If a connector with the same name already exists for a different token (or a different URL), do not overwrite its existing credential—ask me first whether to replace the old token or choose a distinct name for a separate connector.`;
+    const serveHint = tailnetOnly
+      ? `\nThis address uses Tailscale Serve (Tailnet-only, reachable only within the same Tailnet). If the initial setup verification times out or is unreachable, first confirm that Muse is on the same Tailnet; only if it is outside this Tailnet, ask me to temporarily switch MuseLink to a public mode (Tailscale Funnel) for verification and switch back to Tailscale Serve afterward.`
+      : "";
     const introduction = deviceName
       ? `Set up a Custom Connector for the device “${deviceName}”, named “Muse Local Files - ${deviceName}”. Its HTTPS base URL is ${origin} and its API prefix is /agent/v1.${noteLine}
-Confirm the device name with me before creating or renaming the connector. If a connector already uses this URL, update its display name. If the requested name exists for a different URL, ask me to choose a distinct name before proceeding.
+Confirm the device name with me before creating or renaming the connector. ${namingConflictRule}
 This connector serves only “${deviceName}”. Ask me which device to use if I haven't specified one or the name is ambiguous. If I name this device, use only this connector. If it is unavailable, report that and don't switch to a different device. Use this connector for the setup test below.`
       : `Set up a Custom Connector named “Muse Local Files”. Its HTTPS base URL is ${origin} and its API prefix is /agent/v1.${noteLine}`;
     const lines: string[] = [
@@ -314,10 +333,10 @@ This connector serves only “${deviceName}”. Ask me which device to use if I 
     }
     if (caps.computerUse) lines.push(desktopInstructions[language]);
     if (caps.exec) {
-      lines.push("- POST /agent/v1/exec runs a command inside an authorized project subfolder (never a bare drive root). Prefer {\"root\":\"alias\",\"cwd\":\"relative project folder\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"brief intent\"}. For shell pipelines or scripts, set mode to \"powershell\" or \"cmd\" and pass \"command\" instead of program/args. Commands run inside a Windows write-restricted sandbox by default. Fast auto-allowed commands return HTTP 200 directly; long-running or approval-required jobs return HTTP 202 with job_id, status (\"running\" or \"awaiting_approval\"), and retry_after_ms. When status is \"awaiting_approval\" or \"running\", do NOT stop and wait for me to reply in chat—the approval dialog pops up automatically on Windows (120s timeout). Immediately keep polling GET /agent/v1/exec/<job_id>?wait_ms=20000 until status reaches a terminal state (\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", or \"expired\"). The endpoint returns immediately once I approve/deny or the job finishes. If status becomes \"expired\" or \"denied\", report it clearly instead of retrying automatically. Cap polling at 8 consecutive calls for \"awaiting_approval\" and 18 consecutive calls for \"running\"; if still unfinished, report the job_id and current status and ask whether to cancel via POST /agent/v1/exec/<job_id>/cancel.");
+      lines.push("- POST /agent/v1/exec runs a command inside an authorized project subfolder (never a bare drive root). Prefer {\"root\":\"alias\",\"cwd\":\"relative project folder\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"brief intent\"}. For shell pipelines or scripts, set mode to \"powershell\" or \"cmd\" and pass \"command\" instead of program/args. Commands run inside a Windows write-restricted sandbox by default. Fast auto-allowed commands return HTTP 200 directly; long-running or approval-required jobs return HTTP 202 with job_id, status (\"running\" or \"awaiting_approval\"), and retry_after_ms. When status is \"awaiting_approval\" or \"running\", do NOT stop and wait for me to reply in chat—the approval prompt is delivered automatically to Windows or my paired remote approval console (180s timeout). Immediately keep polling GET /agent/v1/exec/<job_id>?wait_ms=20000 until status reaches a terminal state (\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", or \"expired\"). The endpoint returns immediately once I approve/deny or the job finishes. If status becomes \"expired\" or \"denied\", report it clearly instead of retrying automatically. Cap polling at 12 consecutive calls for \"awaiting_approval\" and 18 consecutive calls for \"running\"; if still unfinished, report the job_id and current status and ask whether to cancel via POST /agent/v1/exec/<job_id>/cancel.");
     }
     return `${introduction}
-Use a security card to collect the dedicated agent-token. Send Authorization: Bearer <token> on each request. Store it separately and use it only for requests to ${origin}/agent/v1/. Show only the results in the conversation.
+Use a security card to collect the dedicated agent-token. Send Authorization: Bearer <token> on each request. Store it separately and use it only for requests to ${origin}/agent/v1/. Show only the results in the conversation.${serveHint}
 
 The API returns JSON. Send Content-Type: application/json for POST requests and URL-encode GET query parameters. Use the authorized alias as root and the relative path within it as path.
 ${lines.join("\n")}
@@ -326,9 +345,15 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
   }
 
   const noteLine = trimmedNote ? `\n此令牌 Muse 备注（仅供参考）：${trimmedNote}` : "";
+  const namingConflictRule = trimmedNote
+    ? `若同名连接器已存在且正在使用另一枚令牌（或指向其他地址），请不要直接覆盖原有凭证，先向我确认是否保留原连接器，并使用备注作为后缀新建独立连接器（例如「Muse 本机文件 - ${deviceName}（${trimmedNote}）」）。仅在确定是更新同一枚令牌时才覆盖现有连接器。`
+    : `若同名连接器已存在且正在使用另一枚令牌（或指向其他地址），请不要直接覆盖原有凭证，先询问我是替换旧令牌还是另选不同名称新建独立连接器。`;
+  const serveHint = tailnetOnly
+    ? `\n当前地址为 Tailscale Serve 内网模式（仅同 Tailnet 内设备可达）。若首次添加连接器时校验超时或不可达，请先确认 Muse 所在环境与本机在同一 Tailnet；如确实不在同一 Tailnet，再提醒我临时切换到公网模式（Tailscale Funnel）完成校验后切回 Tailscale Serve。`
+    : "";
   const introduction = deviceName
     ? `请为设备「${deviceName}」配置名为「Muse 本机文件 - ${deviceName}」的 Custom Connector。HTTPS 地址为 ${origin}，接口前缀为 /agent/v1。${noteLine}
-创建或改名前请向我确认设备名称。若此地址已有连接器，请更新它的显示名称。若同名连接器指向其他地址，请先让我选择一个不同的名称。
+创建或改名前请向我确认设备名称。${namingConflictRule}
 此连接器只对应设备「${deviceName}」。若我没有指定设备，或名称有歧义，请先问我要用哪台。点名这台设备时，只使用此连接器。若设备不可用，请报告情况，不要自动换到其他设备。下方的接入试用请使用此连接器。`
     : `请配置一个名为「Muse 本机文件」的 Custom Connector。HTTPS 地址为 ${origin}，接口前缀为 /agent/v1。${noteLine}`;
   const lines: string[] = [
@@ -355,10 +380,10 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
   }
   if (caps.computerUse) lines.push(desktopInstructions[language]);
   if (caps.exec) {
-    lines.push("- POST /agent/v1/exec 在已授权的具体项目子目录内执行命令（不可直接传盘符根目录）。优先使用直调模式：{\"root\":\"目录别名\",\"cwd\":\"项目相对路径\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"简要意图\"}；需要管道或脚本时把 mode 设为 \"powershell\" 或 \"cmd\" 并传 \"command\"。命令默认运行在 Windows 写受限沙箱中。快速且免审批的命令会直接返回 HTTP 200 与完整输出；耗时或需人工审批的任务返回 HTTP 202（含 job_id、status 为 \"running\" 或 \"awaiting_approval\"、retry_after_ms）。若状态为 \"awaiting_approval\" 或 \"running\"，不要中断当前工作流或停下来等我在聊天里回复——电脑端会自动置顶弹出审批窗（120 秒有效），请直接持续轮询 GET /agent/v1/exec/<job_id>?wait_ms=20000 直到进入终态（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）；我一旦在电脑上点允许/拒绝或任务结束，该接口会立刻返回，无需我回聊天报备。若状态变为 \"expired\"（审批超时）或 \"denied\"（已拒绝），请直接告知我，不要自动重试。轮询请设上限：\"awaiting_approval\" 最多连续 8 次，\"running\" 最多连续 18 次；达到上限仍未结束时，汇报 job_id 与当前状态，并询问是否通过 POST /agent/v1/exec/<job_id>/cancel 中止。");
+    lines.push("- POST /agent/v1/exec 在已授权的具体项目子目录内执行命令（不可直接传盘符根目录）。优先使用直调模式：{\"root\":\"目录别名\",\"cwd\":\"项目相对路径\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"简要意图\"}；需要管道或脚本时把 mode 设为 \"powershell\" 或 \"cmd\" 并传 \"command\"。命令默认运行在 Windows 写受限沙箱中。快速且免审批的命令会直接返回 HTTP 200 与完整输出；耗时或需人工审批的任务返回 HTTP 202（含 job_id、status 为 \"running\" 或 \"awaiting_approval\"、retry_after_ms）。若状态为 \"awaiting_approval\" 或 \"running\"，不要中断当前工作流或停下来等我在聊天里回复——审批请求会自动推送至本机弹窗或我已配对的远程审批控制台（统一 180 秒 / 3 分钟有效），请直接持续轮询 GET /agent/v1/exec/<job_id>?wait_ms=20000 直到进入终态（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）；我一旦点允许/拒绝或任务结束，该接口会立刻返回，无需我回聊天报备。若状态变为 \"expired\"（审批超时）或 \"denied\"（已拒绝），请直接告知我，不要自动重试。轮询请设上限：\"awaiting_approval\" 最多连续 12 次，\"running\" 最多连续 18 次；达到上限仍未结束时，汇报 job_id 与当前状态，并询问是否通过 POST /agent/v1/exec/<job_id>/cancel 中止。");
   }
   return `${introduction}
-请用安全卡片收集此连接专用的 agent-token，每次请求发送 Authorization: Bearer <令牌>。使用独立的凭证项，只在请求 ${origin}/agent/v1/ 下的接口时使用。对话中只显示调用结果。
+请用安全卡片收集此连接专用的 agent-token，每次请求发送 Authorization: Bearer <令牌>。使用独立的凭证项，只在请求 ${origin}/agent/v1/ 下的接口时使用。对话中只显示调用结果。${serveHint}
 
 接口返回 JSON。POST 请求发送 Content-Type: application/json。GET 查询参数需做 URL 编码。各路径使用授权别名 root 与该别名内的相对路径 path。
 ${lines.join("\n")}

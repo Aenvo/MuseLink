@@ -21,6 +21,7 @@ const riskTagLabels = {
   unsandboxed: "跳出写受限沙箱",
   shell_powershell: "PowerShell 脚本",
   shell_cmd: "cmd 命令行",
+  system_diag_readonly: "只读系统诊断",
   system_admin_tool: "系统管理工具",
   obfuscated_command: "疑似编码或混淆命令",
   download_cradle: "远程下载并直接执行",
@@ -69,6 +70,9 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
   const remaining = Math.max(0, Math.ceil((current.expires_at_ms - now) / 1000));
   const expired = remaining <= 0;
   const highRisk = current.tier === "always" || !current.sandboxed;
+  const remoteOnly =
+    !!bridge.snapshot?.remote_approval?.enabled &&
+    bridge.snapshot.remote_approval.mode === "remote_only";
   const disabled = submitting || !!bridge.busy || expired;
   const openFolderTip = isMacOS() ? t("点击在访达中打开") : t("点击在文件管理器中打开");
 
@@ -118,7 +122,9 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
           event.preventDefault();
-          void decide("deny");
+          if (!remoteOnly) {
+            void decide("deny");
+          }
         }}
         onPointerDownOutside={(event) => event.preventDefault()}
         className="max-w-lg gap-4 rounded-xl"
@@ -127,14 +133,20 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
           <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="size-4 shrink-0" />
             <DialogTitle className="text-base font-bold">
-              {highRisk ? t("允许执行高风险命令？") : t("允许 Muse 运行此命令？")}
+              {remoteOnly
+                ? t("等待远程审批此命令")
+                : highRisk
+                  ? t("允许执行高风险命令？")
+                  : t("允许 Muse 运行此命令？")}
             </DialogTitle>
             {approvals.length > 1 ? (
               <Badge variant="outline">1 / {approvals.length}</Badge>
             ) : null}
           </div>
           <DialogDescription className="text-caption">
-            {t("以下目录、命令与风险标签由本机直接解析。请核对后再决定是否放行。")}
+            {remoteOnly
+              ? t("当前为「仅远程网页」模式，本机已禁用放行按钮；请在远程审批台批准，或在此处拒绝。")
+              : t("以下目录、命令与风险标签由本机直接解析。请核对后再决定是否放行。")}
           </DialogDescription>
         </DialogHeader>
 
@@ -249,7 +261,7 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
           >
             {t("拒绝")}
           </Button>
-          {current.allow_session ? (
+          {!remoteOnly && current.allow_session ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -266,13 +278,15 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
               </TooltipContent>
             </Tooltip>
           ) : null}
-          <Button
-            type="button"
-            disabled={disabled}
-            onClick={() => void decide("allow_once")}
-          >
-            {t("仅允许本次")}
-          </Button>
+          {!remoteOnly ? (
+            <Button
+              type="button"
+              disabled={disabled}
+              onClick={() => void decide("allow_once")}
+            >
+              {t("仅允许本次")}
+            </Button>
+          ) : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>

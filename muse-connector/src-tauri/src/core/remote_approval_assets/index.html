@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>MuseLink Remote Approval</title>
+  <link rel="icon" type="image/png" href="/approval/icon.png" />
+  <link rel="stylesheet" href="/approval/app.css" />
+</head>
+<body>
+  <div id="timed-banner" class="timed-banner hidden" role="alert"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <img class="brand-icon" src="/approval/icon.png" alt="MuseLink" width="34" height="34" />
+        <div class="brand-meta">
+          <div class="brand-title">
+            <span id="brand-name">MuseLink</span>
+          </div>
+          <div class="brand-sub" id="subtitle-text"></div>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <span id="host-label" class="host-label hidden"></span>
+        <span id="exposure-badge" class="pill pill-outline hidden"></span>
+        <span id="conn-badge" class="pill pill-ok hidden"></span>
+      </div>
+
+      <div class="topbar-right">
+        <div class="lang-menu-wrap" id="lang-menu-wrap">
+          <button
+            id="lang-toggle-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Language"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
+              <path d="M2 12h20"></path>
+            </svg>
+          </button>
+          <div id="lang-menu" class="lang-menu hidden" role="menu">
+            <button type="button" class="lang-option" role="menuitemradio" data-lang="zh-CN">简体中文</button>
+            <button type="button" class="lang-option" role="menuitemradio" data-lang="en">English</button>
+            <button type="button" class="lang-option" role="menuitemradio" data-lang="ja">日本語</button>
+            <button type="button" class="lang-option" role="menuitemradio" data-lang="ko">한국어</button>
+          </div>
+        </div>
+        <button id="device-rename-btn" class="btn-topbar hidden" type="button"></button>
+        <button id="notify-btn" class="btn-topbar hidden" type="button"></button>
+        <button id="logout-btn" class="btn-topbar btn-topbar-danger hidden" type="button"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <!-- Pairing View -->
+    <section id="pair-view" class="pair-shell hidden">
+      <div class="pair-card">
+        <div class="pair-head">
+          <h1 id="pair-title"></h1>
+          <p id="pair-desc" class="muted"></p>
+        </div>
+        <form id="pair-form" class="stack-md" autocomplete="off">
+          <label class="field">
+            <span id="pair-code-label" class="field-label"></span>
+            <input
+              id="pair-code-input"
+              class="input input-mono input-lg"
+              type="text"
+              inputmode="text"
+              placeholder="XXXX-XXXX-XXXX"
+              maxlength="16"
+              required
+            />
+          </label>
+          <label class="field">
+            <span id="pair-device-label" class="field-label"></span>
+            <input
+              id="pair-device-input"
+              class="input"
+              type="text"
+              maxlength="32"
+            />
+          </label>
+          <div id="pair-error" class="alert alert-danger hidden"></div>
+          <button id="pair-submit-btn" class="btn btn-info btn-block" type="submit"></button>
+        </form>
+        <p id="pair-security-note" class="pair-footnote muted"></p>
+      </div>
+    </section>
+
+    <!-- Authenticated Console View -->
+    <section id="console-view" class="console-grid hidden">
+      <div class="col-main">
+        <!-- Pending Approvals -->
+        <section class="card">
+          <div class="section-head">
+            <div class="section-head-copy">
+              <h2 id="pending-title"></h2>
+              <p id="pending-sub" class="muted small"></p>
+            </div>
+          </div>
+          <div id="pending-list" class="stack-md"></div>
+        </section>
+
+        <!-- Recent Executions -->
+        <section class="card">
+          <div class="section-head">
+            <div class="section-head-copy">
+              <h2 id="recent-title"></h2>
+              <p id="recent-sub" class="muted small"></p>
+            </div>
+          </div>
+          <div id="recent-list" class="stack-sm"></div>
+          <nav id="recent-pagination" class="pagination hidden" aria-label="Pagination"></nav>
+        </section>
+      </div>
+
+      <aside class="col-side">
+        <!-- Timed Auto-Approve -->
+        <section class="card">
+          <div class="section-head">
+            <div class="section-head-copy">
+              <div class="title-with-badge">
+                <h2 id="timed-title"></h2>
+                <span id="timed-badge" class="pill pill-outline-warn"></span>
+              </div>
+              <p id="timed-sub" class="muted small"></p>
+            </div>
+            <button
+              id="timed-switch"
+              class="switch"
+              type="button"
+              role="switch"
+              aria-checked="false"
+            >
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+          <div id="timed-list" class="stack-sm"></div>
+        </section>
+
+        <!-- Active 4h Sessions -->
+        <section class="card">
+          <div class="section-head">
+            <div class="section-head-copy">
+              <h2 id="sessions-title"></h2>
+              <p id="sessions-sub" class="muted small"></p>
+            </div>
+            <button id="revoke-sessions-btn" class="btn-topbar hidden" type="button"></button>
+          </div>
+          <div id="sessions-list" class="stack-sm"></div>
+          <nav id="sessions-pagination" class="pagination hidden" aria-label="Pagination"></nav>
+        </section>
+
+        <!-- L1 Token Emergency Controls -->
+        <section class="card">
+          <div class="section-head">
+            <div class="section-head-copy">
+              <h2 id="tokens-title"></h2>
+              <p id="tokens-sub" class="muted small"></p>
+            </div>
+          </div>
+          <div id="tokens-list" class="stack-sm"></div>
+        </section>
+      </aside>
+    </section>
+  </main>
+
+  <!-- Timed Auto-Approve Modal (unified with MuseLink desktop TimedGrantDialog) -->
+  <div id="timed-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tm-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-left">
+            <svg id="tm-warn-svg" class="modal-warn-icon warn-amber" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path>
+              <path d="M12 9v4"></path>
+              <path d="M12 17h.01"></path>
+            </svg>
+            <h2 id="tm-title"></h2>
+          </div>
+          <button id="tm-close-btn" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+        <p id="tm-lead" class="modal-lead"></p>
+      </div>
+
+      <div class="modal-body">
+        <label class="field">
+          <span id="tm-token-label" class="field-label"></span>
+          <select id="tm-token-select" class="input select-input"></select>
+        </label>
+
+        <div class="field">
+          <span id="tm-tier-label" class="field-label"></span>
+          <div class="segmented" id="tm-tier-group">
+            <button type="button" class="seg-btn" data-tier="sandbox" id="tm-tier-sandbox"></button>
+            <button type="button" class="seg-btn" data-tier="full" id="tm-tier-full"></button>
+          </div>
+        </div>
+
+        <div class="field">
+          <span id="tm-duration-label" class="field-label"></span>
+          <div class="preset-row" id="tm-preset-row">
+            <button type="button" class="preset-btn" data-sec="900" id="tm-preset-900"></button>
+            <button type="button" class="preset-btn" data-sec="1800" id="tm-preset-1800"></button>
+            <button type="button" class="preset-btn" data-sec="3600" id="tm-preset-3600"></button>
+            <button type="button" class="preset-btn" data-sec="custom" id="tm-custom-btn"></button>
+          </div>
+          <div id="tm-custom-wrap" class="custom-hours hidden">
+            <input id="tm-hours-input" class="input input-mono" type="number" min="1" max="24" step="1" value="2" />
+            <span id="tm-hours-unit" class="muted small"></span>
+          </div>
+        </div>
+
+        <!-- Structured Risk Capability Card -->
+        <div class="risk-panel" id="tm-risk-panel">
+          <div class="risk-item">
+            <span id="tm-cap1-ico" class="risk-ico risk-ico-blue" aria-hidden="true"></span>
+            <div class="risk-copy">
+              <div class="risk-item-title" id="tm-cap1-title"></div>
+              <div class="risk-item-desc" id="tm-cap1-desc"></div>
+            </div>
+          </div>
+          <div class="risk-item">
+            <span class="risk-ico risk-ico-slate" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" x2="20" y1="19" y2="19"></line>
+              </svg>
+            </span>
+            <div class="risk-copy">
+              <div class="risk-item-title" id="tm-cap2-title"></div>
+              <div class="risk-item-desc" id="tm-cap2-desc"></div>
+            </div>
+          </div>
+          <div class="risk-item">
+            <span class="risk-ico risk-ico-cyan" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
+                <path d="M2 12h20"></path>
+              </svg>
+            </span>
+            <div class="risk-copy">
+              <div class="risk-item-title" id="tm-cap3-title"></div>
+              <div class="risk-item-desc" id="tm-cap3-desc"></div>
+            </div>
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="tm-ack-checkbox" class="ack-checkbox" type="checkbox" />
+          <span id="tm-ack-label"></span>
+        </label>
+
+        <label id="tm-long-confirm-field" class="field hidden">
+          <span id="tm-long-confirm-label" class="field-label"></span>
+          <input id="tm-long-confirm-input" class="input input-mono" type="text" inputmode="numeric" autocomplete="off" />
+        </label>
+
+        <label id="tm-pin-field" class="field hidden">
+          <span id="tm-pin-label" class="field-label"></span>
+          <input id="tm-pin-input" class="input input-mono" type="password" autocomplete="off" />
+        </label>
+
+        <div id="tm-error" class="alert alert-danger hidden"></div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="tm-cancel-btn" class="btn btn-secondary" type="button"></button>
+        <button id="tm-confirm-btn" class="btn btn-warn-confirm" type="button" disabled></button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/approval/app.js"></script>
+</body>
+</html>

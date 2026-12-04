@@ -1,6 +1,6 @@
 import { useLanguage, type Translate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, RefreshCw, Save } from "lucide-react";
+import { AlertTriangle, ExternalLink, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -55,18 +55,24 @@ export default function Connection({
   bridge,
   deviceName,
   confirm,
+  guideVisible,
   guiding,
+  guideCanContinue,
   onDirtyChange,
   onStartGuide,
   onCollapseGuide,
+  onOpenRemoteApproval,
 }: {
   bridge: BridgeModel;
   deviceName: DeviceNameModel;
   confirm: (value: Confirmation) => void;
+  guideVisible: boolean;
   guiding: boolean;
+  guideCanContinue: boolean;
   onDirtyChange: (dirty: boolean) => void;
   onStartGuide: () => void;
   onCollapseGuide: () => void;
+  onOpenRemoteApproval?: () => void;
 }) {
   const { t, language, diagnostic } = useLanguage();
   const { snapshot: s, busy, run } = bridge;
@@ -133,14 +139,61 @@ export default function Connection({
     ? draft.https_port
     : 443;
 
+  const publicRemoteWithoutPin =
+    !development
+    && s.exec_enabled
+    && Boolean(s.remote_approval?.enabled)
+    && !s.remote_approval?.has_pin
+    && current.kind !== "tailscale_serve";
+
   return <div className="page-stack">
     {development ? <Notice title={t("开发隔离模式")}>{t("提供方切换只修改开发配置并使用模拟连接。真实登录、隧道创建、DNS 和公网测试已禁用。")}</Notice> : null}
+
+    {publicRemoteWithoutPin ? (
+      <div
+        role="alert"
+        className="flex flex-col gap-2.5 rounded-lg border border-status-warning/45 bg-banner-sandbox-bg/35 px-4 py-3"
+      >
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warning" />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-sm font-medium text-status-warning">
+              {t("公网暴露下尚未设置高风险确认密码")}
+            </span>
+            <p className="text-caption text-muted-foreground">
+              {t("当前隧道为公网 HTTPS，/approval 配对页公网可达。强烈建议设置独立高风险确认密码（PIN），或改用 Tailscale Serve 仅内网访问。")}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 pl-6">
+          {onOpenRemoteApproval ? (
+            <Button type="button" size="sm" variant="default" disabled={!!busy} onClick={onOpenRemoteApproval}>
+              {t("开启 PIN")}
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!!busy}
+            onClick={() => {
+              setDraft({ kind: "tailscale_serve", tunnel_id: "", hostname: "", https_port: 443 });
+              setCustomPortMode(false);
+              setCustomPortText("443");
+              document.getElementById("connection-provider-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+          >
+            {t("切换 Serve")}
+          </Button>
+        </div>
+      </div>
+    ) : null}
 
     <Card>
       <CardContent className="flex items-center justify-between gap-4">
         <CardTitle>{t("指引")}</CardTitle>
-        <Button size="sm" variant={guiding ? "outline" : "default"} onClick={guiding ? onCollapseGuide : onStartGuide}>
-          {guiding ? t("收起指引") : t("开始指引")}
+        <Button size="sm" variant={guideVisible ? "outline" : "default"} onClick={guideVisible ? onCollapseGuide : onStartGuide}>
+          {guideVisible ? t("收起指引") : guideCanContinue ? t("继续指引") : t("开始指引")}
         </Button>
       </CardContent>
     </Card>
@@ -178,7 +231,7 @@ export default function Connection({
       </Card>
     ) : null}
 
-    <Card>
+    <Card id="connection-provider-card" tabIndex={-1} className="focus-visible:outline focus-visible:outline-ring">
       <CardHeader>
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle>{t("连接方式")}</CardTitle>
@@ -263,7 +316,7 @@ export default function Connection({
               <SelectTrigger id="provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent><SelectGroup>{Object.entries(providerLabels).map(([value, label]) => <SelectItem value={value} key={value}>{t(label)}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
-            <FieldDescription>{draft.kind === "tailscale" ? t("需要 Tailscale 已登录，并具备 Funnel 授权。") : draft.kind === "tailscale_serve" ? t("仅限同一 Tailnet 内网访问，不暴露公网；需本机与运行 Muse app 的设备（如 Mac、手机或平板）登录同一 Tailscale 账号。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription>
+            <FieldDescription>{draft.kind === "tailscale" ? t("入口经公网可达，靠令牌鉴权；需要 Tailscale 已登录，并具备 Funnel 授权。") : draft.kind === "tailscale_serve" ? t("仅限同一 Tailnet 内网访问，不暴露公网；需本机与运行 Muse app 的设备（如 Mac、手机或平板）登录同一 Tailscale 账号。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription>
           </Field>
           {usesTailscale ? <>
             <Field data-invalid={touched.https_port && !!errors.https_port}>

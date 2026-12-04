@@ -19,6 +19,35 @@
 - **桌面状态变化时结束协助**。MuseLink 检测到 Windows 锁屏或切换到安全桌面时会结束会话，恢复后需重新批准。
 - **本地 Windows 打包**。生成供本地测试的便携版和 NSIS 安装包时，可省略更新签名。
 - **桌面协助审批弹窗**。长窗口名会换行，审批按钮保持可见，选定窗口可在审批倒计时内确认。
+
+## [v0.5.1] - 2026-12-04
+
+### 安全加固
+- **最小化未认证审批台状态响应、强化「仅远程网页」边界并补齐公网无 PIN 告警**：未登录调用 `/approval/api/state` 现仅返回 `{"authenticated": false}`，配对前不再暴露电脑名与模式；「仅远程网页」模式现真正禁止本机桌面端放行命令（本机仅可查看或拒绝），避免远程排障时误点放行；当远程审批开启、隧道为公网 HTTPS 且未设置高风险确认密码（PIN）时，在「连接」与「文件权限 → 远程审批」页面展示告警横幅，提供「开启 PIN」与「切换 Serve」直达操作。
+  - 配对连续失败触发锁定时在 HTTP 429 响应中返回精确 `retry_after_sec`，网页端同步展示剩余锁定秒数；`POST /approval/api/approvals/{id}/decide` 被 404 拒绝（重放、过期或未知审批 ID）以及审批卡片超时过期均写入完整审计日志（过期记录显式标注 `actor = "expired"` 并附创建与过期时间），对外仍统一返回 404 不泄露原因。
+  - 档位 3（高风险完全免审批）自定义时长超过 4 小时时，桌面端与网页端均需输入时长数字进行二次确认；四语 README 同步强化「Tailscale Serve 内网 + PIN」推荐组合说明；`service.rs` 与 `approval-dialog.tsx` 在 `remote_only` 激活时同步拦截本机 `allow_once` / `allow_session`（保留本机紧急拒绝）。
+- **升级传递依赖 `cookie` 至 `0.18.3` 修复已知安全公告**（[#22](https://github.com/Aenvo/MuseLink/issues/22)，感谢 [@ujjwalD16](https://github.com/ujjwalD16) 反馈）：在 `Cargo.lock` 中将 Tauri 传递依赖 `cookie` 从 `0.18.2` 升级至 `0.18.3`，修复 GHSA-8wcq-xq25-7fhm / RUSTSEC-2026-0594。
+  - 同步评估了同报告中的 Linux GTK3 传递依赖 `glib 0.18.5`（RUSTSEC-2024-0429）：受 Tauri 2.x 上游 GTK3 绑定（`gtk 0.18` / `webkit2gtk 2.0`）约束暂无法独立升级至 `0.20`；该依赖仅编入 Linux 构建，且 MuseLink 不直接调用受影响的 `glib::VariantStrIter`。
+- **补充开源代码签名政策文档**（[#21](https://github.com/Aenvo/MuseLink/pull/21)）：新增 `CODE_SIGNING_POLICY.md` 并在四语 README 同步关联代码签名与发布验证说明。
+
+### 问题修复与体验优化
+- **修复新建令牌弹窗按钮与复制反馈、设备列表间距并完善会话分页与接入说明**：将新建令牌弹窗主按钮调整为「复制接入说明」、次级按钮为「安全复制令牌」，修复弹窗内点击复制接入说明无反馈以及复制令牌后按钮仍残留「说明已复制」的问题；修复「我的远程设备」列表顶部内边距缺失；远程审批网页按浏览器语言自动适配四语（其余语种默认英文）；为 4 小时目录会话新增过期标记与双端分页，并优化多令牌防撞名与 Tailscale Serve 接入指引。
+  - `agent-connection.tsx` 为复制接入说明新增右下角 toast、适配 Dialog 焦点锁定的剪贴板兜底、2 秒自动复位，以及复制令牌或关闭弹窗时互斥清理瞬态复制反馈；`agent-setup.ts` 四语接入说明新增多令牌防覆盖规则（同名连接器已绑定另一枚令牌时先询问并用备注做后缀区分）及 Tailscale Serve 内网模式首次验证指引。
+  - `remote-approval-panel.tsx` 统一设备列表分割线与 `py-4` 间距；`remote_approval_api.rs` 非法决定值返回 `400 {"error":"invalid_decision","allowed":["deny","allow_once","allow_session"]}`；补齐 R7 关闭 404 / `remote_only` 禁止本机放行、R8 跨令牌紧急停用隔离与远程批准路径环境变量剥离回归测试。
+
+## [v0.5.0] - 2026-12-03
+
+### 新增功能
+- **跨设备远程命令审批控制台**：在 Windows「文件权限」按需开启后，可通过另一台电脑或手机浏览器打开独立的 `/approval` 审批台确认命令，支持「远程优先 / 仅远程 / 双端提醒」弹窗路由、3 分钟一次性配对码与可选独立审批 PIN，避免远程排障时只在本机抢焦点弹窗。
+  - 复用既有 HTTPS 隧道（兼容 Tailscale Serve 仅内网、Tailscale Funnel 与 Cloudflare 命名隧道）挂载 `/approval`，默认关闭并返回 404；拒绝携带 `Authorization` 头的请求，仅使用独立 `HttpOnly; SameSite=Strict` 会话 Cookie（`mas_`）与 `X-MuseLink-CSRF` 防跨站校验，磁盘文件 `remote-approval.json` 仅存加盐哈希与 10 万次迭代 PIN 哈希（纳入敏感路径保护与 `mas_` 日志脱敏）。
+  - 实时长轮询（`/approval/api/poll` + 6 秒重连宽限租约）自动同步待审批队列、最近 30 条命令执行记录（网页端每页 5 条分页展示）、4 小时目录会话与限时免审批窗口，并提供 L1 级单个 Muse 令牌紧急停用（严禁远程修改或扩大本机 `AccessPolicy` 授权文件夹范围）；桌面端与网页端审批超时统一为 3 分钟（180 秒），并同步更新四语接入说明。
+- **分档限时免审批与只读系统诊断降档**：新增「档位 2 · 沙箱内限时免审批」与「档位 3 · 高风险完全免审批」（支持 15/30/60 分钟预设及 1–24 小时自定义上限），配强风险提醒与免责确认弹窗、双端常驻倒计时警告横幅和一键「收回并中止」，同时将纯只读 Windows 诊断命令降档至会话确认以减少远程排障重复弹窗。
+  - `exec_policy.rs` 将纯只读 `sc query`/`qc`、`reg query`、`wevtutil qe`/`gl`/`el`、`driverquery`、`systeminfo` 及只读 PowerShell 注册表查询调整为 `RiskTier::Session`（新增 `system_diag_readonly` 风险标签），写入/变更/导出与多命令拼接仍保持 `Always`。
+  - 限时免审批按单个 Muse 令牌隔离且严格仅存于内存（重启、暂停连接、关闭命令执行或停用令牌立即清空），档位 2 下高危/非沙箱及混淆/下载即执行命令仍强制人工确认，档位 3 在限时内自动放行该令牌全部命令并保留完整审计记录；桌面端与远程审批台同步四语（简中 / EN / 日本語 / 한국어）并联动托盘提示。
+
+### 问题修复与体验优化
+- **修复「首次配置」指引在更新后重复弹出且收起未隐藏右下角的问题**：在「连接」页点击「收起指引」现可彻底隐藏右下角悬浮指引并清除恢复标记；若配置尚未完成，按钮自动切换为「继续指引」，已完成接入的设备在升级重启后不再弹出首次配置引导。
+  - `App.tsx` 新增 `"hidden"` 状态与 `dismissGuide()`，并依据已有令牌使用记录或文件访问记录自动清理遗留的 `localStorage` 引导标记；`connection.tsx` 与 `overview.tsx` 同步支持「继续指引」四语按钮状态。
 - **日语本地化质量改善**（[#20](https://github.com/Aenvo/MuseLink/pull/20)，感谢 [@ozekimasaki](https://github.com/ozekimasaki)）：日语界面字体栈改为按语言区分的回退栈，修正中文直译的「本機」措辞与连接器名「Muse 本機ファイル」为自然日语，并补齐 README.ja.md 相对英文版与实现缺失的技术细节。
   - `index.css` 新增 `:lang(ja)` / `:lang(ko)` 字体栈，修复 Windows 上日语・韩语以 Microsoft YaHei 中文字形显示的问题。
   - `agent-setup.ts` 连接器显示名统一为「Muse ローカルファイル」（英文 Muse Local Files）；`messages.ts` 日语目录 7 处「本機」改为「このコンピューター」，调整翻译腔表述，Tailscale 登录用语统一为「サインイン」。

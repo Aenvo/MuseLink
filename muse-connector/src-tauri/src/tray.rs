@@ -86,6 +86,35 @@ pub fn refresh(app: &AppHandle) {
     let health = health_label(&status.health, language);
     if let Some(tray) = app.tray_by_id("main") {
         let mut tooltip = format!("{} · {health}", language.product_name());
+        let pending = state.pending_approval_count();
+        if pending > 0 {
+            tooltip.push('\n');
+            tooltip.push_str(&match language {
+                Language::Chinese => format!("待审批命令：{pending} 条"),
+                Language::English => format!("Pending approvals: {pending}"),
+                Language::Japanese => format!("承認待ちコマンド：{pending} 件"),
+                Language::Korean => format!("승인 대기 명령: {pending}건"),
+            });
+        }
+        let (grant_count, has_full) = state.active_timed_grant_summary();
+        if grant_count > 0 {
+            tooltip.push('\n');
+            tooltip.push_str(if has_full {
+                language.text(
+                    "⚠ 高风险限时免审批进行中",
+                    "⚠ High-risk full auto-approve active",
+                    "⚠ 高リスク期限付き自動承認が有効",
+                    "⚠ 고위험 시간 제한 자동 승인 활성 중",
+                )
+            } else {
+                language.text(
+                    "沙箱内限时免审批进行中",
+                    "Sandbox timed auto-approve active",
+                    "サンドボックス期限付き自動承認が有効",
+                    "샌드박스 시간 제한 자동 승인 활성 중",
+                )
+            });
+        }
         if language == Language::Chinese {
             tooltip.push('\n');
             tooltip.push_str(&status.note);

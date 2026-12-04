@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink — Remote &amp; Multi-Device Connector for Muse</h1>
 
 <p align="center">
-  Remotely connect Muse to your Windows, Linux, and macOS computers from anywhere: target any device by name, support multiple Muses with per-Muse tokens, scoped operations, and folder trees, safely search, read, and write authorized files, and optionally run project commands on Windows inside a write-restricted sandbox with local approval.
+  Remotely connect Muse to your Windows, Linux, and macOS computers from anywhere: choose Tailnet-only private or encrypted public HTTPS endpoints, target devices by name, scope multiple Muses with per-token operations and folder trees, safely search, read, and write files via OS-verified handles, and optionally run Windows commands inside a write-restricted sandbox with an out-of-band cross-device approval console, independent PIN, and memory-only timed auto-approve.
 </p>
 
 <p align="center">
@@ -23,33 +23,33 @@
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
 </p>
 
-![MuseLink overview showing connection status, the public endpoint, and file activity](assets/readme/en/overview.png)
+![MuseLink overview showing connection status, the connection endpoint, and file activity](assets/readme/en/overview.png)
 
 ## Key highlights
 
-- **Remote access from anywhere**: No static public IP or port forwarding needed—expose an encrypted HTTPS endpoint via Tailscale Funnel (default public), Tailscale Serve (Tailnet-only, no public exposure), or a Cloudflare named tunnel on your own domain so Muse can reach your computer across networks.
+- **Remote access from anywhere, choose by exposure**: No static public IP or port forwarding needed—three encrypted HTTPS endpoints: Tailscale Funnel (default; publicly reachable, token-authenticated), Tailscale Serve (Tailnet-only; the endpoint never leaves your tailnet), or a Cloudflare named tunnel on your own domain (publicly reachable, token-authenticated). If you don't want the endpoint exposed to the public internet, choose Serve. The two Tailscale modes never cross over by accident: Serve mode refuses to take over an active public Funnel, and Funnel mode refuses to auto-upgrade an existing Serve mapping to public.
 - **Multi-device orchestration**: Deploy on your home desktop, work laptop, Mac, and Linux hosts at the same time. Each computer gets its own device name and connector so you can target a specific device by name without cross-device mix-ups, with synced rename confirmation.
 - **Multi-Muse tokens & folder-tree scoping**: Issue separate tokens for multiple Muses on one host (stored on disk as SHA-256 hashes only), scope per-token operations and authorized folder/subfolder trees, toggle/rotate/revoke individually, sync Muse names automatically, and verify caller identity with AI-immutable Muse notes in logs and approvals.
 - **Scoped file access & fast transfer**: Authorize selected folders or local fixed drives with built-in credential and system-path protection, OS handle verification against path escape, fast indexed search, chunked large-file reads, and raw binary streaming.
-- **Sandboxed commands with local approval (Windows)**: Off by default; when enabled, Muse can run project commands remotely inside a per-workspace write-restricted sandbox with foreground local approval dialogs and real-time long-polling feedback.
+- **Sandboxed commands, cross-device remote approval & out-of-band isolation (Windows)**: Off by default; when enabled, Muse runs project commands inside a per-workspace write-restricted sandbox and you can optionally enable an out-of-band Remote Approval Console (`/approval`, 404 by default) from another computer or phone browser with an independent high-risk PIN, memory-only tiered timed auto-approve, and L1 emergency token disable—Muse tokens and approval sessions are strictly isolated so even a prompt-injected AI cannot self-approve or expand authorized folders.
 
 ## App preview
 
-The setup guide in the lower-right corner walks you through granting file access, preparing a public connection, connecting Muse, and testing it for the first time. Return to **File Access** to adjust authorized folders or drives and toggle local command execution, manage per-Muse tokens, operation scopes, and folder trees under **Connection**, or manage the local file index, logs, and tokens under **Settings → Data**.
+The setup guide in the lower-right corner walks you through granting file access, preparing a connection endpoint, connecting Muse, and testing it for the first time. Return to **Connection** to choose Tailnet-only or public endpoints and manage per-Muse tokens, or **File Access** to adjust authorized folders, command sandboxing, cross-device remote approval, and tiered timed auto-approve.
 
 <table>
   <tr>
     <td width="33%" align="center">
-      <a href="assets/readme/en/setup-guide.png"><img src="assets/readme/en/setup-guide.png" alt="Connection tab with the first-time setup guide showing the Connect Muse step and copy controls"></a><br>
-      <sub>First-time setup · Connect Muse</sub>
+      <a href="assets/readme/en/setup-guide.png"><img src="assets/readme/en/setup-guide.png" alt="Connection tab choosing endpoints by exposure, showing Tailscale Serve Tailnet-only mode and custom HTTPS port"></a><br>
+      <sub>Connection mode · Tailnet-only Serve / Funnel</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/file-access.png"><img src="assets/readme/en/file-access.png" alt="File Access tab showing authorized folders and the write-restricted command sandbox toggle"></a><br>
-      <sub>File Access · Permissions &amp; command sandbox</sub>
+      <a href="assets/readme/en/file-access.png"><img src="assets/readme/en/file-access.png" alt="File Access cross-device remote approval settings showing routing mode, independent high-risk PIN, and paired approval devices"></a><br>
+      <sub>Cross-device setup · Routing, PIN &amp; paired devices</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/settings.png"><img src="assets/readme/en/settings.png" alt="Settings tab showing General startup/tray options and Data management"></a><br>
-      <sub>Settings · General &amp; Data</sub>
+      <a href="assets/readme/en/timed-grant-dialog.png"><img src="assets/readme/en/timed-grant-dialog.png" alt="Tiered timed auto-approve confirmation modal showing Sandbox Only vs. Full tiers, duration presets, and structured risk breakdown"></a><br>
+      <sub>Timed auto-approve · Tiered risk confirmation</sub>
     </td>
   </tr>
   <tr>
@@ -58,17 +58,34 @@ The setup guide in the lower-right corner walks you through granting file access
       <sub>Multi-Muse · Dedicated tokens &amp; name sync</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/token-editor.png"><img src="assets/readme/en/token-editor.png" alt="Edit Muse token modal showing scoped operation switches, disabled tooltip, and folder-tree checkboxes"></a><br>
+      <a href="assets/readme/en/token-editor.png"><img src="assets/readme/en/token-editor.png" alt="Edit Muse token modal showing scoped operation switches and folder-tree checkboxes"></a><br>
       <sub>Scoped permissions · Operations &amp; folder tree</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/approval-dialog.png"><img src="assets/readme/en/approval-dialog.png" alt="Command approval dialog showing requesting Muse identity card, clickable workspace path, and one-click command copy"></a><br>
-      <sub>Command approval · Requesting Muse identity</sub>
+      <a href="assets/readme/en/approval-dialog.png"><img src="assets/readme/en/approval-dialog.png" alt="Desktop command approval dialog showing requesting Muse identity card, clickable workspace path, one-click command copy, and 3-minute countdown"></a><br>
+      <sub>Local approval · Muse identity &amp; 3-min countdown</sub>
     </td>
   </tr>
 </table>
 
-These screenshots show the MuseLink interface with sample folders, a demo address, and sample file activity.
+### Cross-Device Remote Approval Console (Web)
+
+No client app is needed on your phone or second computer—open the target host's `/approval` URL in any browser and pair with a 3-minute one-time code to approve commands in real time, manage timed auto-approve, or trigger L1 emergency token disable:
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/readme/en/web-approval-login.png"><img src="assets/readme/en/web-approval-login.png" alt="Remote Approval Console pairing login screen with 3-minute one-time pairing code input, device name, and out-of-band isolation notice"></a><br>
+      <sub>Pairing login · 3-min one-time code &amp; out-of-band notice</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/readme/en/web-approval-console.png"><img src="assets/readme/en/web-approval-console.png" alt="Remote Approval Console live view showing pending high-risk command with PIN verification, timed auto-approve toggle, L1 emergency token disable, and paginated recent executions"></a><br>
+      <sub>Live console · Real-time approval, PIN, L1 kill switch &amp; pagination</sub>
+    </td>
+  </tr>
+</table>
+
+All screenshots above are captured from MuseLink `v0.5.0` using synthetic demo device names, folders, URLs, tokens, and activity stats—no real environment data is included.
 
 ## Features
 
@@ -78,7 +95,7 @@ These screenshots show the MuseLink interface with sample folders, a demo addres
 | Multi-device collaboration | Connect multiple Windows, Linux, and macOS computers at once; each device has its own name, connector, and dedicated token so you can address it by name in Muse without mix-ups, with online rename and confirmation sync. |
 | File permissions | Authorize selected folders and their subfolders, or choose from local fixed drives, with built-in protection for credentials and sensitive system paths. |
 | Remote file tools | Let Muse search rapidly by file name, list folders, read and write files, and create folders, with chunked large-file reads and `raw=1` raw binary streaming. |
-| Controlled command execution | Off by default; when enabled, lets Muse remotely run developer tools and controlled PowerShell/cmd inside authorized project subfolders under a per-workspace Windows write-restricted sandbox and 3-tier local approval dialog. |
+| Controlled command execution | Off by default; when enabled, lets Muse remotely run developer tools and controlled PowerShell/cmd inside authorized project subfolders under a per-workspace Windows write-restricted sandbox, 3-tier approvals, and optional cross-device remote approval & tiered timed auto-approve. |
 | Desktop assistance (Windows x64) | Select a window and locally authorize a specific Muse to view controls or use semantic click, set-value and checkbox actions. You can also approve screenshots, coordinate clicks, and keyboard input. |
 | Dedicated tokens | Issue separate tokens for multiple Muses under **Connection** (stored as SHA-256 hashes only with one-time reveal), scope per-token operations and folders, copy tailored setup instructions, toggle/rotate/revoke individually, sync Muse names automatically, and audit caller sources with automatic token redaction. |
 | Desktop controls | Filter and search logs by time range, result, scope, and keyword; inspect disk usage, clear or export logs (`JSONL`/`CSV`), and manage the local file index under **Settings → Data**; supports in-app update checks, dismissible update notices, synced in-app changelog/release-notes modals, silent launch at startup, configurable minimize-to-tray on close, clean child-process teardown on exit, and Simplified Chinese / English / Japanese / Korean UI. |
@@ -96,7 +113,7 @@ Choose a Windows x64, Linux x64, or macOS Universal (Apple Silicon & Intel) buil
 | macOS Installer (Universal) | Download `MuseLink-<version>-macos-universal.dmg`, open it, and drag `MuseLink.app` into `Applications` (Apple Silicon & Intel; supports update alerts and direct download links). |
 | macOS Portable (Universal) | Download `MuseLink-<version>-macos-universal.app.zip` and extract `MuseLink.app` directly. |
 
-Use `SHA256SUMS.txt` from the same release to verify your download. The MuseLink executables and installers are unsigned, so Windows may show an unknown publisher prompt.
+Use `SHA256SUMS.txt` from the same release to verify your download. The MuseLink executables and installers are unsigned, so Windows may show an unknown publisher prompt. Free code signing for Windows releases has been requested from the [SignPath Foundation](https://signpath.org); see [CODE_SIGNING_POLICY.md](./CODE_SIGNING_POLICY.md) for the signing policy.
 
 > **Important note for macOS first launch:** Because macOS builds are currently ad-hoc signed and not notarized with an Apple Developer ID, Gatekeeper blocks browser-downloaded builds on first launch:
 > 1. Try opening `MuseLink.app` once, then go to **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway**.
@@ -137,10 +154,15 @@ Live Muse checks on Windows fixtures verified control actions, visual recognitio
 
 - **File & sensitive-path protection**: Muse's file operations follow the saved access scope and the current OS account's permissions. Folder selection deduplicates by filesystem directory identity so differently cased folders on case-sensitive volumes can be authorized separately. Credential directories, token-bearing configs, and browser credential stores (such as `~/.muse-bridge`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.docker`, `~/.kube`, `~/.azure`, gcloud, `~/.npmrc`, `~/.pypirc`, macOS `~/Library/Keychains`, and Chrome / Edge / Firefox credential containers) are excluded by default, and system folders, Startup/autostart folders, shell profiles, `.gitconfig`, and the app directory (including macOS `.app` bundles) are write-protected by default. Reads and atomic writes are verified through open OS handles.
 - **Per-workspace write-restricted sandbox**: Local command execution is Windows-only and off by default; enable it under **File Access** with at least one readable and writable authorized scope before Muse setup instructions advertise command tools (re-copy the setup instructions after enabling). Commands run inside a Windows write-restricted sandbox (`CreateRestrictedToken(WRITE_RESTRICTED)` + `JobObject` memory and process-count hard limits; the execution timeout is enforced by runtime polling, not by a Job Object time limit) with a unique SHA-256-derived SID per workspace. Writes are restricted to the targeted project subfolder and an isolated per-job temp directory (bare drive roots are rejected, and sibling or parent folders cannot write into each other). Note, however, that the restricting token also includes the `Everyone` (S-1-1-0) and `RESTRICTED` (S-1-5-12) SIDs, so any location granting write access to those SIDs (such as world-writable shared folders or custom-ACL directories) remains writable too. The sandbox restricts writes only; reads are not isolated and run with the executing user's permissions. Internal and credential-like environment variables are stripped, and sandbox initialization fails closed without silently falling back to unsandboxed execution.
-- **3-tier risk model & auto-elevated approval dialog**:
+- **3-tier risk model, cross-device remote approval & timed auto-approve**:
   - **Auto-allowed**: Standard read-only and project build/test commands (such as `git status`/`diff`/`log`, `cargo test`/`check`, `pnpm build`, `pytest`) run without interrupting you and return HTTP 200 directly when they finish quickly; pure read-only direct commands skip workspace write ACLs entirely.
-  - **Per-project session approval**: First-time `powershell`/`cmd` usage, package installs/updates, or `git push` in a project wakes the MuseLink window to the foreground (120-second timeout defaults to deny) with long-polling via `GET /agent/v1/exec/<job_id>?wait_ms=20000` so Muse receives approvals and outputs immediately without waiting for a manual chat reply. Choose **Allow once** or **Allow project this session** (valid for 4 hours, strictly scoped per folder, revocable anytime via **Revoke session grants** in **File Access**).
-  - **Always single confirmation**: Sensitive paths, parent-directory traversal (`..`), force push, recursive/forced deletion, system admin tools, obfuscated scripts, download cradles, or `unsandboxed` requests always require a single-use approval with session grants disabled.
+  - **Per-project session approval & read-only diagnostics**: First-time `powershell`/`cmd` usage, pure read-only Windows diagnostics (`sc query`/`qc`, `reg query`, `wevtutil qe`/`gl`/`el`, `driverquery`, `systeminfo`), package installs/updates, or `git push` in a project wakes the local approval dialog (or pushes to paired remote approval consoles; unified 3-minute / 180s timeout across desktop and web defaults to deny) with long-polling via `GET /agent/v1/exec/<job_id>?wait_ms=20000`. Choose **Allow once** or **Allow project this session** (valid for 4 hours, strictly scoped per folder, revocable anytime via **Revoke session grants** in **File Access**).
+  - **Always single confirmation**: Sensitive paths, parent-directory traversal (`..`), force push, recursive/forced deletion, system-modifying admin tools, obfuscated scripts, download cradles, or `unsandboxed` requests always require single-use approval with session grants disabled.
+  - **Cross-device Remote Approval Console & out-of-band isolation (`/approval`, off by default)**: Optionally enable under Windows **File Access** (all `/approval/*` routes return 404 when off). Designed around out-of-band credential isolation and least privilege:
+    - **Bidirectional credential isolation**: `/approval/*` strictly rejects any request carrying an `Authorization` header, so Muse's `mfa_` agent token **cannot access the console, self-approve commands, or enable auto-approve**. Conversely, paired browsers hold only an `HttpOnly; SameSite=Strict` (`Secure` over HTTPS) `mas_` session cookie that cannot call any `/agent/v1/*` file or command endpoint.
+    - **Anti-brute-force, CSRF, XSS & clickjacking hardening**: Browsers pair using a high-entropy 3-minute one-time memory-only code (single-use with rate-limited lockout). All state-changing requests enforce `X-MuseLink-CSRF` + `Sec-Fetch-Site` / `Origin` checks alongside strict CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`. On disk, `remote-approval.json` stores only salted hashes and a 100,000-iteration salted SHA-256 PIN hash, is protected under sensitive-path exclusions (unreadable by AI), and `mas_` values are redacted from audit logs.
+    - **L1 shrink-only boundary & recommended setup**: **Recommended setup: Tailscale Serve (Tailnet only) + independent high-risk PIN**. Under public tunnels (Funnel / Cloudflare), the `/approval` pairing page is publicly reachable—always enable a high-risk PIN (MuseLink also warns directly on Connection and Remote Approval settings when public exposure has no PIN). Supports **Remote preferred / Remote only / Notify both** routing (Remote preferred suppresses local focus-stealing while minimized and falls back locally when offline; Remote only never falls back locally), high-risk PIN verification (Deny and emergency stop remain PIN-free), and L1 emergency disable for individual Muse tokens—**remotely adding or expanding host `AccessPolicy` folders is forbidden**.
+  - **Tiered timed auto-approve (memory-only, zero persistence)**: Recommended only for short, supervised troubleshooting sessions—revoke immediately afterward. Temporarily grant **Tier 2 · Sandbox Only** or **Tier 3 · Full High-Risk** auto-approve for a single Muse token (15/30/60 min presets or custom 1–24h max; Tier 3 durations over 4 hours require typing the hour count for extra confirmation) behind a structured risk & disclaimer modal (acknowledgment resets on tier switch + anti-misclick countdown), persistent red/amber countdown banners on both desktop and web, and one-click **Revoke & Abort**. Cleared immediately on restart, pause, disabling exec, or disabling the token, while every execution remains audited.
 - **Kill switch, redaction, and clean teardown**: Disabling command execution or pausing the connection immediately cancels all running commands and pending approvals and terminates child process trees; disabling, rotating, or revoking an individual Muse token cancels only that token's jobs and session grants without disrupting other connected Muses; tightening saved file access likewise stops running commands (including child processes) and revokes approvals and sessions for projects that lose access (previous writes remain on disk while other authorized projects keep running). Audit and runtime logs automatically redact `mfa_` tokens, record the calling token source, and can be filtered by **Files** or **Command execution** and exported (`JSONL`/`CSV`). Exiting MuseLink cleanly tears down managed `Everything.exe`, `cloudflared`, and command child processes via Windows JobObjects.
 - **Permission changes & legacy `/api` compatibility**: When you first authorize files, Muse can search, read, and write within that scope. Switching to selected folders preserves only the operations covered by your previous grant; switching from folders to drives requires confirming all operations on the selected drives. The early File Bridge legacy `/api` interface is off by default (all `/api/*` routes return 404 and no legacy token is generated automatically, leaving `/agent/v1` as the sole public surface; pure legacy File Bridge upgrades stay enabled automatically). Toggle it under **Settings → Compatibility** when needed—it stays scoped to selected folders or an existing legacy config without affecting current Muse drive access, preserves legacy read-only settings, and requires an explicit string `content` on legacy `/api/write` requests (send `"content": ""` for empty files).
 - **Multi-Muse tokens, diagnostics & tunnels**: A single host can issue separate tokens for multiple Muses (stored on disk as SHA-256 hashes only; plaintext is shown once on creation or individual rotation with privacy-clipboard copy, and legacy `agent-token` files migrate automatically on upgrade). Each token can scope operations and folder subsets, enable/rotate/revoke independently, and sync its Muse name via `POST /agent/v1/client/identity` alongside an AI-immutable local note shown in approval dialogs and audit logs. On Linux and macOS, the private credential directory (`0700`) and token files (`0600`) enforce owner-only permissions. Local and endpoint probes use a short-lived memory-only probe credential restricted strictly to `GET /agent/v1/health` regardless of how many folders are authorized; transient failures keep retrying with bounded backoff up to two minutes, while port or mapping conflicts pause automatic retries and can be recovered via **Retry now** once resolved. Managed Cloudflare named tunnels verify edge readiness via local `/ready` and display process state, edge connection, endpoint check time, and categorized diagnostics (without logging raw tool output). When the device running the Muse app (such as a Mac, phone, or tablet) and the target computer share the same Tailscale account and you do not want public exposure, switch to **Tailscale Serve (Tailnet only)** under **Connection** (no need to install MuseLink on the controlling device). Tailscale Funnel supports ports `443` (default), `8443`, and `10000`, while Tailscale Serve supports custom HTTPS ports (`1–65535`) so it can coexist with other services on port `443` (if the chosen port already has a matching `tailscale serve` rule, Funnel mode refuses to auto-upgrade it to public Funnel and prompts you to switch; Serve mode similarly refuses to take over an active public Funnel endpoint; existing matching manual mappings are borrowed so pausing or quitting stops the local API while preserving manual or externally modified rules). Cloudflare named tunnels require an available domain in your account; update the URL in Muse whenever switching providers or ports changes the endpoint.

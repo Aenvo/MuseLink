@@ -225,6 +225,74 @@ fn revoke_exec_sessions(state: tauri::State<'_, Services>) {
     state.revoke_exec_sessions();
 }
 #[tauri::command]
+async fn set_remote_approval_config(
+    enabled: bool,
+    mode: core::remote_approval::RemoteApprovalMode,
+    state: tauri::State<'_, Services>,
+) -> Result<(), String> {
+    state.set_remote_approval_config(enabled, mode).await
+}
+#[tauri::command]
+fn create_remote_pairing_code(
+    label: String,
+    state: tauri::State<'_, Services>,
+) -> Result<core::remote_approval::IssuedPairingCode, String> {
+    state.create_remote_pairing_code(&label)
+}
+#[tauri::command]
+fn cancel_remote_pairing_code(state: tauri::State<'_, Services>) {
+    state.cancel_remote_pairing_code();
+}
+#[tauri::command]
+fn update_remote_approval_device_note(
+    device_id: String,
+    note: String,
+    icon: Option<String>,
+    state: tauri::State<'_, Services>,
+) -> Result<bool, String> {
+    state.update_remote_approval_device_note(&device_id, &note, icon.as_deref())
+}
+#[tauri::command]
+fn revoke_remote_approval_device(
+    device_id: String,
+    state: tauri::State<'_, Services>,
+) -> Result<bool, String> {
+    state.revoke_remote_approval_device(&device_id)
+}
+#[tauri::command]
+fn revoke_all_remote_approval_devices(state: tauri::State<'_, Services>) -> Result<usize, String> {
+    state.revoke_all_remote_approval_devices()
+}
+#[tauri::command]
+fn set_remote_approval_pin(pin: String, state: tauri::State<'_, Services>) -> Result<(), String> {
+    state.set_remote_approval_pin(&pin)
+}
+#[tauri::command]
+fn clear_remote_approval_pin(state: tauri::State<'_, Services>) -> Result<(), String> {
+    state.clear_remote_approval_pin()
+}
+#[tauri::command]
+fn grant_timed_auto_approve(
+    token_id: String,
+    tier: core::exec_runtime::TimedGrantTier,
+    duration_sec: u64,
+    state: tauri::State<'_, Services>,
+) -> Result<core::exec_runtime::TimedGrantView, String> {
+    state.grant_timed_auto_approve(&token_id, tier, duration_sec)
+}
+#[tauri::command]
+fn revoke_timed_auto_approve(
+    token_id: String,
+    abort_running: bool,
+    state: tauri::State<'_, Services>,
+) -> bool {
+    state.revoke_timed_auto_approve(&token_id, abort_running)
+}
+#[tauri::command]
+fn revoke_all_timed_auto_approve(abort_running: bool, state: tauri::State<'_, Services>) -> usize {
+    state.revoke_all_timed_auto_approve(abort_running)
+}
+#[tauri::command]
 fn open_legacy_token(
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
@@ -1068,19 +1136,26 @@ pub fn run() {
                             .unwrap_or(false);
                         match event {
                             ApprovalEvent::Requested => {
-                                if !visible {
-                                    auto_shown.store(true, Ordering::Release);
-                                }
-                                if let Ok(window) = tray::open_main(&main_handle) {
-                                    // Windows 后台窗口调用 SetForegroundWindow 会被系统拦截，临时置顶才能立即弹出到当前视口上方
-                                    let _ = window.set_always_on_top(true);
-                                    approval_topmost.store(true, Ordering::Release);
-                                    let _ = window.request_user_attention(Some(
-                                        tauri::UserAttentionType::Critical,
-                                    ));
-                                    let _ = window.set_focus();
+                                if events.should_popup_local_desktop() {
+                                    if !visible {
+                                        auto_shown.store(true, Ordering::Release);
+                                    }
+                                    if let Ok(window) = tray::open_main(&main_handle) {
+                                        // Windows 后台窗口调用 SetForegroundWindow 会被系统拦截，临时置顶才能立即弹出到当前视口上方
+                                        let _ = window.set_always_on_top(true);
+                                        approval_topmost.store(true, Ordering::Release);
+                                        let _ = window.request_user_attention(Some(
+                                            tauri::UserAttentionType::Critical,
+                                        ));
+                                        let _ = window.set_focus();
+                                        let _ = window.emit("bridge-snapshot", events.snapshot());
+                                    }
+                                } else if let Some(window) = main_handle.get_webview_window("main")
+                                    && visible
+                                {
                                     let _ = window.emit("bridge-snapshot", events.snapshot());
                                 }
+                                tray::refresh(&main_handle);
                             }
                             ApprovalEvent::Drained => {
                                 if let Some(window) = main_handle.get_webview_window("main") {
@@ -1095,6 +1170,7 @@ pub fn run() {
                                         let _ = window.emit("desktop-visibility", false);
                                     }
                                 }
+                                tray::refresh(&main_handle);
                             }
                             ApprovalEvent::Updated => {
                                 if let Some(window) = main_handle.get_webview_window("main")
@@ -1102,6 +1178,7 @@ pub fn run() {
                                 {
                                     let _ = window.emit("bridge-snapshot", events.snapshot());
                                 }
+                                tray::refresh(&main_handle);
                             }
                         }
                     });
@@ -1135,6 +1212,17 @@ pub fn run() {
             set_legacy_api_enabled,
             resolve_exec_approval,
             revoke_exec_sessions,
+            set_remote_approval_config,
+            create_remote_pairing_code,
+            cancel_remote_pairing_code,
+            update_remote_approval_device_note,
+            revoke_remote_approval_device,
+            revoke_all_remote_approval_devices,
+            set_remote_approval_pin,
+            clear_remote_approval_pin,
+            grant_timed_auto_approve,
+            revoke_timed_auto_approve,
+            revoke_all_timed_auto_approve,
             open_legacy_token,
             copy_secret_text,
             copy_pending_agent_token,
