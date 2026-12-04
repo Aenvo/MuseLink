@@ -20,6 +20,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 public sealed class MuseLinkPhaseOneFixture
 {
@@ -52,6 +53,8 @@ public sealed class MuseLinkPhaseOneFixture
         public bool PopupOpen;
         public bool OptionSelected;
         public int Submissions;
+        public int Exports;
+        public Button Export;
     }
 
     private MuseLinkPhaseOneFixture(string statePath, string popupMode)
@@ -74,6 +77,23 @@ public sealed class MuseLinkPhaseOneFixture
         cover = MakeCase();
         ArrangeWindows();
         WriteState();
+        var signals = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        signals.Tick += (sender, args) =>
+        {
+            if (File.Exists(statePath + ".disable-export"))
+            {
+                if (target.Export.IsEnabled)
+                {
+                    target.Export.IsEnabled = false;
+                    WriteState();
+                }
+            }
+            if (File.Exists(statePath + ".recreate") && generation == 1)
+            {
+                RecreateTarget();
+            }
+        };
+        signals.Start();
     }
 
     private void ArrangeWindows()
@@ -144,6 +164,19 @@ public sealed class MuseLinkPhaseOneFixture
             }
         };
         stack.Children.Add(replace);
+
+        current.Export = new Button { Content = "Export fixture" };
+        var exportStatus = new TextBlock { Text = "Exported: 0" };
+        current.Export.Click += (sender, args) =>
+        {
+            File.AppendAllText(statePath + "." + Handle(current).ToInt64() + ".export",
+                "fixture-export" + Environment.NewLine);
+            current.Exports++;
+            exportStatus.Text = "Exported: " + current.Exports;
+            WriteState();
+        };
+        stack.Children.Add(current.Export);
+        stack.Children.Add(exportStatus);
 
         window.Show();
         return current;
@@ -244,11 +277,11 @@ public sealed class MuseLinkPhaseOneFixture
     private static string State(Case current)
     {
         return String.Format(
-            @"{{""handle"":{0},""inputSet"":{1},""first"":{2},""second"":{3},""option"":{4},""submissions"":{5},""popupOpen"":{6},""popupHandle"":{7}}}",
+            @"{{""handle"":{0},""inputSet"":{1},""first"":{2},""second"":{3},""option"":{4},""submissions"":{5},""popupOpen"":{6},""popupHandle"":{7},""exportEnabled"":{8}}}",
             Handle(current).ToInt64(), Flag(current.Input.Text == "muse-qa-value"),
             Flag(current.First.IsChecked == true), Flag(current.Second.IsChecked == true),
             Flag(current.OptionSelected), current.Submissions, Flag(current.PopupOpen),
-            current.PopupHandle.ToInt64());
+            current.PopupHandle.ToInt64(), Flag(current.Export.IsEnabled));
     }
 
     private static string Flag(bool value)

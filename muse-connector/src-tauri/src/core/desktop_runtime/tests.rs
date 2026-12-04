@@ -91,6 +91,7 @@ pub(crate) mod windows {
             picker: None,
             active: None,
             refs: HashMap::new(),
+            actions: Actions::default(),
             receipts: HashMap::new(),
             input_frame: None,
         }
@@ -103,7 +104,19 @@ param([string]$operation)
 $ErrorActionPreference = 'Stop'
 switch ($operation) {
     'snapshot' {
-        '{"version":"2.7","ok":true,"data":{"window":{"id":"w-1"},"complete":true,"tree":{"role":"button","name":"Test action","ref_id":"@fixture:e1","available_actions":["Click"]}}}'
+        $counter = Join-Path $PWD 'clicks'
+        $count = if (Test-Path -LiteralPath $counter) { @(Get-Content -LiteralPath $counter).Count } else { 0 }
+        '{"version":"2.7","ok":true,"data":{"window":{"id":"w-1"},"complete":true,"tree":{"role":"button","name":"Test action","ref_id":"@fixture:e1","available_actions":["Click"],"children":[{"role":"statictext","name":"Exported: ' + $count + '"}]}}}'
+    }
+    'get' {
+        if (Test-Path -LiteralPath (Join-Path $PWD 'stale')) {
+            '{"version":"2.7","ok":false,"error":{"code":"STALE_REF"}}'
+        } else {
+            '{"version":"2.7","ok":true,"data":{"value":"Test action"}}'
+        }
+    }
+    'is' {
+        '{"version":"2.7","ok":true,"data":{"result":true}}'
     }
     'list-surfaces' {
         '{"version":"2.7","ok":true,"data":{"pid":1,"surfaces":[]}}'
@@ -169,6 +182,7 @@ switch ($operation) {
             }
             let result = (session.id.clone(), session.cancelled.subscribe());
             state.current = Some(session);
+            runtime.signal_change();
             result
         }
 
@@ -196,6 +210,15 @@ switch ($operation) {
                 reached.send(()).unwrap();
                 release.await.unwrap();
             }
+        }
+
+        pub(crate) fn change_target(&self) {
+            std::fs::write(self.directory.join("stale"), "").unwrap();
+        }
+
+        pub(crate) fn expire_action(&self, runtime: &DesktopRuntime) {
+            let mut state = runtime.state.lock().unwrap();
+            state.current.as_mut().unwrap().actions.expire_for_test();
         }
 
         pub(crate) fn clicks(&self) -> usize {
@@ -293,7 +316,10 @@ switch ($operation) {
             .find_map(|child| node(child, role, name))
     }
 
-    async fn wait_fixture(path: &std::path::Path, predicate: impl Fn(&Value) -> bool) -> Value {
+    pub(crate) async fn wait_fixture(
+        path: &std::path::Path,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Value {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 if let Ok(contents) = tokio::fs::read(path).await
@@ -309,7 +335,7 @@ switch ($operation) {
         .expect("fixture state did not settle")
     }
 
-    async fn choose_fixture(
+    pub(crate) async fn choose_fixture(
         runtime: &Arc<DesktopRuntime>,
         owner: &AgentPrincipal,
         request_id: &str,
@@ -351,7 +377,7 @@ switch ($operation) {
         id
     }
 
-    fn launch_fixture(state_path: &std::path::Path, popup_mode: &str) -> Child {
+    pub(crate) fn launch_fixture(state_path: &std::path::Path, popup_mode: &str) -> Child {
         let fixture =
             std::env::var_os("MUSELINK_DESKTOP_FIXTURE").expect("set the WPF fixture path");
         Command::new("powershell.exe")

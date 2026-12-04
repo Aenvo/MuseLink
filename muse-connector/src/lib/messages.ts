@@ -1,4 +1,13 @@
 export const english = {
+  "批准一项桌面操作？": "Approve one desktop action?",
+  "每项操作需要单独批准。": "Each action requires its own approval.",
+  "控件": "Control",
+  "点击控件": "Click control",
+  "设置控件值": "Set control value",
+  "勾选控件": "Check control",
+  "取消勾选": "Uncheck control",
+  "预期显示的文字": "Expected text on screen",
+  "这条桌面请求已失效，请让 Muse 重新读取窗口。": "This desktop request is no longer valid. Ask Muse to read the window again.",
   "桌面协助": "Desktop assistance",
   "请求桌面协助": "Request desktop assistance",
   "桌面协助需要你在本机批准并选择窗口。": "Desktop assistance requires local approval and window selection.",
@@ -1185,6 +1194,15 @@ export const english = {
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
+  "批准一项桌面操作？": "デスクトップ操作を 1 回承認しますか？",
+  "每项操作需要单独批准。": "操作ごとに承認が必要です。",
+  "控件": "コントロール",
+  "点击控件": "コントロールをクリック",
+  "设置控件值": "コントロールの値を設定",
+  "勾选控件": "コントロールをオンにする",
+  "取消勾选": "コントロールをオフにする",
+  "预期显示的文字": "表示される予定のテキスト",
+  "这条桌面请求已失效，请让 Muse 重新读取窗口。": "この操作リクエストは無効になりました。Muse にウィンドウの再読み取りを依頼してください。",
   "桌面协助": "デスクトップ支援",
   "请求桌面协助": "デスクトップ支援をリクエスト",
   "桌面协助需要你在本机批准并选择窗口。": "デスクトップ支援には、ローカルでの承認とウィンドウの選択が必要です。",
@@ -2371,6 +2389,15 @@ export const japanese: Record<keyof typeof english, string> = {
 };
 
 export const korean: Record<keyof typeof english, string> = {
+  "批准一项桌面操作？": "데스크톱 작업 한 건을 승인할까요?",
+  "每项操作需要单独批准。": "작업마다 개별 승인이 필요합니다.",
+  "控件": "컨트롤",
+  "点击控件": "컨트롤 클릭",
+  "设置控件值": "컨트롤 값 설정",
+  "勾选控件": "컨트롤 선택",
+  "取消勾选": "선택 해제",
+  "预期显示的文字": "화면에 표시될 예상 텍스트",
+  "这条桌面请求已失效，请让 Muse 重新读取窗口。": "데스크톱 요청이 만료되었거나 대상이 바뀌었습니다. Muse에 창을 다시 읽도록 요청하세요.",
   "桌面协助": "데스크톱 지원",
   "请求桌面协助": "데스크톱 지원 요청",
   "桌面协助需要你在本机批准并选择窗口。": "데스크톱 지원을 사용하려면 이 기기에서 승인하고 창을 선택해야 합니다.",

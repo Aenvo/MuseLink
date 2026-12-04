@@ -52,6 +52,10 @@ pub(crate) fn router(state: ApiState) -> Router {
         .route("/api/device-name", post(api_rename_device))
         .route("/api/logout", post(api_logout))
         .route("/api/approvals/{id}/decide", post(api_decide_approval))
+        .route(
+            "/api/desktop-actions/{id}/decide",
+            post(api_decide_desktop_action),
+        )
         .route("/api/timed-grants", post(api_grant_timed))
         .route("/api/timed-grants/revoke", post(api_revoke_timed))
         .route("/api/sessions/revoke", post(api_revoke_sessions))
@@ -297,6 +301,10 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         None => (0, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
 
+    let desktop = state.computer_use();
+    let seq = seq + desktop.map_or(0, |desktop| *desktop.subscribe().borrow());
+    let desktop_action = desktop.and_then(|desktop| desktop.pending_action());
+
     let tokens: Vec<Value> = state
         .access()
         .map(|access| {
@@ -341,6 +349,7 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         "active_clients": remote_snap.as_ref().map_or(0, |s| s.active_clients),
         "seq": seq,
         "pending_approvals": pending_approvals,
+        "desktop_action": desktop_action,
         "timed_grants": timed_grants,
         "sessions": sessions,
         "tokens": tokens,
@@ -443,31 +452,26 @@ async fn api_poll(State(state): State<ApiState>, req: Request) -> Response {
     };
     let (since, wait_ms) = parse_poll_params(req.uri().query());
     let remote = state.remote_approval().unwrap().clone();
-    let before_seq = state
-        .exec()
-        .map(|exec| *exec.subscribe_events().borrow())
-        .unwrap_or(0);
+    let mut exec = state.exec().map(|exec| exec.subscribe_events());
+    let mut desktop = state.computer_use().map(|desktop| desktop.subscribe());
+    let seq = exec.as_mut().map_or(0, |rx| *rx.borrow_and_update())
+        + desktop.as_mut().map_or(0, |rx| *rx.borrow_and_update());
     let _active_guard = remote.register_active_client_with_grace(&auth.device_id);
+    // Registering the poll may publish its own online event on the command
+    // channel. Keep the original command polling baseline after registration.
+    // The independent desktop receiver still wakes for a concurrent GUI request.
+    if let Some(receiver) = exec.as_mut() {
+        let _ = receiver.borrow_and_update();
+    }
 
-    if let Some(exec) = state.exec() {
-        let mut rx = exec.subscribe_events();
-        let baseline = *rx.borrow_and_update();
-        if since != 0 && before_seq <= since {
-            let _ = tokio::time::timeout(Duration::from_millis(wait_ms), async {
-                loop {
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                    if !remote.is_enabled() || !remote.device_exists(&auth.device_id) {
-                        break;
-                    }
-                    if *rx.borrow() > baseline {
-                        break;
-                    }
-                }
-            })
-            .await;
-        }
+    if since != 0 && seq == since {
+        let _ = tokio::time::timeout(Duration::from_millis(wait_ms), async {
+            tokio::select! {
+                _ = watch_change(&mut exec) => {},
+                _ = watch_change(&mut desktop) => {},
+            }
+        })
+        .await;
     }
 
     if !remote.is_enabled() {
@@ -631,6 +635,69 @@ async fn api_logout(State(state): State<ApiState>, req: Request) -> Response {
         resp.headers_mut().append(header::SET_COOKIE, val);
     }
     resp
+}
+
+async fn watch_change(receiver: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    if let Some(receiver) = receiver {
+        let _ = receiver.changed().await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecideDesktopAction {
+    decision: String,
+}
+
+async fn api_decide_desktop_action(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    req: Request,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let device = match authenticate_mutation(&state, &parts.headers) {
+        Ok(device) => device,
+        Err(response) => return response,
+    };
+    let payload: DecideDesktopAction = match read_json_body(body).await {
+        Ok(payload) => payload,
+        Err(response) => return response,
+    };
+    let allow = match payload.decision.as_str() {
+        "allow_once" => true,
+        "deny" => false,
+        _ => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": "invalid_decision"}),
+            );
+        }
+    };
+    let Some(desktop) = state.computer_use() else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            json!({"error": "desktop_action_not_found"}),
+        );
+    };
+    let actor = format!("remote_web:{}:{}", device.device_id, device.label);
+    let valid_device = || {
+        authenticate_mutation(&state, &parts.headers)
+            .is_ok_and(|current| current.device_id == device.device_id)
+    };
+    match desktop
+        .decide_action(&id, allow, &actor, valid_device)
+        .await
+    {
+        Ok(()) => json_response(
+            StatusCode::OK,
+            json!({"ok": true, "state": build_state_payload(&state, Some(&device))}),
+        ),
+        Err(super::desktop_runtime::DesktopError(code, error)) => {
+            json_response(StatusCode::from_u16(code).unwrap(), json!({"error": error}))
+        }
+    }
 }
 
 #[derive(Deserialize)]

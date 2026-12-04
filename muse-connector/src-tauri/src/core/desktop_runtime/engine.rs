@@ -307,6 +307,15 @@ impl WindowPin {
         self.matches_window() && platform::has_marker(self.handle, &self.marker)
     }
 
+    pub(super) fn title_matches(&self) -> bool {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if self.marker.is_empty() {
+            return true;
+        }
+        self.window.has_current_title()
+    }
+
+    #[cfg(test)]
     pub(super) fn hwnd(&self) -> usize {
         self.handle
     }

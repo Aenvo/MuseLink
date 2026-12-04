@@ -1,11 +1,16 @@
 //! Approval and execution for a short-lived, single-window Windows session.
+mod actions;
 mod engine;
+#[cfg(test)]
 mod input;
 #[cfg(test)]
 mod tests;
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
-pub(crate) use tests::windows::DesktopFixture;
+pub(crate) use tests::windows::{DesktopFixture, choose_fixture, launch_fixture, wait_fixture};
+
+use actions::Actions;
+pub(crate) use actions::{ActionApproval, SemanticRequest};
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -24,12 +29,14 @@ use super::agent_tokens::AgentPrincipal;
 use super::audit::{Audit, AuditEntry, now_iso};
 use super::token;
 use engine::{Engine, Window, WindowPin, on_input_desktop};
+#[cfg(test)]
 use input::{FrameGeometry, WindowInput};
 
 const PENDING_TTL: Duration = Duration::from_secs(120);
 const ACTIVE_TTL: Duration = Duration::from_secs(600);
 const DESKTOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_RECEIPTS: usize = 100;
+#[cfg(test)]
 const INPUT_FRAME_TTL: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +77,7 @@ pub(crate) struct DesktopStateView {
     pub input_allowed: bool,
     pub window_title: Option<String>,
     pub application: Option<String>,
+    pub pending_action: Option<ActionApproval>,
 }
 
 #[derive(Clone, Serialize)]
@@ -110,6 +118,7 @@ impl Operation {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(test)]
 pub(crate) struct ActionRequest {
     request_id: String,
     reference: String,
@@ -174,6 +183,7 @@ impl Receipt {
     }
 }
 
+#[cfg(test)]
 struct StoredReceipt {
     fingerprint: [u8; 32],
     result: Receipt,
@@ -183,6 +193,8 @@ struct StoredReceipt {
 struct Reference {
     target: Arc<WindowPin>,
     engine_ref: String,
+    role: String,
+    name: String,
     operations: Vec<Operation>,
 }
 
@@ -212,18 +224,23 @@ struct Session {
     picker: Option<Picker>,
     active: Option<Active>,
     refs: HashMap<String, Reference>,
+    actions: Actions,
+    #[cfg(test)]
     receipts: HashMap<String, StoredReceipt>,
+    #[cfg(test)]
     input_frame: Option<InputFrame>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(test)]
 pub(crate) struct InputRequest {
     request_id: String,
     frame_id: String,
     input: WindowInput,
 }
 
+#[cfg(test)]
 struct InputFrame {
     id: String,
     geometry: FrameGeometry,
@@ -234,6 +251,7 @@ struct InputFrame {
 
 pub(crate) struct Screenshot {
     pub png: Vec<u8>,
+    #[cfg(test)]
     pub frame_id: Option<String>,
 }
 
@@ -274,6 +292,7 @@ impl Session {
                 .active
                 .as_ref()
                 .map(|active| active.target.window.app_name.clone()),
+            pending_action: self.actions.pending(self),
         }
     }
 
@@ -313,7 +332,7 @@ pub(crate) struct DesktopRuntime {
     home: PathBuf,
     state: Mutex<State>,
     engine_job: Arc<Semaphore>,
-    changes: watch::Sender<()>,
+    changes: watch::Sender<u64>,
     #[cfg(all(test, windows, target_arch = "x86_64"))]
     fixture: Mutex<Option<Arc<DesktopFixture>>>,
 }
@@ -326,7 +345,7 @@ impl DesktopRuntime {
             home,
             state: Mutex::new(State::default()),
             engine_job: Arc::new(Semaphore::new(1)),
-            changes: watch::channel(()).0,
+            changes: watch::channel(0).0,
             #[cfg(all(test, windows, target_arch = "x86_64"))]
             fixture: Mutex::new(None),
         })
@@ -340,8 +359,12 @@ impl DesktopRuntime {
         Engine::installed()
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    fn signal_change(&self) {
+        self.changes.send_modify(|seq| *seq += 1);
     }
 
     pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
@@ -422,14 +445,17 @@ impl DesktopRuntime {
             picker: None,
             active: None,
             refs: HashMap::new(),
+            actions: Actions::default(),
+            #[cfg(test)]
             receipts: HashMap::new(),
+            #[cfg(test)]
             input_frame: None,
         };
         let response = session.remote();
         let cancelled = session.cancelled.subscribe();
         self.audit(&session, "request", "awaiting_approval", "muse", 202);
         state.current = Some(session);
-        self.changes.send_replace(());
+        self.signal_change();
         self.watch_desktop(cancelled);
         Ok((202, response))
     }
@@ -597,7 +623,7 @@ impl DesktopRuntime {
                 200,
             );
         }
-        self.changes.send_replace(());
+        self.signal_change();
         Ok(())
     }
 
@@ -641,6 +667,7 @@ impl DesktopRuntime {
             self.prune(&mut state);
             let session = state.owned_mut(id, principal)?;
             let active = session.active.clone().ok_or(DesktopError::INACTIVE)?;
+            self.close_action(session, "observation_replaced", "muse");
             session.refs.clear();
             (active, session.cancelled.subscribe())
         };
@@ -668,10 +695,14 @@ impl DesktopRuntime {
                 self.audit(session, "screenshot", "screenshot_not_granted", "muse", 403);
                 return Err(DesktopError::SCREENSHOT_NOT_GRANTED);
             }
-            session.input_frame = None;
+            #[cfg(test)]
+            {
+                session.input_frame = None;
+            }
             (active, session.cancelled.subscribe())
         };
         let pin = &active.target;
+        #[cfg(test)]
         let geometry = active
             .input_allowed
             .then(|| self.capture_frame_geometry(pin))
@@ -708,7 +739,10 @@ impl DesktopRuntime {
         } else if pin.is_minimized() {
             Err(DesktopError::SCREENSHOT_UNAVAILABLE)
         } else {
-            capture.map(|(png, width, height)| {
+            capture.map(|(png, _width, _height)| {
+                #[cfg(test)]
+                let (width, height) = (_width, _height);
+                #[cfg(test)]
                 let frame_id = geometry
                     .filter(|geometry| {
                         geometry.matches_image(width, height)
@@ -725,7 +759,11 @@ impl DesktopRuntime {
                         });
                         id
                     });
-                Screenshot { png, frame_id }
+                Screenshot {
+                    png,
+                    #[cfg(test)]
+                    frame_id,
+                }
             })
         };
         let (code, status) = match &result {
@@ -736,6 +774,7 @@ impl DesktopRuntime {
         result
     }
 
+    #[cfg(test)]
     fn capture_frame_geometry(&self, pin: &WindowPin) -> Option<FrameGeometry> {
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         if self.fixture.lock().unwrap().is_some() {
@@ -744,6 +783,8 @@ impl DesktopRuntime {
         FrameGeometry::capture(pin.hwnd(), pin.window.pid)
     }
 
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn input(
         &self,
         id: &str,
@@ -827,6 +868,7 @@ impl DesktopRuntime {
         Ok(receipt_response(&request.request_id, receipt, false, None))
     }
 
+    #[cfg(test)]
     pub(crate) async fn action(
         self: &Arc<Self>,
         id: String,
@@ -882,7 +924,10 @@ impl DesktopRuntime {
                 .cloned()
                 .ok_or(DesktopError(409, "reference_stale_or_action_unavailable"))?;
             session.refs.clear();
-            session.input_frame = None;
+            #[cfg(test)]
+            {
+                session.input_frame = None;
+            }
             session.receipts.insert(
                 request.request_id.clone(),
                 StoredReceipt {
@@ -1045,6 +1090,8 @@ impl DesktopRuntime {
         if !active.target.is_live() {
             return Err(DesktopError::WINDOW_CHANGED);
         }
+        session.actions.record_observation(&tree);
+        self.verify_action(session);
         session.refs = refs;
         Ok(json!({ "complete": true, "tree": tree, "popovers": popovers }))
     }
@@ -1146,41 +1193,47 @@ impl DesktopRuntime {
     fn prune(&self, state: &mut State) {
         let now = Instant::now();
         state.recent.retain(|session| session.until > now);
-        let reason = state.current.as_ref().and_then(|session| {
-            if self.check_grant(&session.principal).is_err() {
-                Some("permission_revoked")
-            } else if session.until <= now {
-                Some("expired")
-            } else if session
-                .active
-                .as_ref()
-                .is_some_and(|active| !active.target.is_live())
-            {
-                Some("window_changed")
-            } else {
-                None
-            }
-        });
+        let reason =
+            state.current.as_ref().and_then(|session| {
+                if self.check_grant(&session.principal).is_err() {
+                    Some("permission_revoked")
+                } else if session.until <= now {
+                    Some("expired")
+                } else if session.active.as_ref().is_some_and(|active| {
+                    !active.target.is_live() || !active.target.title_matches()
+                }) {
+                    Some("window_changed")
+                } else {
+                    None
+                }
+            });
         if let Some(reason) = reason {
             self.finish(state, reason, "system");
+        } else if let Some(session) = state.current.as_mut() {
+            self.prune_action(session, now);
         }
     }
 
     fn finish(&self, state: &mut State, status: &'static str, actor: &str) {
         if let Some(mut session) = state.current.take() {
             session.cancelled.send_replace(true);
+            self.close_action(&mut session, status, actor);
+            self.clear_action_evidence(&mut session, status, actor);
             self.audit(&session, "end", status, actor, 200);
             session.status = status;
             session.active = None;
             session.picker = None;
             session.refs.clear();
-            session.input_frame = None;
+            #[cfg(test)]
+            {
+                session.input_frame = None;
+            }
             session.until = Instant::now() + ACTIVE_TTL;
             state.recent.push_back(session);
             while state.recent.len() > 32 {
                 state.recent.pop_front();
             }
-            self.changes.send_replace(());
+            self.signal_change();
         }
     }
 
@@ -1223,6 +1276,17 @@ impl DesktopRuntime {
     }
 
     fn audit(&self, session: &Session, operation: &str, status: &str, actor: &str, code: u16) {
+        self.audit_with_path(session, operation, status, actor, code);
+    }
+
+    fn audit_with_path(
+        &self,
+        session: &Session,
+        operation: &str,
+        path: &str,
+        actor: &str,
+        code: u16,
+    ) {
         self.audit.record(&AuditEntry {
             ts: now_iso(),
             client: actor.to_owned(),
@@ -1233,7 +1297,7 @@ impl DesktopRuntime {
                 .active
                 .as_ref()
                 .map(|active| active.target.window.app_name.clone()),
-            path: Some(status.to_owned()),
+            path: Some(path.to_owned()),
             code,
             bytes: None,
             search_backend: None,
@@ -1257,6 +1321,7 @@ fn valid_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
 }
 
+#[cfg(test)]
 fn receipt_response(
     id: &str,
     receipt: Receipt,
@@ -1373,6 +1438,8 @@ fn sanitize_tree(
                 Reference {
                     target: target.clone(),
                     engine_ref: engine_ref.to_owned(),
+                    role: role.to_owned(),
+                    name: node["name"].as_str().unwrap_or_default().to_owned(),
                     operations,
                 },
             );

@@ -187,7 +187,6 @@ async fn approve_computer_use(
     choice: String,
     mode: core::desktop_runtime::DesktopMode,
     allow_screenshot: Option<bool>,
-    allow_input: Option<bool>,
 ) -> Result<(), &'static str> {
     state
         .computer_use
@@ -196,8 +195,21 @@ async fn approve_computer_use(
             &choice,
             mode,
             allow_screenshot.unwrap_or_default(),
-            allow_input.unwrap_or_default(),
+            false,
         )
+        .map_err(|error| error.1)
+}
+
+#[tauri::command]
+async fn decide_computer_use_action(
+    state: tauri::State<'_, Arc<ServiceController>>,
+    approval_id: String,
+    allow: bool,
+) -> Result<(), &'static str> {
+    state
+        .computer_use
+        .decide_action(&approval_id, allow, "desktop", || true)
+        .await
         .map_err(|error| error.1)
 }
 
@@ -1086,12 +1098,15 @@ pub fn run() {
             if core::desktop_runtime::DesktopRuntime::supported() {
                 let desktop = startup.computer_use.clone();
                 let mut updates = desktop.subscribe();
+                let controller = startup.clone();
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     while updates.changed().await.is_ok() {
-                        let pending = desktop
-                            .local_state()
-                            .is_some_and(|state| state.status == "awaiting_approval");
+                        let pending = desktop.local_state().is_some_and(|state| {
+                            state.status == "awaiting_approval"
+                                || (state.pending_action.is_some()
+                                    && controller.should_popup_local_desktop())
+                        });
                         if pending {
                             tray::show_main(&handle);
                         }
@@ -1191,6 +1206,7 @@ pub fn run() {
             computer_use_windows,
             select_computer_use_window,
             approve_computer_use,
+            decide_computer_use_action,
             end_computer_use,
             get_snapshot,
             get_status,

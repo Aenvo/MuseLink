@@ -3,7 +3,7 @@
 
   const I18N = {
     "zh-CN": {
-      subtitle: "跨设备远程命令审批控制台",
+      subtitle: "跨设备远程审批控制台",
       hostPrefix: "被控电脑：",
       controllerPrefix: "主控方：",
       renamePrompt: "修改这台审批设备（当前浏览器）在被控电脑列表里的显示名称：",
@@ -22,9 +22,9 @@
       pairDeviceLabel: "本机设备名",
       pairSubmit: "验证并绑定此浏览器",
       pairNote: "安全提示：本页面与 Muse 令牌完全隔离，仅用于人工审批与紧急停用，Muse 无法访问或篡改。",
-      pendingTitle: "待审批命令",
-      pendingSub: "命中高风险或需会话确认的命令会实时推送到此处，先确认的一端立即生效。",
-      pendingEmpty: "暂无待审批命令，正在实时监听中。",
+      pendingTitle: "待审批请求",
+      pendingSub: "需要确认的命令和逐条桌面操作会显示在这里。",
+      pendingEmpty: "暂无待审批请求。",
       recentTitle: "最近命令执行",
       recentSub: "展示最近 30 条本机命令执行状态与审批来源（仅内存留存）。",
       recentEmpty: "暂无命令执行记录。",
@@ -150,9 +150,15 @@
         cancelled: "已取消",
         expired: "已过期",
       },
+      desktopAction: "单次桌面操作",
+      desktopExpected: "预期显示的文字",
+      desktopClick: "点击",
+      desktopSet: "设值",
+      desktopCheck: "勾选",
+      desktopUncheck: "取消勾选",
     },
     en: {
-      subtitle: "Cross-Device Remote Command Approval Console",
+      subtitle: "Cross-device approval console",
       hostPrefix: "Target PC: ",
       controllerPrefix: "Controller: ",
       renamePrompt: "Rename this approval device (shown in the target PC's device list):",
@@ -171,9 +177,9 @@
       pairDeviceLabel: "Device Name",
       pairSubmit: "Verify & Bind Browser",
       pairNote: "Security notice: This page is isolated from Muse tokens and can only approve commands or trigger emergency stops. Muse cannot access or tamper with it.",
-      pendingTitle: "Pending Approvals",
-      pendingSub: "Commands requiring confirmation appear here in real time. First decision takes effect immediately.",
-      pendingEmpty: "No pending approvals. Listening in real time.",
+      pendingTitle: "Pending approvals",
+      pendingSub: "Commands and individual desktop actions that need approval appear here.",
+      pendingEmpty: "No pending approvals.",
       recentTitle: "Recent Executions",
       recentSub: "Shows the last 30 local command executions and approval sources (memory-only).",
       recentEmpty: "No recent command executions.",
@@ -299,9 +305,15 @@
         cancelled: "Cancelled",
         expired: "Expired",
       },
+      desktopAction: "Single desktop action",
+      desktopExpected: "Expected text on screen",
+      desktopClick: "Click",
+      desktopSet: "Set value",
+      desktopCheck: "Check",
+      desktopUncheck: "Uncheck",
     },
     ja: {
-      subtitle: "クロスデバイス遠隔コマンド承認コンソール",
+      subtitle: "デバイス間リモート承認コンソール",
       hostPrefix: "対象 PC：",
       controllerPrefix: "操作端末：",
       renamePrompt: "この承認端末の表示名を変更（対象 PC の一覧に即時反映されます）：",
@@ -320,9 +332,9 @@
       pairDeviceLabel: "この端末の名前",
       pairSubmit: "検証してこのブラウザをバインド",
       pairNote: "セキュリティ案内：この画面は Muse トークンと完全に分離されており、手動承認と緊急停止のみに使用されます。Muse からアクセスや改ざんはできません。",
-      pendingTitle: "承認待ちコマンド",
-      pendingSub: "高リスクやセッション確認が必要なコマンドがリアルタイムに表示されます。先に操作した側が即時反映されます。",
-      pendingEmpty: "承認待ちコマンドはありません。監視中です。",
+      pendingTitle: "承認待ちのリクエスト",
+      pendingSub: "承認が必要なコマンドと個別のデスクトップ操作がここに表示されます。",
+      pendingEmpty: "承認待ちのリクエストはありません。",
       recentTitle: "最近のコマンド実行",
       recentSub: "直近 30 件の実行状態と承認元を表示します（メモリ内のみ保持）。",
       recentEmpty: "実行履歴はありません。",
@@ -448,9 +460,15 @@
         cancelled: "中断",
         expired: "期限切れ",
       },
+      desktopAction: "デスクトップ操作を 1 回実行",
+      desktopExpected: "表示される予定のテキスト",
+      desktopClick: "クリック",
+      desktopSet: "値を設定",
+      desktopCheck: "オンにする",
+      desktopUncheck: "オフにする",
     },
     ko: {
-      subtitle: "크로스 디바이스 원격 명령 승인 콘솔",
+      subtitle: "기기 간 원격 승인 콘솔",
       hostPrefix: "대상 PC: ",
       controllerPrefix: "제어 기기: ",
       renamePrompt: "이 승인 기기의 표시 이름을 변경합니다(대상 PC 목록에 즉시 반영됨):",
@@ -469,9 +487,9 @@
       pairDeviceLabel: "이 기기 이름",
       pairSubmit: "인증 및 브라우저 연결",
       pairNote: "보안 안내: 이 페이지는 Muse 토큰과 완전히 격리되어 수동 승인 및 긴급 중지에만 사용되며 Muse가 접근하거나 변조할 수 없습니다.",
-      pendingTitle: "승인 대기 명령",
-      pendingSub: "고위험 또는 세션 확인이 필요한 명령이 실시간으로 표시됩니다. 먼저 결정한 쪽이 즉시 적용됩니다.",
-      pendingEmpty: "승인 대기 중인 명령이 없습니다. 실시간 대기 중입니다.",
+      pendingTitle: "승인 대기 요청",
+      pendingSub: "승인이 필요한 명령과 개별 데스크톱 작업이 여기에 표시됩니다.",
+      pendingEmpty: "승인 대기 요청이 없습니다.",
       recentTitle: "최근 명령 실행",
       recentSub: "최근 30건의 로컬 명령 실행 상태와 승인 출처를 표시합니다(메모리 전용).",
       recentEmpty: "최근 실행 기록이 없습니다.",
@@ -597,6 +615,12 @@
         cancelled: "중단됨",
         expired: "만료됨",
       },
+      desktopAction: "일회성 데스크톱 작업",
+      desktopExpected: "화면에 표시될 예상 텍스트",
+      desktopClick: "클릭",
+      desktopSet: "값 설정",
+      desktopCheck: "선택",
+      desktopUncheck: "선택 해제",
     },
   };
 
@@ -802,7 +826,7 @@
     if ("Notification" in window && Notification.permission === "granted") {
       try {
         new Notification(t().notifyTitle, {
-          body: `${approvalTokenLabel(item)}: ${item.command}`,
+          body: item.requester ? t().desktopAction : `${approvalTokenLabel(item)}: ${item.command}`,
           tag: item.id,
         });
       } catch (_) {}
@@ -934,14 +958,79 @@
     banner.append(info, killBtn);
   }
 
+  function desktopActionCard(item) {
+    const d = t();
+    const card = document.createElement("article");
+    card.className = "approval-card";
+
+    const title = document.createElement("h3");
+    title.className = "meta-label";
+    title.textContent = d.desktopAction;
+    const requester = document.createElement("div");
+    requester.className = "meta-value";
+    requester.textContent = `${item.requester} · ${item.token_hint}`;
+    requester.dir = "auto";
+    const target = document.createElement("div");
+    target.className = "meta-value";
+    target.textContent = `${item.window_title || item.application} · ${item.application} · ${item.process_id} / ${item.window_handle}`;
+    target.dir = "auto";
+    const expires = document.createElement("span");
+    expires.className = "countdown-chip";
+    const timer = document.createElement("span");
+    timer.dataset.expiresAt = String(Date.now() + item.remaining_seconds * 1000);
+    timer.dataset.prefix = d.expiresIn;
+    timer.textContent = `${d.expiresIn} ${formatDuration(item.remaining_seconds * 1000, false)}`;
+    expires.append(createClockIcon(), timer);
+    card.append(title, requester, target, expires);
+
+    const operation = {
+      click: d.desktopClick,
+      set_value: d.desktopSet,
+      check: d.desktopCheck,
+      uncheck: d.desktopUncheck,
+    }[item.operation];
+    const operationText = document.createElement("pre");
+    operationText.className = "cmd-text";
+    operationText.textContent = `${operation} · ${item.control || item.role}${item.value_preview == null ? "" : "\n" + item.value_preview}`;
+    const box = document.createElement("div");
+    box.className = "cmd-box";
+    box.append(operationText);
+    card.append(box);
+    if (item.expected_text != null) {
+      const expected = document.createElement("div");
+      expected.className = "meta-value";
+      expected.textContent = `${d.desktopExpected} · ${item.expected_text}`;
+      expected.dir = "auto";
+      card.append(expected);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "approval-actions";
+    for (const [decision, label, style] of [
+      ["deny", d.btnDeny, "btn-outline"],
+      ["allow_once", d.btnAllowOnce, "btn-primary"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `btn ${style}`;
+      button.textContent = label;
+      button.addEventListener("click", () => handleDecide(item.id, decision, null, card, true));
+      actions.append(button);
+    }
+    card.append(actions);
+    return card;
+  }
+
   function renderPending() {
     const d = t();
     const list = (appState && appState.pending_approvals) || [];
-    $("pending-title").textContent = `${d.pendingTitle}（${list.length}）`;
+    const desktop = appState && appState.desktop_action;
+    $("pending-title").textContent = `${d.pendingTitle}（${list.length + (desktop ? 1 : 0)}）`;
 
     const container = $("pending-list");
     container.textContent = "";
-    if (list.length === 0) {
+    if (desktop) container.append(desktopActionCard(desktop));
+    if (!desktop && list.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = d.pendingEmpty;
@@ -1502,7 +1591,8 @@
       currentSeq = next.seq;
     }
 
-    const nextPending = next.pending_approvals || [];
+    const nextPending = [...(next.pending_approvals || [])];
+    if (next.desktop_action) nextPending.push(next.desktop_action);
     for (const item of nextPending) {
       if (!knownPendingIds.has(item.id)) {
         notifyNewPending(item);
@@ -1525,11 +1615,12 @@
     renderRecent();
   }
 
-  async function handleDecide(id, decision, pin, cardEl) {
+  async function handleDecide(id, decision, pin, cardEl, desktop = false) {
     const buttons = cardEl.querySelectorAll("button");
     buttons.forEach((b) => (b.disabled = true));
     try {
-      const res = await apiPost(`/approval/api/approvals/${encodeURIComponent(id)}/decide`, {
+      const collection = desktop ? "desktop-actions" : "approvals";
+      const res = await apiPost(`/approval/api/${collection}/${encodeURIComponent(id)}/decide`, {
         decision,
         pin: pin || undefined,
       });

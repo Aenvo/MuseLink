@@ -36,7 +36,7 @@ use super::access_runtime::{AccessRuntime, AgentSearchError};
 use super::agent_tokens::{AgentPrincipal, IdentityUpdateError};
 use super::audit::{Audit, AuditEntry, now_iso};
 use super::config::BridgeConfig;
-use super::desktop_runtime::{ActionRequest, DesktopError, DesktopRuntime, SessionRequest};
+use super::desktop_runtime::{DesktopError, DesktopRuntime, SemanticRequest, SessionRequest};
 use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
 use super::handle;
@@ -364,6 +364,9 @@ impl ApiState {
     }
     pub(crate) fn exec(&self) -> Option<&Arc<ExecRuntime>> {
         self.inner.exec.get()
+    }
+    pub(crate) fn computer_use(&self) -> Option<&Arc<DesktopRuntime>> {
+        self.inner.computer_use.get()
     }
     pub(crate) fn remote_approval(&self) -> Option<&Arc<RemoteApprovalRuntime>> {
         self.inner.remote_approval.get()
@@ -759,6 +762,14 @@ pub fn router(state: ApiState) -> Router {
             get(desktop_screenshot),
         )
         .route("/computer-use/sessions/{id}/actions", post(desktop_action))
+        .route(
+            "/computer-use/sessions/{id}/actions/{approval_id}",
+            get(desktop_action_status),
+        )
+        .route(
+            "/computer-use/sessions/{id}/actions/{approval_id}/execute",
+            post(desktop_action_execute),
+        )
         .route("/computer-use/sessions/{id}/input", post(desktop_input))
         .route("/computer-use/sessions/{id}/end", post(desktop_end))
         .route("/device-name/confirm", post(confirm_device_name))
@@ -1024,20 +1035,39 @@ async fn desktop_action(
         Ok(credentials) => credentials,
         Err(response) => return response,
     };
-    let result = match serde_json::from_value::<ActionRequest>(body) {
-        Ok(action) => runtime.action(id, principal, action).await,
-        Err(_) => Err(DesktopError(400, "invalid_computer_use_request")),
-    };
+    let result = serde_json::from_value::<SemanticRequest>(body)
+        .map_err(|_| DesktopError(400, "invalid_computer_use_request"))
+        .and_then(|action| runtime.request_action(&id, &principal, action));
     desktop_response(&state, &parts, result)
 }
 
-async fn desktop_input(
+async fn desktop_action_status(
     State(state): State<ApiState>,
-    AxumPath(id): AxumPath<String>,
+    AxumPath((id, approval_id)): AxumPath<(String, String)>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    if let Some(response) = get_auth_failure(&state, &parts) {
+        return response;
+    }
+    let (runtime, principal) = match desktop_credentials(&state, &parts) {
+        Ok(credentials) => credentials,
+        Err(response) => return response,
+    };
+    desktop_response(
+        &state,
+        &parts,
+        runtime.action_status(&id, &principal, &approval_id),
+    )
+}
+
+async fn desktop_action_execute(
+    State(state): State<ApiState>,
+    AxumPath((id, approval_id)): AxumPath<(String, String)>,
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let body = match post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await {
+    let body = match post_gate_limited(&state, &parts, body, 1024).await {
         Ok(body) => body,
         Err(response) => return response,
     };
@@ -1045,10 +1075,28 @@ async fn desktop_input(
         Ok(credentials) => credentials,
         Err(response) => return response,
     };
-    let result = serde_json::from_value(body)
-        .map_err(|_| DesktopError(400, "invalid_computer_use_request"))
-        .and_then(|request| runtime.input(&id, &principal, request));
+    let result = if body.as_object().is_some_and(|object| object.is_empty()) {
+        runtime.execute_action(id, principal, approval_id).await
+    } else {
+        Err(DesktopError(400, "invalid_computer_use_request"))
+    };
     desktop_response(&state, &parts, result)
+}
+
+async fn desktop_input(State(state): State<ApiState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    if let Err(response) = post_gate_limited(&state, &parts, body, MAX_METADATA_REQUEST_BYTES).await
+    {
+        return response;
+    }
+    if let Err(response) = desktop_credentials(&state, &parts) {
+        return response;
+    }
+    desktop_response(
+        &state,
+        &parts,
+        Err(DesktopError(403, "foreground_input_not_granted")),
+    )
 }
 
 async fn desktop_status(
@@ -1113,13 +1161,15 @@ async fn desktop_screenshot(
                 Some(screenshot.png.len() as u64),
                 None,
             );
-            let mut response = Response::builder()
+            let response = Response::builder()
                 .header(header::CONTENT_TYPE, "image/png")
                 .header(header::CACHE_CONTROL, "no-store")
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-            if let Some(frame_id) = screenshot.frame_id {
-                response = response.header("x-muselink-frame-id", frame_id);
-            }
+            #[cfg(test)]
+            let response = match screenshot.frame_id {
+                Some(frame_id) => response.header("x-muselink-frame-id", frame_id),
+                None => response,
+            };
             response.body(Body::from(screenshot.png)).unwrap()
         }
         Err(error) => desktop_response(&state, &parts, Err(error)),
