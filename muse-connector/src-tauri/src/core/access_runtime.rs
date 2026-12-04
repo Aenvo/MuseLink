@@ -648,7 +648,11 @@ impl AccessRuntime {
     }
 
     /// L1 紧急停用单个 Muse 专用令牌（不修改其目录或能力范围，仅立即设为禁用）。
-    pub(crate) fn disable_agent_token_only(&self, id: &str) -> Result<Option<String>, String> {
+    pub(crate) fn disable_agent_token_only(
+        &self,
+        id: &str,
+        revoke_desktop: impl FnOnce(),
+    ) -> Result<Option<String>, String> {
         let _requests = self.legacy_requests.write().unwrap();
         let mut active = self.active.write().unwrap();
         let mut next = active.tokens.clone();
@@ -671,6 +675,10 @@ impl AccessRuntime {
         active.tokens = next;
         active.tokens_version = active.tokens_version.wrapping_add(1);
         self.invalidate_search(&mut active);
+        drop(active);
+        // Keep the request gate until the desktop session has been cancelled.
+        // Dispatch and session reconciliation take the same gate for reading.
+        revoke_desktop();
         Ok(Some(label))
     }
 

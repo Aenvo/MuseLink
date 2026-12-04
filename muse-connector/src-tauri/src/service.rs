@@ -1693,7 +1693,7 @@ impl ServiceController {
         token_id: &str,
         actor: &str,
     ) -> Result<bool, String> {
-        let changed = self.access.disable_agent_token_only(token_id)?;
+        let changed = self.api.disable_agent_token_and_desktop(token_id, actor)?;
         if let Some(label) = changed {
             self.exec
                 .abort_token(token_id, "Muse 专用令牌已被远程审批台紧急停用");
@@ -1872,6 +1872,10 @@ async fn probe_owned_agent_api(port: u16, token: &str) -> bool {
     .and_then(Result::ok)
     .unwrap_or(false)
 }
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "service/computer_use_tests.rs"]
+mod computer_use_tests;
 
 #[cfg(test)]
 mod tests {

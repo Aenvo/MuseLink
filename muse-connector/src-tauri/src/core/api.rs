@@ -337,6 +337,19 @@ impl ApiState {
         let _ = self.inner.computer_use.set(desktop.clone());
         desktop
     }
+    pub(crate) fn disable_agent_token_and_desktop(
+        &self,
+        token_id: &str,
+        actor: &str,
+    ) -> Result<Option<String>, String> {
+        let access = self.access().ok_or("access_unavailable")?;
+        access.disable_agent_token_only(token_id, || {
+            if let Some(desktop) = self.inner.computer_use.get() {
+                desktop.revoke_token(token_id, actor);
+            }
+        })
+    }
+
     pub(crate) fn attach_remote_approval(&self, remote: Arc<RemoteApprovalRuntime>) {
         let _ = self.inner.remote_approval.set(remote);
     }

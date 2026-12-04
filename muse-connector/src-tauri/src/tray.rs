@@ -14,6 +14,12 @@ struct TrayItems {
     quit: MenuItem<tauri::Wry>,
     end_desktop: Option<MenuItem<tauri::Wry>>,
 }
+pub(crate) fn end_desktop_session(state: &crate::service::ServiceController) {
+    if let Some(session) = state.computer_use.local_state() {
+        let _ = state.computer_use.end(&session.session_id, None);
+    }
+}
+
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "", true, None::<&str>)?;
@@ -43,9 +49,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => app.exit(0),
             "end-desktop" => {
                 let state = app.state::<Services>();
-                if let Some(session) = state.computer_use.local_state() {
-                    let _ = state.computer_use.end(&session.session_id, None);
-                }
+                end_desktop_session(&state);
             }
             "toggle" => {
                 let state = app.state::<Services>().inner().clone();

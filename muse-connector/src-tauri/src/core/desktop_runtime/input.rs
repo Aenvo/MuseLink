@@ -173,6 +173,23 @@ mod win32 {
     }
 
     impl FrameGeometry {
+        #[cfg(all(test, target_arch = "x86_64"))]
+        pub(in super::super) fn fixture() -> Self {
+            let bounds = || Bounds {
+                left: 0,
+                top: 0,
+                right: 1,
+                bottom: 1,
+            };
+            Self {
+                window_bounds: bounds(),
+                visible_bounds: bounds(),
+                client_bounds: bounds(),
+                dpi: 96,
+                focus: 0,
+            }
+        }
+
         pub(in super::super) fn capture(handle: usize, pid: u32) -> Option<Self> {
             let _dpi = PhysicalCoordinates::enter()?;
             Self::read(handle as HWND, pid).ok()

@@ -22,6 +22,8 @@ pub(super) struct Engine {
     path: PathBuf,
     _file: std::fs::File,
     home: tempfile::TempDir,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    fixture_script: Option<PathBuf>,
 }
 
 impl Engine {
@@ -92,11 +94,25 @@ impl Engine {
                     path,
                     _file: file,
                     home,
+                    #[cfg(all(test, target_arch = "x86_64"))]
+                    fixture_script: None,
                 });
             }
         }
         let _ = home;
         Err(DesktopError::UNAVAILABLE)
+    }
+
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(super) fn fixture(script: PathBuf, home: tempfile::TempDir) -> Self {
+        let path = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        Self {
+            _file: std::fs::File::open(&path).unwrap(),
+            path,
+            home,
+            fixture_script: Some(script),
+        }
     }
 
     pub(super) async fn run(
@@ -107,6 +123,18 @@ impl Engine {
         launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
     ) -> DesktopResult<Value> {
         let mut command = Command::new(&self.path);
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if let Some(script) = &self.fixture_script {
+            command
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(script);
+        }
         command
             .args(args)
             .current_dir(self.home.path())
@@ -227,6 +255,22 @@ pub(super) struct WindowPin {
 }
 
 impl WindowPin {
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(super) fn fixture() -> Arc<Self> {
+        Arc::new(Self {
+            window: Window {
+                id: "w-1".into(),
+                title: "Desktop test fixture".into(),
+                app_name: "desktop-fixture".into(),
+                pid: 1,
+                process_instance: "fixture".into(),
+            },
+            handle: 0,
+            marker: Vec::new(),
+            owner: None,
+        })
+    }
+
     pub(super) fn new(window: Window, owner: Option<Arc<Self>>) -> DesktopResult<Self> {
         let handle = window.handle().ok_or(DesktopError::WINDOW_CHANGED)?;
         let marker = format!("MuseLink.{}", super::token::generate())
@@ -256,6 +300,10 @@ impl WindowPin {
     }
 
     pub(super) fn is_live(&self) -> bool {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if self.marker.is_empty() {
+            return true;
+        }
         self.matches_window() && platform::has_marker(self.handle, &self.marker)
     }
 
@@ -276,6 +324,10 @@ impl WindowPin {
 
 impl Drop for WindowPin {
     fn drop(&mut self) {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if self.marker.is_empty() {
+            return;
+        }
         if platform::has_marker(self.handle, &self.marker) {
             platform::remove_marker(self.handle, &self.marker);
         }

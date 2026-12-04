@@ -4,6 +4,9 @@ mod input;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(crate) use tests::windows::DesktopFixture;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -311,6 +314,8 @@ pub(crate) struct DesktopRuntime {
     state: Mutex<State>,
     engine_job: Arc<Semaphore>,
     changes: watch::Sender<()>,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    fixture: Mutex<Option<Arc<DesktopFixture>>>,
 }
 
 impl DesktopRuntime {
@@ -322,6 +327,8 @@ impl DesktopRuntime {
             state: Mutex::new(State::default()),
             engine_job: Arc::new(Semaphore::new(1)),
             changes: watch::channel(()).0,
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            fixture: Mutex::new(None),
         })
     }
 
@@ -352,6 +359,18 @@ impl DesktopRuntime {
     pub(crate) fn reconcile(&self) {
         let _access = self.access.legacy_requests.read().unwrap();
         self.prune(&mut self.state.lock().unwrap());
+    }
+
+    // Called while the access write gate is held after the token was disabled.
+    pub(crate) fn revoke_token(&self, token_id: &str, actor: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|session| session.principal.token_id == token_id)
+        {
+            self.finish(&mut state, "permission_revoked", actor);
+        }
     }
 
     pub(crate) fn request(
@@ -655,7 +674,7 @@ impl DesktopRuntime {
         let pin = &active.target;
         let geometry = active
             .input_allowed
-            .then(|| FrameGeometry::capture(pin.hwnd(), pin.window.pid))
+            .then(|| self.capture_frame_geometry(pin))
             .flatten();
         let capture = if pin.is_minimized() {
             Err(DesktopError::SCREENSHOT_UNAVAILABLE)
@@ -693,8 +712,7 @@ impl DesktopRuntime {
                 let frame_id = geometry
                     .filter(|geometry| {
                         geometry.matches_image(width, height)
-                            && FrameGeometry::capture(pin.hwnd(), pin.window.pid).as_ref()
-                                == Some(geometry)
+                            && self.capture_frame_geometry(pin).as_ref() == Some(geometry)
                     })
                     .map(|geometry| {
                         let id = token::generate();
@@ -716,6 +734,14 @@ impl DesktopRuntime {
         };
         self.audit(session, "screenshot", status, "muse", code);
         result
+    }
+
+    fn capture_frame_geometry(&self, pin: &WindowPin) -> Option<FrameGeometry> {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if self.fixture.lock().unwrap().is_some() {
+            return Some(FrameGeometry::fixture());
+        }
+        FrameGeometry::capture(pin.hwnd(), pin.window.pid)
     }
 
     pub(crate) fn input(
@@ -879,6 +905,13 @@ impl DesktopRuntime {
             ];
             if request.value.is_some() {
                 args.push("--stdin");
+            }
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            {
+                let fixture = runtime.fixture.lock().unwrap().clone();
+                if let Some(fixture) = fixture {
+                    fixture.before_dispatch().await;
+                }
             }
             let mut dispatched = false;
             let result = active
@@ -1152,6 +1185,10 @@ impl DesktopRuntime {
     }
 
     fn require_input_desktop(&self, state: &mut State) -> DesktopResult<()> {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if self.fixture.lock().unwrap().is_some() {
+            return Ok(());
+        }
         if on_input_desktop() {
             return Ok(());
         }

@@ -22,7 +22,7 @@ fn lost_engine_response_cannot_be_treated_as_a_safe_retry() {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-mod windows {
+pub(crate) mod windows {
     use super::*;
     use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenUpdate};
     use crate::profile::{ProfileKind, RuntimeProfile};
@@ -93,6 +93,125 @@ mod windows {
             refs: HashMap::new(),
             receipts: HashMap::new(),
             input_frame: None,
+        }
+    }
+
+    // The subprocess records clicks independently of the API receipts. It has
+    // no GUI, and runs with the production engine's dispatch and cancellation.
+    const ENGINE_SCRIPT: &str = r#"
+param([string]$operation)
+$ErrorActionPreference = 'Stop'
+switch ($operation) {
+    'snapshot' {
+        '{"version":"2.7","ok":true,"data":{"window":{"id":"w-1"},"complete":true,"tree":{"role":"button","name":"Test action","ref_id":"@fixture:e1","available_actions":["Click"]}}}'
+    }
+    'list-surfaces' {
+        '{"version":"2.7","ok":true,"data":{"pid":1,"surfaces":[]}}'
+    }
+    'screenshot' {
+        '{"version":"2.7","ok":true,"data":{"format":"png","width":1,"height":1,"data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMl4AAAAASUVORK5CYII="}}'
+    }
+    'click' {
+        [IO.File]::AppendAllText((Join-Path $PWD 'clicks'), "click" + [Environment]::NewLine)
+        if (Test-Path -LiteralPath (Join-Path $PWD 'hold')) { Start-Sleep -Seconds 8 }
+        '{"version":"2.7","ok":true,"data":{"disposition":{"delivery":"delivered_unverified"}}}'
+    }
+    default { throw "Unexpected fixture operation: $operation" }
+}
+"#;
+
+    type DispatchGate = (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+
+    pub(crate) struct DesktopFixture {
+        engine: Arc<Engine>,
+        directory: PathBuf,
+        dispatch_gate: Mutex<Option<DispatchGate>>,
+    }
+
+    impl DesktopFixture {
+        pub(crate) fn install(runtime: &DesktopRuntime) -> Arc<Self> {
+            let home = tempfile::tempdir_in(&runtime.home).unwrap();
+            let directory = home.path().to_owned();
+            let script = directory.join("engine-fixture.ps1");
+            std::fs::write(&script, ENGINE_SCRIPT).unwrap();
+            let fixture = Arc::new(Self {
+                engine: Arc::new(Engine::fixture(script, home)),
+                directory,
+                dispatch_gate: Mutex::new(None),
+            });
+            *runtime.fixture.lock().unwrap() = Some(fixture.clone());
+            fixture
+        }
+
+        pub(crate) fn seed_session(
+            &self,
+            runtime: &DesktopRuntime,
+            principal: AgentPrincipal,
+            approved: bool,
+        ) -> (String, watch::Receiver<bool>) {
+            let mut state = runtime.state.lock().unwrap();
+            assert!(state.online);
+            assert!(state.current.is_none());
+            let mut session = pending(principal);
+            if approved {
+                session.status = "active";
+                session.until = Instant::now() + ACTIVE_TTL;
+                session.active = Some(Active {
+                    target: WindowPin::fixture(),
+                    engine: self.engine.clone(),
+                    mode: DesktopMode::Control,
+                    screenshot_allowed: true,
+                    input_allowed: true,
+                });
+            }
+            let result = (session.id.clone(), session.cancelled.subscribe());
+            state.current = Some(session);
+            result
+        }
+
+        pub(crate) fn gate_next_dispatch(
+            &self,
+        ) -> (
+            tokio::sync::oneshot::Receiver<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ) {
+            let (reached, wait_for_dispatch) = tokio::sync::oneshot::channel();
+            let (release_dispatch, release) = tokio::sync::oneshot::channel();
+            assert!(
+                self.dispatch_gate
+                    .lock()
+                    .unwrap()
+                    .replace((reached, release))
+                    .is_none()
+            );
+            (wait_for_dispatch, release_dispatch)
+        }
+
+        pub(crate) async fn before_dispatch(&self) {
+            let gate = self.dispatch_gate.lock().unwrap().take();
+            if let Some((reached, release)) = gate {
+                reached.send(()).unwrap();
+                release.await.unwrap();
+            }
+        }
+
+        pub(crate) fn clicks(&self) -> usize {
+            match std::fs::read_to_string(self.directory.join("clicks")) {
+                Ok(text) => text.lines().count(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => panic!("could not read the fixture counter: {e}"),
+            }
+        }
+
+        pub(crate) fn hold_receipt(&self) {
+            std::fs::write(self.directory.join("hold"), "").unwrap();
+        }
+
+        pub(crate) fn release_receipt(&self) {
+            std::fs::remove_file(self.directory.join("hold")).unwrap();
         }
     }
 

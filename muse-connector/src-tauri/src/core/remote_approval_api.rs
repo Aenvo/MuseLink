@@ -982,19 +982,17 @@ async fn api_disable_token(
     let actor_label = format!("remote_web:{}:{}", device.device_id, device.label);
     let result = if let Some(ctrl) = state.controller() {
         ctrl.disable_agent_token_emergency(&token_id, &actor_label)
-    } else if let Some(access) = state.access() {
-        match access.disable_agent_token_only(&token_id) {
-            Ok(Some(_)) => {
-                if let Some(exec) = state.exec() {
+    } else {
+        state
+            .disable_agent_token_and_desktop(&token_id, &actor_label)
+            .map(|changed| {
+                if changed.is_some()
+                    && let Some(exec) = state.exec()
+                {
                     exec.abort_token(&token_id, "Muse 专用令牌已被远程紧急停用");
                 }
-                Ok(true)
-            }
-            Ok(None) => Ok(false),
-            Err(e) => Err(e),
-        }
-    } else {
-        Err("access_unavailable".into())
+                changed.is_some()
+            })
     };
     match result {
         Ok(changed) => {

@@ -16,6 +16,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - The first version uses a separate agent-desktop 1.4.0 installation and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
 
 ### Fixes & Improvements
+- **Remote emergency disable ends desktop assistance**. Disabling a Muse token clears its pending request, ends its active session, and invalidates its control and screenshot references.
+  - Actions still waiting for dispatch are cancelled. Actions already delivered or possibly delivered retain their receipt and audit behavior. Grants for other tokens stay valid.
 - **Desktop assistance ends when Windows leaves the interactive desktop**. When MuseLink detects a lock or secure-desktop switch, it ends the session and requires a new local approval to resume.
 - **Local Windows packaging**. Portable and NSIS packages for local testing can be built without an update signature.
 - **Desktop approval dialog**. Long window titles wrap, the approval controls stay visible, and the selected window can be confirmed throughout the approval countdown.
