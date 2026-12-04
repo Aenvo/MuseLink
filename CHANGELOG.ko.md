@@ -7,13 +7,16 @@
 ## [Unreleased]
 
 ### 보안 강화
-- **미인증 승인 상태 응답 최소화 및 공개 터널 PIN 미설정 경고 추가**: 미인증 `GET /approval/api/state`가 이제 `{"authenticated": false}`만 반환해 페어링 전 호스트명과 모드를 노출하지 않습니다. 공개 HTTPS 터널에서 원격 승인이 켜져 있으나 고위험 확인 PIN이 미설정된 경우 **연결**과 **파일 권한 → 원격 승인**에 경고 배너와 **PIN 설정** / **Serve로 전환** 바로가기 버튼을 표시합니다.
+- **미인증 승인 상태 응답 최소화, 「원격 웹 페이지만」 로컬 승인 차단 및 공개 터널 PIN 미설정 경고 추가**: 미인증 `GET /approval/api/state`가 이제 `{"authenticated": false}`만 반환해 페어링 전 호스트명과 모드를 노출하지 않습니다. **원격 웹 페이지만** 모드에서는 대상 PC에서의 명령 승인을 실제로 차단(조회·거부만 허용)하여 오클릭을 방지합니다. 공개 HTTPS 터널에서 원격 승인이 켜져 있으나 고위험 확인 PIN이 미설정된 경우 **연결**과 **파일 권한 → 원격 승인**에 경고 배너와 **PIN 설정** / **Serve로 전환** 바로가기 버튼을 표시합니다.
   - 페어링 잠금 시 HTTP 429 응답에 `retry_after_sec`를 포함해 웹 콘솔에서 남은 잠금 초를 표시하며, 거부된 `decide` 시도(404)와 만료된 승인 카드를 감사 로그에 기록(`actor = "expired"` 및 생성·만료 시각 포함)하되 외부 응답은 일관되게 404를 유지합니다.
-  - 3단계(전체 허용) 사용자 지정 시간이 4시간을 초과할 경우 데스크톱과 웹 모두에서 시간 숫자 재입력 확인을 요구하며, 4개 언어 README에 **Tailscale Serve(Tailnet 전용) + PIN** 권장 조합을 명시했습니다.
+  - 3단계(전체 허용) 사용자 지정 시간이 4시간을 초과할 경우 데스크톱과 웹 모두에서 시간 숫자 재입력 확인을 요구하며, 4개 언어 README에 **Tailscale Serve(Tailnet 전용) + PIN** 권장 조합을 명시했습니다. `service.rs`와 `approval-dialog.tsx`에서 `remote_only` 활성 시 로컬 `allow_once`/`allow_session`을 차단(긴급 거부는 유지)합니다.
+- **전이 의존성 `cookie`를 `0.18.3`으로 업데이트해 보안 권고 해결**([#22](https://github.com/Aenvo/MuseLink/issues/22), [@ujjwalD16](https://github.com/ujjwalD16) 제보): `Cargo.lock`의 Tauri 전이 의존성 `cookie`를 `0.18.2`에서 `0.18.3`으로 올려 GHSA-8wcq-xq25-7fhm / RUSTSEC-2026-0594를 해결했습니다.
+  - 함께 제보된 Linux GTK3 전이 의존성 `glib 0.18.5`(RUSTSEC-2024-0429)도 검토했습니다. Tauri 2.x 상위 GTK3 바인딩(`gtk 0.18` / `webkit2gtk 2.0`) 제약으로 현재 `0.20` 단독 업그레이드는 불가하나, Windows·macOS 빌드에는 포함되지 않으며 MuseLink는 영향을 받는 `glib::VariantStrIter` API를 호출하지 않습니다.
 
 ### 수정 및 개선
-- **원격 기기 목록 간격 오류 수정 및 알림 모드·만료 세션 표시 개선**: 원격 기기 목록의 두 번째 이후 항목 상단 여백이 사라지던 레이아웃 문제를 수정하고, **원격 우선 / 원격 전용 / 양쪽 동시 알림** 동작 설명을 명확히 했으며, 만료된 4시간 폴더 권한을 즉시 숨기지 않고 **만료됨**으로 표시하고 잘못된 결정 오류 코드를 `invalid_decision`으로 정비했습니다.
-  - `remote-approval-panel.tsx` 구분선과 `py-4` 여백을 통일하고 `remote_approval_api.rs`에서 `400 {"error":"invalid_decision","allowed":["deny","allow_once","allow_session"]}`을 반환합니다. R7(비활성 시 404 및 `remote_only` 오프라인 동작), R8(크로스 토큰 긴급 비활성화 격리), 원격 승인 경로 민감 환경 변수 제거 회귀 테스트를 추가했습니다.
+- **원격 기기 목록 간격 수정, 연결 안내 개선, 만료 세션 페이지네이션 및 브라우저 언어 자동 감지 추가**: 원격 기기 목록의 두 번째 이후 항목 상단 여백이 사라지던 문제를 수정하고, 원격 승인 웹 콘솔이 브라우저 언어에 맞춰 4개 언어를 자동 선택(그 외는 영어)하도록 개선했습니다. 4시간 폴더 권한에 **만료됨** 표시와 페이지네이션을 추가하고, 다중 토큰 이름 충돌 방지 및 Tailscale Serve 최초 연결 가이드를 보완했습니다.
+  - `agent-setup.ts`의 4개 언어 연결 안내에 다른 토큰이 사용 중인 동일 이름 커넥터를 덮어쓰지 않고 메모를 접미사로 구분하도록 확인하는 규칙과, Tailscale Serve 최초 검증 실패 시 일시적 Funnel 전환 안내를 추가했습니다.
+  - `remote-approval-panel.tsx` 구분선과 `py-4` 여백을 통일하고 `remote_approval_api.rs`에서 `400 {"error":"invalid_decision","allowed":["deny","allow_once","allow_session"]}`을 반환합니다. R7(비활성 시 404 및 `remote_only` 로컬 승인 차단), R8(크로스 토큰 긴급 비활성화 격리), 원격 승인 경로 민감 환경 변수 제거 회귀 테스트를 추가했습니다.
 
 ## [v0.5.0] - 2026-12-03
 
