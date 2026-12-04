@@ -85,7 +85,8 @@ try {
         $null = [IO.Directory]::CreateDirectory($release)
         Copy-Item -LiteralPath $connector.FullName -Destination (Join-Path $release 'muse-connector.exe')
         $bundleConfig = Join-Path $nsisTarget 'resources.json'
-        [IO.File]::WriteAllText($bundleConfig, (@{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 4))
+        $bundle = @{ resources = $resources; createUpdaterArtifacts = [bool]$SignatureDestination }
+        [IO.File]::WriteAllText($bundleConfig, (@{ bundle = $bundle } | ConvertTo-Json -Depth 4))
         $toolPaths = Get-Command cargo.exe,pnpm.cmd,node.exe | ForEach-Object { Split-Path -Parent $_.Source }
         $previousTarget = $env:CARGO_TARGET_DIR
         $previousPath = $env:Path

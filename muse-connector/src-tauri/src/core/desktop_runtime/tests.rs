@@ -232,24 +232,29 @@ mod windows {
         id
     }
 
+    fn launch_fixture(state_path: &std::path::Path, popup_mode: &str) -> Child {
+        let fixture =
+            std::env::var_os("MUSELINK_DESKTOP_FIXTURE").expect("set the WPF fixture path");
+        Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File"])
+            .arg(fixture)
+            .arg("-StatePath")
+            .arg(state_path)
+            .args(["-PopupMode", popup_mode])
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
     #[tokio::test]
     #[ignore = "requires the Windows interactive desktop, pinned engine and an explicit disposable fixture"]
     async fn windows_live_single_window_fixture() {
-        let fixture =
-            std::env::var_os("MUSELINK_DESKTOP_FIXTURE").expect("set the WPF fixture path");
         let harness = Harness::new();
         let runtime = &harness.runtime;
         let owner = harness.issue("desktop only");
         let state_path = harness.home.path().join("fixture.json");
-        let mut worker = Command::new("powershell.exe")
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File"])
-            .arg(fixture)
-            .arg("-StatePath")
-            .arg(&state_path)
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut worker = launch_fixture(&state_path, "owned");
         let fixture = wait_fixture(&state_path, |state| state["generation"] == 1).await;
         let hwnd = fixture["target"]["handle"].as_u64().unwrap();
 
@@ -416,6 +421,142 @@ mod windows {
             Some(DesktopError::FORBIDDEN)
         );
         assert!(runtime.local_state().is_none());
+        worker.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the Windows interactive desktop, pinned engine and an explicit disposable fixture"]
+    async fn windows_live_unowned_popup_and_inactive_desktop() {
+        use windows_sys::Win32::System::StationsAndDesktops::{
+            CloseDesktop, CreateDesktopW, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
+            GetThreadDesktop, SetThreadDesktop,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
+
+        let harness = Harness::new();
+        let runtime = &harness.runtime;
+        let owner = harness.issue("desktop only");
+        let state_path = harness.home.path().join("fixture.json");
+        let mut worker = launch_fixture(&state_path, "wpf");
+        let fixture = wait_fixture(&state_path, |state| state["generation"] == 1).await;
+        let hwnd = fixture["target"]["handle"].as_u64().unwrap();
+        let id = choose_fixture(runtime, &owner, "wpf", hwnd, DesktopMode::Control, true).await;
+        let observation = runtime.observe(&id, &owner).await.unwrap();
+        let opener = node(&observation["tree"], "button", "Show choices").unwrap()["reference"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let click = |request_id: &str, reference: String| ActionRequest {
+            request_id: request_id.into(),
+            reference,
+            operation: Operation::Click,
+            value: None,
+        };
+        let (_, receipt) = runtime
+            .action(id.clone(), owner.clone(), click("open", opener))
+            .await
+            .unwrap();
+        assert!(
+            receipt["disposition"]["delivery"]
+                .as_str()
+                .unwrap()
+                .starts_with("delivered_")
+        );
+        let fixture = wait_fixture(&state_path, |state| state["target"]["popupOpen"] == true).await;
+        let popup = fixture["target"]["popupHandle"].as_u64().unwrap();
+        assert_ne!(popup, 0);
+        assert_ne!(unsafe { GetWindow(popup as _, GW_OWNER) } as u64, hwnd);
+        let observation = runtime.observe(&id, &owner).await.unwrap();
+        assert_eq!(observation["popovers"], json!([]));
+        assert!(node(&observation["tree"], "button", "Select option").is_none());
+        assert_eq!(
+            runtime
+                .action(
+                    id.clone(),
+                    owner.clone(),
+                    click("unowned", format!("w-{popup}"))
+                )
+                .await,
+            Err(DesktopError(409, "reference_stale_or_action_unavailable"))
+        );
+        let old_ref = node(&observation["tree"], "button", "Show choices").unwrap()["reference"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Exercise the watcher using a thread on a real, non-input Windows
+        // desktop. No call switches the interactive user's desktop.
+        let cancelled = runtime
+            .state
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            .cancelled
+            .subscribe();
+        let test_runtime = runtime.clone();
+        std::thread::spawn(move || {
+            let name: Vec<u16> = format!("MuseLink-QA-{}", token::generate())
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let original = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+            let desktop = unsafe {
+                CreateDesktopW(
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS,
+                    std::ptr::null(),
+                )
+            };
+            assert!(!desktop.is_null(), "{}", std::io::Error::last_os_error());
+            assert_ne!(unsafe { SetThreadDesktop(desktop) }, 0);
+            assert!(!on_input_desktop());
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mut stopped = cancelled.clone();
+                    test_runtime.watch_desktop(cancelled);
+                    tokio::time::timeout(Duration::from_secs(2), stopped.wait_for(|value| *value))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                });
+            assert_ne!(unsafe { SetThreadDesktop(original) }, 0);
+            assert_ne!(unsafe { CloseDesktop(desktop) }, 0);
+        })
+        .join()
+        .unwrap();
+
+        assert!(on_input_desktop());
+        assert_eq!(
+            runtime.status(&id, &owner).unwrap()["status"],
+            "desktop_not_interactive"
+        );
+        assert!(runtime.local_state().is_none());
+        assert_eq!(
+            runtime.observe(&id, &owner).await,
+            Err(DesktopError::INACTIVE)
+        );
+        assert_eq!(
+            runtime.screenshot(&id, &owner).await.err(),
+            Some(DesktopError::INACTIVE)
+        );
+        assert_eq!(
+            runtime
+                .action(id, owner, click("after-switch", old_ref))
+                .await,
+            Err(DesktopError::INACTIVE)
+        );
+        let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(state["target"]["option"], false);
+        assert_eq!(state["cover"]["option"], false);
         worker.kill().await.unwrap();
     }
 }

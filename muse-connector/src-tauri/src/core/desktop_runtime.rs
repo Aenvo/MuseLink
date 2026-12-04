@@ -25,6 +25,7 @@ use input::{FrameGeometry, WindowInput};
 
 const PENDING_TTL: Duration = Duration::from_secs(120);
 const ACTIVE_TTL: Duration = Duration::from_secs(600);
+const DESKTOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_RECEIPTS: usize = 100;
 const INPUT_FRAME_TTL: Duration = Duration::from_secs(45);
 
@@ -387,6 +388,7 @@ impl DesktopRuntime {
         if !state.online || !Self::installed() {
             return Err(DesktopError::UNAVAILABLE);
         }
+        self.require_input_desktop(&mut state)?;
         if state.current.is_some() {
             return Err(DesktopError::BUSY);
         }
@@ -405,10 +407,11 @@ impl DesktopRuntime {
             input_frame: None,
         };
         let response = session.remote();
+        let cancelled = session.cancelled.subscribe();
         self.audit(&session, "request", "awaiting_approval", "muse", 202);
         state.current = Some(session);
         self.changes.send_replace(());
-        self.expire_after(PENDING_TTL);
+        self.watch_desktop(cancelled);
         Ok((202, response))
     }
 
@@ -493,12 +496,10 @@ impl DesktopRuntime {
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
+        self.require_input_desktop(&mut state)?;
         let session = state.current_mut(id)?;
         if session.status != "awaiting_approval" {
             return Err(DesktopError::INACTIVE);
-        }
-        if !on_input_desktop() {
-            return Err(DesktopError::NOT_INTERACTIVE);
         }
         let picker = session
             .picker
@@ -533,12 +534,10 @@ impl DesktopRuntime {
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
+        self.require_input_desktop(&mut state)?;
         let session = state.current_mut(id)?;
         if session.status != "awaiting_approval" {
             return Err(DesktopError::INACTIVE);
-        }
-        if !on_input_desktop() {
-            return Err(DesktopError::NOT_INTERACTIVE);
         }
         let picker = session
             .picker
@@ -580,7 +579,6 @@ impl DesktopRuntime {
             );
         }
         self.changes.send_replace(());
-        self.expire_after(ACTIVE_TTL);
         Ok(())
     }
 
@@ -680,11 +678,12 @@ impl DesktopRuntime {
         self.check_grant(principal)?;
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
+        let desktop = self.require_input_desktop(&mut state);
         let session = state.owned_mut(id, principal)?;
-        let result = if session.active.is_none() {
+        let result = if let Err(error) = desktop {
+            Err(error)
+        } else if session.active.is_none() {
             Err(DesktopError::INACTIVE)
-        } else if !on_input_desktop() {
-            Err(DesktopError::NOT_INTERACTIVE)
         } else if !pin.is_live() {
             Err(DesktopError::WINDOW_CHANGED)
         } else if pin.is_minimized() {
@@ -737,6 +736,7 @@ impl DesktopRuntime {
         self.check_grant(principal)?;
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
+        self.require_input_desktop(&mut state)?;
         let session = state.owned_mut(id, principal)?;
         if let Some(stored) = session.receipts.get(&request.request_id) {
             return if stored.fingerprint == fingerprint {
@@ -761,9 +761,6 @@ impl DesktopRuntime {
             .engine_job
             .try_acquire()
             .map_err(|_| DesktopError::BUSY)?;
-        if !on_input_desktop() {
-            return Err(DesktopError::NOT_INTERACTIVE);
-        }
         if !session
             .input_frame
             .as_ref()
@@ -1010,8 +1007,9 @@ impl DesktopRuntime {
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
+        self.require_input_desktop(&mut state)?;
         let session = state.current_mut(id)?;
-        if !on_input_desktop() || !active.target.is_live() {
+        if !active.target.is_live() {
             return Err(DesktopError::WINDOW_CHANGED);
         }
         session.refs = refs;
@@ -1078,10 +1076,8 @@ impl DesktopRuntime {
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
+        self.require_input_desktop(&mut state)?;
         let session = state.current_mut(id)?;
-        if !on_input_desktop() {
-            return Err(DesktopError::NOT_INTERACTIVE);
-        }
         let allowed = match target {
             None => session.status == "awaiting_approval",
             Some(window) => session.status == "active" && window.is_live(),
@@ -1155,12 +1151,36 @@ impl DesktopRuntime {
         }
     }
 
-    fn expire_after(self: &Arc<Self>, duration: Duration) {
+    fn require_input_desktop(&self, state: &mut State) -> DesktopResult<()> {
+        if on_input_desktop() {
+            return Ok(());
+        }
+        self.finish(state, DesktopError::NOT_INTERACTIVE.1, "system");
+        Err(DesktopError::NOT_INTERACTIVE)
+    }
+
+    fn watch_desktop(self: &Arc<Self>, mut cancelled: watch::Receiver<bool>) {
         let runtime: Weak<Self> = Arc::downgrade(self);
         tokio::spawn(async move {
-            tokio::time::sleep(duration).await;
-            if let Some(runtime) = runtime.upgrade() {
-                runtime.reconcile();
+            let mut interval = tokio::time::interval(DESKTOP_CHECK_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|stop| *stop) => break,
+                    _ = interval.tick() => {}
+                }
+                let Some(runtime) = runtime.upgrade() else {
+                    break;
+                };
+                let _access = runtime.access.legacy_requests.read().unwrap();
+                let mut state = runtime.state.lock().unwrap();
+                // A replaced session owns its own watcher.
+                if *cancelled.borrow() {
+                    break;
+                }
+                let _ = runtime.require_input_desktop(&mut state);
+                runtime.prune(&mut state);
             }
         });
     }

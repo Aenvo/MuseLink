@@ -31,3 +31,7 @@ SOFTWARE.
 ## voidtools Everything & ES (bundled in Windows release packages)
 
 Official Windows release builds (portable ZIP and NSIS installer) bundle unmodified, Authenticode-signed `Everything.exe` and `es.exe` binaries from [voidtools](https://www.voidtools.com/) under the `everything/` directory alongside their respective license files (`Everything-License.txt` and `ES-License.txt`). Those binaries are not committed to this Git repository and remain governed by their respective upstream licenses.
+
+## agent-desktop (separate Windows x64 dependency)
+
+Windows desktop assistance uses [agent-desktop 1.4.0](https://github.com/vercel-labs/agent-desktop/tree/v1.4.0), distributed separately under the [Apache License 2.0](https://github.com/vercel-labs/agent-desktop/blob/v1.4.0/LICENSE).

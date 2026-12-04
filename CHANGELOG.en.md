@@ -16,6 +16,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - The first version uses a separate agent-desktop 1.4.0 installation and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
 
 ### Fixes & Improvements
+- **Desktop assistance ends when Windows leaves the interactive desktop**. When MuseLink detects a lock or secure-desktop switch, it ends the session and requires a new local approval to resume.
+- **Local Windows packaging**. Portable and NSIS packages for local testing can be built without an update signature.
 - **Desktop approval dialog**. Long window titles wrap, the approval controls stay visible, and the selected window can be confirmed throughout the approval countdown.
 - **Japanese localization polish** ([#20](https://github.com/Aenvo/MuseLink/pull/20) by [@ozekimasaki](https://github.com/ozekimasaki)): Locale-aware font stacks for the Japanese UI, natural Japanese wording replacing Chinese-derived 「本機」 and the connector name 「Muse 本機ファイル」, and README.ja.md technical details realigned with the English README and the implementation.
   - Added `:lang(ja)` / `:lang(ko)` font stacks in `index.css`, fixing Japanese/Korean rendering with Microsoft YaHei's Chinese glyph shapes on Windows.

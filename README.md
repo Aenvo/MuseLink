@@ -133,6 +133,7 @@
 ## 权限与连接边界
 
 - **桌面协助（Windows x64）**。默认关闭，独立于文件和命令权限。需要单独安装固定版本的 [agent-desktop 1.4.0](https://github.com/vercel-labs/agent-desktop/releases/tag/v1.4.0) Windows x64 原生程序。MuseLink 检查默认全局 npm 安装目录或同一目录下的 `agent-desktop-win32-x64.exe`，并核验 SHA-256。
+  - 检测到 Windows 锁屏或切换到安全桌面时，MuseLink 会结束桌面协助。恢复后需要在本机重新批准。
 
 - **文件与敏感路径保护**：Muse 的操作受已保存的授权范围和当前系统账户权限约束。目录选择按文件系统目录对象去重，大小写敏感卷上同名异大小写的目录可分别授权。默认排除凭证私钥目录、含令牌配置与浏览器凭证库（如 `~/.muse-bridge`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube`、`~/.azure`、gcloud、`~/.npmrc`、`~/.pypirc`、macOS `~/Library/Keychains` 及 Chrome / Edge / Firefox 凭证容器），并对系统目录、启动项、Shell Profile、`.gitconfig` 与程序自身目录（含 macOS `.app` 包）启用默认写保护；文件读取与原子写入通过已校验的内核句柄完成。
 - **每工作区独立写受限沙箱**：命令执行仅支持 Windows 且默认关闭，需在「文件权限」开启并至少授权一个可读写的项目范围后才会向 Muse 公布命令工具（开启后请重新复制接入说明发给 Muse）。命令默认运行在 Windows 写受限沙箱（`CreateRestrictedToken(WRITE_RESTRICTED)` + `JobObject` 内存/进程数硬限制；执行超时由运行时轮询强制，并非 JobObject 的时间限制）中，按工作区路径派生独立 SID，写入范围限于当次指定的具体项目子目录与单任务隔离临时目录（禁止直接对盘符根目录执行，不同项目与父子目录之间互不可写）；但需注意，受限令牌同时包含 `Everyone`（S-1-1-0）与 `RESTRICTED`（S-1-5-12）SID，凡对这些 SID 开放写权限的位置（例如对 `Everyone` 可写的共享文件夹或自定义目录）同样可写。沙箱仅限制写入、不隔离读取，读取以当前执行用户的权限进行；同时剥离内部与凭证类环境变量、失败即拒（绝不静默降级无沙箱）。
