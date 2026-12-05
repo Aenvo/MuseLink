@@ -214,7 +214,7 @@ impl AccessPolicy {
                 ));
             }
             if protected_path(path, protected) || protected_path(&real, protected) {
-                return Err(ERR_PROTECTED);
+                return Err(ERR_PROTECTED.to_string());
             }
             if development_home
                 .as_ref()

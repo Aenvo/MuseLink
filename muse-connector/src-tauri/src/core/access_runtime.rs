@@ -1371,9 +1371,7 @@ impl AccessRuntime {
     }
 
     pub(crate) fn validate(&self, policy: &AccessPolicy) -> Result<(), String> {
-        policy
-            .validate(&self.protected, self.development_home.as_deref())
-            .map_err(str::to_owned)?;
+        policy.validate(&self.protected, self.development_home.as_deref())?;
         let mut seen_ids = std::collections::BTreeSet::new();
         for path in policy.roots.values() {
             let id = super::handle::directory_id(path).map_err(|_| {
@@ -1901,7 +1899,7 @@ impl AccessRuntime {
                     },
                 ))
             })
-            .collect::<Result<BTreeMap<_, _>, &str>>()?;
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
         policy.folder_grants = Some(grants);
         if !has_agent_grant(&policy) {
             return Err(crate::profile::msg(
