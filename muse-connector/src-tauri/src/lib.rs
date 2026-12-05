@@ -785,7 +785,7 @@ async fn takeover_legacy(state: tauri::State<'_, Services>) -> Result<(), String
     legacy::mark_active(&state.profile)?;
     state.logs.runtime_entry(
         "info",
-        profile::msg(
+        &profile::msg(
             "旧系统已接管，等待 Muse 实际读写验收",
             "The legacy system was taken over; waiting for Muse read/write acceptance",
             "The legacy system was taken over; waiting for Muse read/write acceptance",
@@ -813,7 +813,7 @@ async fn restore_legacy(state: tauri::State<'_, Services>) -> Result<(), String>
     legacy::mark_restored(&state.profile)?;
     state.logs.runtime_entry(
         "info",
-        profile::msg("旧系统已按原 Enabled/Running 状态恢复，桌面服务保持暂停", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused"),
+        &profile::msg("旧系统已按原 Enabled/Running 状态恢复，桌面服务保持暂停", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused"),
     );
     Ok(())
 }
@@ -935,7 +935,7 @@ async fn cloudflare_action(
                 ));
             }
             Ok(
-                json!({"message":msg("授权已完成，请刷新隧道列表", "Authorization is complete; refresh the tunnel list", "Authorization is complete; refresh the tunnel list", "Authorization is complete; refresh the tunnel list")}),
+                json!({"message": profile::msg("授权已完成，请刷新隧道列表", "Authorization is complete; refresh the tunnel list", "Authorization is complete; refresh the tunnel list", "Authorization is complete; refresh the tunnel list")}),
             )
         }
         "list" => {
@@ -974,7 +974,7 @@ async fn cloudflare_action(
             }
             tunnel::run_cli(&exe, &["tunnel", "create", &name]).await?;
             Ok(
-                json!({"message":msg("隧道已创建，请刷新列表选择；凭证仅由 cloudflared 保存于本机", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only")}),
+                json!({"message": profile::msg("隧道已创建，请刷新列表选择；凭证仅由 cloudflared 保存于本机", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only")}),
             )
         }
         "route" => {
@@ -1007,7 +1007,7 @@ async fn cloudflare_action(
             )
             .await?;
             Ok(
-                json!({"message":msg("主机名绑定完成，可以保存并测试连接", "The hostname was bound; you can save and test the connection", "The hostname was bound; you can save and test the connection", "The hostname was bound; you can save and test the connection")}),
+                json!({"message": profile::msg("主机名绑定完成，可以保存并测试连接", "The hostname was bound; you can save and test the connection", "The hostname was bound; you can save and test the connection", "The hostname was bound; you can save and test the connection")}),
             )
         }
         _ => Err(profile::msg(
@@ -1177,7 +1177,7 @@ async fn test_public_connection(
                     "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification")
                 })
             })
-            .map_err(str::to_owned);
+            ;
     }
     match result {
         Ok(()) => {
@@ -1474,7 +1474,7 @@ pub fn run() {
             updater::fetch_remote_changelog
         ])
         .build(context)
-        .expect(profile::msg(
+        .expect(&profile::msg(
             "桌面应用初始化失败",
             "Desktop app initialization failed",
             "Desktop app initialization failed",

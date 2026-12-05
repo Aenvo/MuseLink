@@ -564,7 +564,7 @@ impl TunnelManager {
         parse_tailscale_json(
             exe.as_deref(),
             &raw,
-            msg(
+            &msg(
                 "无法解析 Tailscale 配置，未改变入口",
                 "Could not parse the Tailscale configuration; the entry was not changed",
                 "Could not parse the Tailscale configuration; the entry was not changed",
@@ -578,7 +578,7 @@ impl TunnelManager {
         let node = parse_tailscale_json(
             exe.as_deref(),
             &raw,
-            msg(
+            &msg(
                 "节点状态解析失败",
                 "Failed to parse the node status",
                 "Failed to parse the node status",
@@ -1060,7 +1060,7 @@ async fn observe_tailscale_mode(
     let cfg = parse_tailscale_json(
         Some(&exe),
         &raw,
-        msg(
+        &msg(
             "Tailscale 状态未知：配置解析失败",
             "Tailscale status unknown: configuration parsing failed",
             "Tailscale status unknown: configuration parsing failed",
@@ -1071,7 +1071,7 @@ async fn observe_tailscale_mode(
     let node = parse_tailscale_json(
         Some(&exe),
         &node_raw,
-        msg(
+        &msg(
             "节点状态解析失败",
             "Failed to parse the node status",
             "Failed to parse the node status",
