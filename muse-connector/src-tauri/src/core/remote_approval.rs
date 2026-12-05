@@ -454,7 +454,7 @@ impl RemoteApprovalRuntime {
 
     /// 设置或更新独立审批 PIN（4-32 位非控制字符），磁盘仅存高迭代加盐哈希；设置后同时清除 PIN 锁定。
     pub(crate) fn set_pin(&self, raw_pin: &str) -> Result<(), String> {
-        let pin = validate_pin(raw_pin).map_err(str::to_owned)?;
+        let pin = validate_pin(raw_pin)?;
         let (salt_bytes, salt_hex) = random_salt();
         let (digest, hash_hex) = hash_pin(&salt_bytes, pin);
         let record = PinRecord {
@@ -559,7 +559,7 @@ impl RemoteApprovalRuntime {
                 "Enable cross-device remote approval first",
             ));
         }
-        let label = sanitize_label(raw_label).map_err(str::to_owned)?;
+        let label = sanitize_label(raw_label)?;
         if self.store.read().unwrap().devices.len() >= MAX_DEVICES {
             return Err(crate::profile::msgf(
                 "最多只能绑定 {} 台审批设备，请先移除不用的设备",
@@ -806,9 +806,9 @@ impl RemoteApprovalRuntime {
         raw_note: &str,
         raw_icon: Option<&str>,
     ) -> Result<bool, String> {
-        let note = sanitize_label(raw_note).map_err(str::to_owned)?;
+        let note = sanitize_label(raw_note)?;
         let icon = match raw_icon {
-            Some(v) => Some(sanitize_device_icon(v).map_err(str::to_owned)?),
+            Some(v) => Some(sanitize_device_icon(v)?),
             None => None,
         };
         let mut store = self.store.write().unwrap();
@@ -839,7 +839,7 @@ impl RemoteApprovalRuntime {
         device_id: &str,
         raw_label: &str,
     ) -> Result<String, String> {
-        let label = sanitize_label(raw_label).map_err(str::to_owned)?;
+        let label = sanitize_label(raw_label)?;
         if label.is_empty() {
             return Err(crate::profile::msg(
                 "设备名称不能为空",
