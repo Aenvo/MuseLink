@@ -540,6 +540,7 @@ impl ServiceController {
                     note: String::new(),
                     scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
                     roots: None,
+                    exec_mode: Default::default(),
                 })
                 .await?;
             Ok(())
@@ -3753,6 +3754,7 @@ mod tests {
                 note: "backend".into(),
                 scopes: AgentTokenScopes::default(),
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -3761,6 +3763,7 @@ mod tests {
                 note: "frontend".into(),
                 scopes: AgentTokenScopes::default(),
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -3774,6 +3777,7 @@ mod tests {
                     exec: false,
                 },
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -3962,6 +3966,7 @@ mod tests {
                     exec: true,
                 },
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -4319,6 +4324,7 @@ mod tests {
                     exec: true,
                 },
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -4517,6 +4523,7 @@ mod tests {
                     exec: true,
                 },
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -4530,6 +4537,7 @@ mod tests {
                     exec: true,
                 },
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -4848,6 +4856,7 @@ mod tests {
                 note: "posture-test".into(),
                 scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
                 roots: None,
+                exec_mode: Default::default(),
             })
             .await
             .unwrap();
@@ -4974,6 +4983,168 @@ mod tests {
         );
 
         controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn exec_mode_axis_is_independent_of_approval_grants() {
+        use crate::core::agent_tokens::ExecMode as TokenExecMode;
+        use crate::core::exec_policy::{ExecMode, ExecRequest};
+        use crate::core::exec_runtime::{ApprovalActor, ExecJobStatus, TimedGrantTier};
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let mut policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        let root_path = home.join("files").join("ws");
+        std::fs::create_dir_all(&root_path).unwrap();
+        policy.roots.insert("ws".into(), root_path);
+        controller.save_file_access(policy).await.unwrap();
+        let issued_sandboxed = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let issued_full = controller
+            .create_agent_token(AgentTokenDraft {
+                exec_mode: TokenExecMode::FullAccess,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let principal_sandboxed = controller
+            .access
+            .principal_by_id(&issued_sandboxed.token.id)
+            .unwrap();
+        let principal_full = controller
+            .access
+            .principal_by_id(&issued_full.token.id)
+            .unwrap();
+        assert_eq!(principal_sandboxed.exec_mode, TokenExecMode::Sandboxed);
+        assert_eq!(principal_full.exec_mode, TokenExecMode::FullAccess);
+        controller.set_exec_enabled(true).await.unwrap();
+        let submit = |principal: &crate::core::agent_tokens::AgentPrincipal, command: &str| {
+            controller.exec.submit(
+                principal,
+                ExecRequest {
+                    root: "ws".into(),
+                    mode: ExecMode::Cmd,
+                    command: Some(command.into()),
+                    ..Default::default()
+                },
+                controller.access.legacy_requests.read().unwrap(),
+                "test",
+            )
+        };
+        let finish = |token_id: &str, view: &crate::core::exec_runtime::ExecJobView| {
+            if let Some(approval) = &view.approval {
+                controller
+                    .resolve_exec_approval(&approval.id, ApprovalDecision::AllowOnce)
+                    .unwrap();
+            }
+            for _ in 0..40 {
+                let current = controller.exec.get_job_for(token_id, &view.job_id).unwrap();
+                if matches!(
+                    current.status,
+                    ExecJobStatus::Completed | ExecJobStatus::Failed
+                ) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("job {} did not finish", view.job_id);
+        };
+        // Cell 1: Sandboxed, no grant, session-tier command -> waits for
+        // approval and stays sandboxed.
+        let cell1 = submit(&principal_sandboxed, "echo hello").unwrap().1;
+        assert_eq!(cell1.status, ExecJobStatus::AwaitingApproval);
+        assert!(cell1.sandboxed);
+        finish(&principal_sandboxed.token_id, &cell1);
+        // Cell 3 (the independence cell): FullAccess, no grant, always-tier
+        // command -> the mode applies (unsandboxed) but approval is still
+        // required; the mode alone never approves anything.
+        let cell3 = submit(&principal_full, "echo iex").unwrap().1;
+        assert_eq!(cell3.status, ExecJobStatus::AwaitingApproval);
+        assert!(!cell3.sandboxed);
+        finish(&principal_full.token_id, &cell3);
+        // Grant both tokens a full timed grant. Granting must not change
+        // either token's exec mode.
+        for issued in [&issued_sandboxed, &issued_full] {
+            controller
+                .exec
+                .grant_timed_auto_approve(
+                    &issued.token.id,
+                    TimedGrantTier::Full,
+                    600,
+                    ApprovalActor::LocalDesktop,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            controller
+                .access
+                .principal_by_id(&issued_sandboxed.token.id)
+                .unwrap()
+                .exec_mode,
+            TokenExecMode::Sandboxed
+        );
+        assert_eq!(
+            controller
+                .access
+                .principal_by_id(&issued_full.token.id)
+                .unwrap()
+                .exec_mode,
+            TokenExecMode::FullAccess
+        );
+        // Cell 2: Sandboxed + timed grant -> auto-approved, still sandboxed.
+        let cell2 = submit(&principal_sandboxed, "echo hello").unwrap().1;
+        assert!(cell2.approval.is_none());
+        assert!(cell2.sandboxed);
+        finish(&principal_sandboxed.token_id, &cell2);
+        // Cell 4: FullAccess + timed grant -> auto-approved and unsandboxed.
+        let cell4 = submit(&principal_full, "echo iex").unwrap().1;
+        assert!(cell4.approval.is_none());
+        assert!(!cell4.sandboxed);
+        finish(&principal_full.token_id, &cell4);
+        // Independence, the other direction: changing a token's mode
+        // creates no grant of any kind for it.
+        let issued_plain = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        controller
+            .update_agent_token(
+                &issued_plain.token.id,
+                AgentTokenUpdate {
+                    note: String::new(),
+                    enabled: true,
+                    scopes: AgentTokenScopes::default(),
+                    exec_mode: TokenExecMode::FullAccess,
+                    roots: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            controller
+                .exec
+                .active_timed_grants()
+                .iter()
+                .all(|g| g.token_id != issued_plain.token.id)
+        );
+        assert!(
+            controller
+                .exec
+                .active_sessions()
+                .iter()
+                .all(|s| s.token_id != issued_plain.token.id)
+        );
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
     }

@@ -1206,11 +1206,19 @@ impl ExecRuntime {
         if !self.access.principal_can_exec(principal) {
             return Err(ExecSubmitError::Disabled);
         }
-        let validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
+        let mut validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
 
         let (workspace_dir, sensitive_workspace) =
             authorized_workspace_for(&self.access, principal, &validated.root, &validated.cwd_rel)?;
         let verdict = evaluate(&validated, sensitive_workspace);
+        // The token's exec mode is the sandbox axis and nothing else:
+        // Sandboxed tokens always run sandboxed, FullAccess tokens always
+        // run unsandboxed. The mode never approves anything - approval is
+        // the separate grant axis (session and timed grants, below). The
+        // override lands before every consumer, so the tier checks, the
+        // job record, the approval view, and the spawn all read one
+        // consistent, mode-derived value.
+        validated.unsandboxed = principal.exec_mode.is_full_access();
         let workspace_key = normalize_workspace_key(&workspace_dir);
         let session_key = (principal.token_id.clone(), workspace_key.clone());
         let token_label = principal.display_label();
@@ -2301,6 +2309,47 @@ mod tests {
         exec.revoke_sessions();
         assert!(exec.active_sessions().is_empty());
 
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn expired_timed_grant_is_pruned_and_no_longer_active() {
+        let home = std::env::temp_dir().join(format!("muse-exec-exp-grant-{}", token::generate()));
+        std::fs::create_dir_all(&home).unwrap();
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let exec = ExecRuntime::new(&home, true, access);
+        let now = Instant::now();
+        let entry = |token_id: &str, expires_at: Instant| TimedGrantEntry {
+            grant_id: format!("tmg_{token_id}"),
+            token_id: token_id.to_owned(),
+            token_label: token_id.to_owned(),
+            tier: TimedGrantTier::Full,
+            duration_sec: 600,
+            created_at: now_iso(),
+            expires_at,
+            expires_at_ms: 0,
+            granted_by: "test".to_owned(),
+        };
+        {
+            let mut state = exec.state.lock().unwrap();
+            state.timed_grants.insert(
+                "tok_expired".to_owned(),
+                entry("tok_expired", now - Duration::from_secs(1)),
+            );
+            state.timed_grants.insert(
+                "tok_live".to_owned(),
+                entry("tok_live", now + Duration::from_secs(600)),
+            );
+        }
+        let active = exec.active_timed_grants();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].token_id, "tok_live");
         let _ = std::fs::remove_dir_all(home);
     }
 }
