@@ -501,3 +501,175 @@ pub(crate) fn migrate_legacy_record(legacy_secret: &str) -> LoadedAgentToken {
         digest,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn record_for(id: &str, secret: &str) -> AgentTokenRecord {
+        let (_, hash_hex) = hash_secret(secret);
+        AgentTokenRecord {
+            id: id.to_owned(),
+            muse_name: None,
+            previous_muse_name: None,
+            muse_name_updated_at: None,
+            note: String::new(),
+            token_hash: hash_hex,
+            token_hint: token_hint(secret),
+            enabled: true,
+            scopes: AgentTokenScopes::default(),
+            roots: None,
+            created_at: now_iso(),
+            last_used_at: None,
+        }
+    }
+
+    fn loaded_for(id: &str, secret: &str) -> LoadedAgentToken {
+        let record = record_for(id, secret);
+        let digest = decode_hex_digest(&record.token_hash).expect("record hash decodes");
+        LoadedAgentToken { record, digest }
+    }
+
+    fn temp_store_path(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "muse-agent-token-store-test-{}-{label}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn write_store_json(path: &Path, version: u32, records: &[AgentTokenRecord]) -> io::Result<()> {
+        let store = AgentTokenStore {
+            version,
+            tokens: records.to_vec(),
+        };
+        let text = serde_json::to_string(&store).expect("store serializes");
+        std::fs::write(path, text)
+    }
+
+    #[test]
+    fn hash_secret_matches_sha256_and_never_returns_plaintext() {
+        let (digest, hex) = hash_secret("mfa_test-secret");
+        assert_ne!(hex, "mfa_test-secret");
+        assert_eq!(hex.len(), 64);
+        assert_eq!(decode_hex_digest(&hex), Some(digest));
+        // Known answer: the SHA-256 of the empty string.
+        let (_, empty_hex) = hash_secret("");
+        assert_eq!(
+            empty_hex,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn authenticate_index_accepts_the_correct_secret() {
+        let tokens = vec![
+            loaded_for("tok_a", "mfa_first-secret"),
+            loaded_for("tok_b", "mfa_second-secret"),
+        ];
+        assert_eq!(
+            authenticate_index(&tokens, Some("Bearer mfa_first-secret")),
+            Some(0)
+        );
+        assert_eq!(
+            authenticate_index(&tokens, Some("Bearer mfa_second-secret")),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn authenticate_index_rejects_wrong_disabled_and_missing_credentials() {
+        let mut disabled = loaded_for("tok_off", "mfa_disabled-secret");
+        disabled.record.enabled = false;
+        let tokens = vec![loaded_for("tok_a", "mfa_first-secret"), disabled];
+        assert_eq!(
+            authenticate_index(&tokens, Some("Bearer mfa_wrong-secret")),
+            None
+        );
+        assert_eq!(
+            authenticate_index(&tokens, Some("Bearer mfa_disabled-secret")),
+            None
+        );
+        assert_eq!(authenticate_index(&tokens, None), None);
+        assert_eq!(authenticate_index(&tokens, Some("mfa_first-secret")), None);
+    }
+
+    #[test]
+    fn legacy_migration_round_trips_once_and_stays_single() {
+        let legacy_secret = "mfa_legacy-secret";
+        let migrated = migrate_legacy_record(legacy_secret);
+        assert_eq!(migrated.record.id, LEGACY_DEFAULT_TOKEN_ID);
+        assert_ne!(migrated.record.token_hash, legacy_secret);
+        let path = temp_store_path("migration");
+        save_store(&path, std::slice::from_ref(&migrated)).expect("save migrated store");
+        let first = load_store(&path).expect("first load");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].record.id, LEGACY_DEFAULT_TOKEN_ID);
+        // Loading again must not repeat the migration or duplicate the record.
+        let second = load_store(&path).expect("second load");
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            authenticate_index(&second, Some("Bearer mfa_legacy-secret")),
+            Some(0)
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_store_rejects_a_foreign_store_version() {
+        let path = temp_store_path("version");
+        write_store_json(
+            &path,
+            STORE_VERSION + 1,
+            &[record_for("tok_a", "mfa_first-secret")],
+        )
+        .expect("write store");
+        assert!(load_store(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_store_rejects_too_many_tokens_and_duplicate_ids() {
+        let path = temp_store_path("limits");
+        let many: Vec<AgentTokenRecord> = (0..=MAX_AGENT_TOKENS)
+            .map(|i| record_for(&format!("tok_{i}"), "mfa_first-secret"))
+            .collect();
+        write_store_json(&path, STORE_VERSION, &many).expect("write store");
+        assert!(load_store(&path).is_err());
+        let duplicates = vec![
+            record_for("tok_dup", "mfa_first-secret"),
+            record_for("tok_dup", "mfa_second-secret"),
+        ];
+        write_store_json(&path, STORE_VERSION, &duplicates).expect("write store");
+        assert!(load_store(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_store_rejects_an_oversized_store_file() {
+        let path = temp_store_path("oversized");
+        let mut text = String::from("{\"version\":1,\"tokens\":[]}");
+        text.push_str(&" ".repeat(MAX_STORE_BYTES as usize + 1));
+        std::fs::write(&path, text).expect("write oversized store");
+        assert!(load_store(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_and_decode_reject_malformed_values() {
+        let valid = record_for("tok_a", "mfa_first-secret");
+        assert!(validate_token_record(&valid).is_ok());
+        let mut bad_hash = valid.clone();
+        bad_hash.token_hash = "z".repeat(64);
+        assert!(validate_token_record(&bad_hash).is_err());
+        let mut empty_id = valid.clone();
+        empty_id.id = String::new();
+        assert!(validate_token_record(&empty_id).is_err());
+        assert_eq!(decode_hex_digest("abcd"), None);
+        assert_eq!(decode_hex_digest(&"g".repeat(64)), None);
+        let (digest, hex) = hash_secret("mfa_first-secret");
+        assert_eq!(decode_hex_digest(&hex), Some(digest));
+    }
+}
