@@ -620,7 +620,7 @@ impl ServiceController {
                 "Revoking the Muse token did not complete",
             )
         })??;
-        self.exec.abort_all(msg(
+        self.exec.abort_all(&msg(
             "Muse 专用令牌已全部撤销",
             "All Muse tokens were revoked",
             "All Muse tokens were revoked",
@@ -1408,7 +1408,7 @@ impl ServiceController {
     }
     async fn stop_locked(&self, runtime: &mut Runtime) -> Result<(), String> {
         self.access.cancel_search();
-        self.exec.abort_all(msg(
+        self.exec.abort_all(&msg(
             "连接已暂停",
             "Connection paused",
             "Connection paused",
@@ -1772,14 +1772,14 @@ impl ServiceController {
         self.logs.runtime_entry(
             "info",
             if enabled {
-                msg(
+                &msg(
                     "命令执行能力已开启（默认运行于写受限沙箱）",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
                 )
             } else {
-                msg(
+                &msg(
                     "命令执行能力已关闭，待审批项与运行中任务已中止",
                     "Command execution is off; pending approvals and running jobs were aborted",
                     "Command execution is off; pending approvals and running jobs were aborted",
@@ -1999,9 +1999,9 @@ impl ServiceController {
         self.logs.runtime_entry(
             "info",
             if enabled {
-                msg("已开启跨设备远程审批控制台（独立于 Muse 令牌）", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)")
+                &msg("已开启跨设备远程审批控制台（独立于 Muse 令牌）", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)")
             } else {
-                msg("已关闭跨设备远程审批控制台，/approval 入口已停用", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled")
+                &msg("已关闭跨设备远程审批控制台，/approval 入口已停用", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled")
             },
         );
         self.status.send_modify(|_| {});
@@ -2185,7 +2185,7 @@ impl ServiceController {
         if let Some(label) = changed {
             self.exec.abort_token(
                 token_id,
-                msg(
+                &msg(
                     "Muse 专用令牌已被远程审批台紧急停用",
                     "The Muse token was emergency-disabled by the remote approval console",
                     "The Muse token was emergency-disabled by the remote approval console",
