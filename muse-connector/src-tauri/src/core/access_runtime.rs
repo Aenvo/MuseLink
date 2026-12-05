@@ -575,7 +575,8 @@ impl AccessRuntime {
         let note = agent_tokens::sanitize_note(&draft.note)?;
         let roots = agent_tokens::sanitize_roots(draft.roots)?;
         if !draft.scopes.any_enabled() {
-            return Err(crate::profile::msg(
+            return Err(crate::profile::msg_for(
+                lang,
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
                 "Select at least one token permission",
@@ -653,7 +654,8 @@ impl AccessRuntime {
         let note = agent_tokens::sanitize_note(&update.note)?;
         let roots = agent_tokens::sanitize_roots(update.roots)?;
         if !update.scopes.any_enabled() {
-            return Err(crate::profile::msg(
+            return Err(crate::profile::msg_for(
+                lang,
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
                 "Select at least one token permission",
@@ -1857,6 +1859,7 @@ impl AccessRuntime {
         &self,
         saved: &AccessPolicy,
         mut policy: AccessPolicy,
+        lang: crate::profile::Language,
     ) -> Result<AccessPolicy, String> {
         use super::access::{FolderGrant, canonicalize_direct};
 
@@ -1874,12 +1877,15 @@ impl AccessRuntime {
             .roots
             .iter()
             .map(|(alias, path)| {
-                let path = canonicalize_direct(path).ok_or(crate::profile::msg(
-                    "无法访问目录",
-                    "Could not access the directory",
-                    "Could not access the directory",
-                    "Could not access the directory",
-                ))?;
+                let path = canonicalize_direct(path).ok_or_else(|| {
+                    crate::profile::msg_for(
+                        lang,
+                        "无法访问目录",
+                        "Could not access the directory",
+                        "Could not access the directory",
+                        "Could not access the directory",
+                    )
+                })?;
                 let [search, read, write] = std::array::from_fn(|index| {
                     let operation = operations[index];
                     policy.grant(operation) == GrantScope::Folders
