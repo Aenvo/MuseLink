@@ -59,7 +59,12 @@ fn add_file(files: &mut Vec<PathBuf>, path: PathBuf) -> io::Result<()> {
         Ok(metadata) => {
             reject_links(&path)?;
             if !metadata.is_file() {
-                return Err(io::Error::other("索引缓存路径不是文件"));
+                return Err(io::Error::other(crate::profile::msg(
+                    "索引缓存路径不是文件",
+                    "The index cache path is not a file",
+                    "The index cache path is not a file",
+                    "The index cache path is not a file",
+                )));
             }
             files.push(path);
         }

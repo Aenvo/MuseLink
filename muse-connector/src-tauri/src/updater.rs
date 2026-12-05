@@ -260,38 +260,75 @@ fn debug_override() -> Option<DebugOverride> {
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
     if let Some(override_cfg) = debug_override() {
-        let parsed = override_cfg
-            .endpoint
-            .parse()
-            .map_err(|_| "更新源地址无效".to_string())?;
+        let parsed = override_cfg.endpoint.parse().map_err(|_| {
+            crate::profile::msg(
+                "更新源地址无效",
+                "The update source address is invalid",
+                "The update source address is invalid",
+                "The update source address is invalid",
+            )
+        })?;
         if let Some(pubkey) = override_cfg.pubkey {
             builder = builder.pubkey(pubkey);
         }
-        builder = builder
-            .endpoints(vec![parsed])
-            .map_err(|_| "更新源必须使用 HTTPS".to_string())?;
+        builder = builder.endpoints(vec![parsed]).map_err(|_| {
+            crate::profile::msg(
+                "更新源必须使用 HTTPS",
+                "The update source must use HTTPS",
+                "The update source must use HTTPS",
+                "The update source must use HTTPS",
+            )
+        })?;
     }
-    builder
-        .build()
-        .map_err(|_| "更新配置无效，请稍后重试".to_string())
+    builder.build().map_err(|_| {
+        crate::profile::msg(
+            "更新配置无效，请稍后重试",
+            "The update configuration is invalid; try again later",
+            "The update configuration is invalid; try again later",
+            "The update configuration is invalid; try again later",
+        )
+    })
 }
 
 fn check_error_message(error: &UpdaterError) -> String {
     match error {
-        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => {
-            "更新检查失败，请检查网络连接后重试".into()
-        }
-        _ => "更新检查暂时不可用，请稍后重试".into(),
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg_for(
+            lang,
+            "更新检查失败，请检查网络连接后重试",
+            "The update check failed; check the network connection and try again",
+            "The update check failed; check the network connection and try again",
+            "The update check failed; check the network connection and try again",
+        ),
+        _ => crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+        ),
     }
 }
 
 fn install_error_message(error: &UpdaterError) -> String {
     match error {
-        UpdaterError::Minisign(_) => "更新包签名校验失败，已停止安装；当前连接保持原状态".into(),
-        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => {
-            "更新下载失败，请检查网络后重试；当前连接保持原状态".into()
-        }
-        _ => "更新下载或校验失败，当前连接保持原状态".into(),
+        UpdaterError::Minisign(_) => crate::profile::msg(
+            "更新包签名校验失败，已停止安装；当前连接保持原状态",
+            "Update package signature verification failed; installation was stopped and the current connection is unchanged",
+            "Update package signature verification failed; installation was stopped and the current connection is unchanged",
+            "Update package signature verification failed; installation was stopped and the current connection is unchanged",
+        ),
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg(
+            "更新下载失败，请检查网络后重试；当前连接保持原状态",
+            "The update download failed; check the network and try again. The current connection is unchanged",
+            "The update download failed; check the network and try again. The current connection is unchanged",
+            "The update download failed; check the network and try again. The current connection is unchanged",
+        ),
+        _ => crate::profile::msg(
+            "更新下载或校验失败，当前连接保持原状态",
+            "The update download or verification failed; the current connection is unchanged",
+            "The update download or verification failed; the current connection is unchanged",
+            "The update download or verification failed; the current connection is unchanged",
+        ),
     }
 }
 
@@ -360,29 +397,64 @@ pub async fn fetch_remote_changelog(
         .timeout(CHANGELOG_TIMEOUT)
         .user_agent(concat!("MuseLink/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| "无法初始化更新日志请求客户端".to_string())?;
-    let mut response = client
-        .get(raw_url)
-        .send()
-        .await
-        .map_err(|_| "无法连接 GitHub 同步更新日志".to_string())?;
+        .map_err(|_| {
+            crate::profile::msg(
+                "无法初始化更新日志请求客户端",
+                "Could not initialize the changelog request client",
+                "Could not initialize the changelog request client",
+                "Could not initialize the changelog request client",
+            )
+        })?;
+    let mut response = client.get(raw_url).send().await.map_err(|_| {
+        crate::profile::msg(
+            "无法连接 GitHub 同步更新日志",
+            "Could not connect to GitHub to sync the changelog",
+            "Could not connect to GitHub to sync the changelog",
+            "Could not connect to GitHub to sync the changelog",
+        )
+    })?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err("暂时无法获取最新更新日志".into());
+        return Err(crate::profile::msg(
+            "暂时无法获取最新更新日志",
+            "The latest changelog is temporarily unavailable",
+            "The latest changelog is temporarily unavailable",
+            "The latest changelog is temporarily unavailable",
+        ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "更新日志读取中断".to_string())?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        crate::profile::msg(
+            "更新日志读取中断",
+            "Reading the changelog was interrupted",
+            "Reading the changelog was interrupted",
+            "Reading the changelog was interrupted",
+        )
+    })? {
         if bytes.len() + chunk.len() > MAX_CHANGELOG_BYTES {
-            return Err("更新日志内容超出允许大小".into());
+            return Err(crate::profile::msg(
+                "更新日志内容超出允许大小",
+                "The changelog content exceeds the allowed size",
+                "The changelog content exceeds the allowed size",
+                "The changelog content exceeds the allowed size",
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
-    let markdown = String::from_utf8(bytes).map_err(|_| "更新日志编码无效".to_string())?;
+    let markdown = String::from_utf8(bytes).map_err(|_| {
+        crate::profile::msg(
+            "更新日志编码无效",
+            "The changelog encoding is invalid",
+            "The changelog encoding is invalid",
+            "The changelog encoding is invalid",
+        )
+    })?;
     if !markdown.contains("## [") {
-        return Err("更新日志格式异常".into());
+        return Err(crate::profile::msg(
+            "更新日志格式异常",
+            "The changelog format is abnormal",
+            "The changelog format is abnormal",
+            "The changelog format is abnormal",
+        ));
     }
     let synced_at = chrono::Utc::now().to_rfc3339();
     if let Ok(mut cache) = runtime.changelogs.lock() {
@@ -486,15 +558,45 @@ async fn check_static_manifest_from_endpoint(
         // 开发/测试本地回环 Mock 不走系统代理，避免被本机 HTTP 代理拦截返回 502。
         client_builder = client_builder.no_proxy();
     }
-    let client = client_builder
-        .build()
-        .map_err(|_| "更新检查暂时不可用，请稍后重试".to_string())?;
+    let client = client_builder.build().map_err(|_| {
+        crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+        )
+    })?;
     let mut response = client.get(endpoint).send().await.map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新检查失败：{error}"));
-        "更新检查失败，请检查网络连接后重试".to_string()
+        logs.runtime_entry(
+            "warn",
+            &crate::profile::msgf(
+                "更新检查失败：{}",
+                "Update check failed: {}",
+                "Update check failed: {}",
+                "Update check failed: {}",
+                &[&error],
+            ),
+        );
+        crate::profile::msg_for(
+            lang,
+            "更新检查失败，请检查网络连接后重试",
+            "The update check failed; check the network connection and try again",
+            "The update check failed; check the network connection and try again",
+            "The update check failed; check the network connection and try again",
+        )
     })?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        logs.runtime_entry("info", "更新源尚无可用更新清单，按已是最新版本处理");
+        logs.runtime_entry(
+            "info",
+            &crate::profile::msg_for(
+                lang,
+                "更新源尚无可用更新清单，按已是最新版本处理",
+                "The update source has no manifest yet; treating this as the latest version",
+                "The update source has no manifest yet; treating this as the latest version",
+                "The update source has no manifest yet; treating this as the latest version",
+            ),
+        );
         return Ok(UpdateCheckResult {
             configured: true,
             available: false,
@@ -505,30 +607,96 @@ async fn check_static_manifest_from_endpoint(
             can_install_in_app: false,
             install_kind: kind.as_str().into(),
             releases_url: RELEASES_PAGE_URL.into(),
-            message: Some("当前已是最新版本".into()),
+            message: Some(crate::profile::msg_for(
+                lang,
+                "当前已是最新版本",
+                "You are on the latest version",
+                "You are on the latest version",
+                "You are on the latest version",
+            )),
         });
     }
     if response.status() != reqwest::StatusCode::OK {
         logs.runtime_entry(
             "warn",
-            &format!("更新检查返回异常状态码：{}", response.status()),
+            &crate::profile::msgf_for(
+                lang,
+                "更新检查返回异常状态码：{}",
+                "The update check returned an abnormal status code: {}",
+                "The update check returned an abnormal status code: {}",
+                "The update check returned an abnormal status code: {}",
+                &[&response.status()],
+            ),
         );
-        return Err("更新检查暂时不可用，请稍后重试".into());
+        return Err(crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+        ));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新清单读取中断：{error}"));
-        "更新检查失败，请检查网络连接后重试".to_string()
+        logs.runtime_entry(
+            "warn",
+            &crate::profile::msgf_for(
+                lang,
+                "更新清单读取中断：{}",
+                "Reading the update manifest was interrupted: {}",
+                "Reading the update manifest was interrupted: {}",
+                "Reading the update manifest was interrupted: {}",
+                &[&error],
+            ),
+        );
+        crate::profile::msg_for(
+            lang,
+            "更新检查失败，请检查网络连接后重试",
+            "The update check failed; check the network connection and try again",
+            "The update check failed; check the network connection and try again",
+            "The update check failed; check the network connection and try again",
+        )
     })? {
         if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
-            logs.runtime_entry("warn", "更新清单响应超出允许大小");
-            return Err("更新检查暂时不可用，请稍后重试".into());
+            logs.runtime_entry(
+                "warn",
+                &crate::profile::msg_for(
+                    lang,
+                    "更新清单响应超出允许大小",
+                    "The update manifest response exceeds the allowed size",
+                    "The update manifest response exceeds the allowed size",
+                    "The update manifest response exceeds the allowed size",
+                ),
+            );
+            return Err(crate::profile::msg_for(
+                lang,
+                "更新检查暂时不可用，请稍后重试",
+                "The update check is temporarily unavailable; try again later",
+                "The update check is temporarily unavailable; try again later",
+                "The update check is temporarily unavailable; try again later",
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
     let manifest: StaticReleaseManifest = serde_json::from_slice(&bytes).map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新清单解析失败：{error}"));
-        "更新检查暂时不可用，请稍后重试".to_string()
+        logs.runtime_entry(
+            "warn",
+            &crate::profile::msgf_for(
+                lang,
+                "更新清单解析失败：{}",
+                "Parsing the update manifest failed: {}",
+                "Parsing the update manifest failed: {}",
+                "Parsing the update manifest failed: {}",
+                &[&error],
+            ),
+        );
+        crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+            "The update check is temporarily unavailable; try again later",
+        )
     })?;
     let remote_version = manifest
         .version
@@ -536,7 +704,17 @@ async fn check_static_manifest_from_endpoint(
         .trim_start_matches(['v', 'V'])
         .to_owned();
     if is_newer_version(&current_version, &remote_version) {
-        logs.runtime_entry("info", &format!("发现新版本 v{remote_version}"));
+        logs.runtime_entry(
+            "info",
+            &crate::profile::msgf_for(
+                language,
+                "发现新版本 v{}",
+                "New version v{}",
+                "新しいバージョン v{}",
+                "새 버전 v{}",
+                &[&version],
+            ),
+        );
         Ok(UpdateCheckResult {
             configured: true,
             available: true,
@@ -560,7 +738,13 @@ async fn check_static_manifest_from_endpoint(
             can_install_in_app: false,
             install_kind: kind.as_str().into(),
             releases_url: RELEASES_PAGE_URL.into(),
-            message: Some("当前已是最新版本".into()),
+            message: Some(crate::profile::msg_for(
+                lang,
+                "当前已是最新版本",
+                "You are on the latest version",
+                "You are on the latest version",
+                "You are on the latest version",
+            )),
         })
     }
 }
@@ -594,12 +778,14 @@ fn update_notification_copy(
     version: &str,
     can_install_in_app: bool,
 ) -> (String, String) {
-    let title = match language {
-        Language::Chinese => format!("Muse连接器发现新版本 v{version}"),
-        Language::English => format!("MuseLink v{version} available"),
-        Language::Japanese => format!("MuseLink 新バージョン v{version}"),
-        Language::Korean => format!("MuseLink 새 버전 v{version}"),
-    };
+    let title = crate::profile::msgf_for(
+        language,
+        "Muse连接器发现新版本 v{}",
+        "MuseLink v{} available",
+        "MuseLink 新バージョン v{}",
+        "MuseLink 새 버전 v{}",
+        &[&version],
+    );
     let body = if can_install_in_app {
         language.text(
             "点击托盘菜单或打开主窗口即可立即更新或查看更新详情。",
@@ -698,9 +884,17 @@ async fn run_update_check(
                 if let Ok(mut pending) = runtime.pending.lock() {
                     *pending = Some(update);
                 }
-                service
-                    .logs
-                    .runtime_entry("info", &format!("发现新版本 v{version}"));
+                service.logs.runtime_entry(
+                    "info",
+                    &crate::profile::msgf_for(
+                        language,
+                        "发现新版本 v{}",
+                        "New version v{}",
+                        "新しいバージョン v{}",
+                        "새 버전 v{}",
+                        &[&version],
+                    ),
+                );
                 Ok(UpdateCheckResult {
                     configured: true,
                     available: true,
@@ -728,7 +922,13 @@ async fn run_update_check(
                     can_install_in_app: kind.can_install_in_app(),
                     install_kind: kind.as_str().into(),
                     releases_url: RELEASES_PAGE_URL.into(),
-                    message: Some("当前已是最新版本".into()),
+                    message: Some(crate::profile::msg_for(
+                        lang,
+                        "当前已是最新版本",
+                        "You are on the latest version",
+                        "You are on the latest version",
+                        "You are on the latest version",
+                    )),
                 })
             }
             Err(UpdaterError::ReleaseNotFound) => {
@@ -737,7 +937,13 @@ async fn run_update_check(
                 }
                 service
                     .logs
-                    .runtime_entry("info", "更新源尚无可用更新清单，按已是最新版本处理");
+                    .runtime_entry("info", &crate::profile::msg_for(
+                lang,
+                "更新源尚无可用更新清单，按已是最新版本处理",
+                "The update source has no manifest yet; treating this as the latest version",
+                "The update source has no manifest yet; treating this as the latest version",
+                "The update source has no manifest yet; treating this as the latest version",
+            ));
                 Ok(UpdateCheckResult {
                     configured: true,
                     available: false,
@@ -748,13 +954,26 @@ async fn run_update_check(
                     can_install_in_app: kind.can_install_in_app(),
                     install_kind: kind.as_str().into(),
                     releases_url: RELEASES_PAGE_URL.into(),
-                    message: Some("当前已是最新版本".into()),
+                    message: Some(crate::profile::msg_for(
+                        lang,
+                        "当前已是最新版本",
+                        "You are on the latest version",
+                        "You are on the latest version",
+                        "You are on the latest version",
+                    )),
                 })
             }
             Err(error) => {
-                service
-                    .logs
-                    .runtime_entry("warn", &format!("更新检查失败：{error}"));
+                service.logs.runtime_entry(
+                    "warn",
+                    &crate::profile::msgf(
+                        "更新检查失败：{}",
+                        "Update check failed: {}",
+                        "Update check failed: {}",
+                        "Update check failed: {}",
+                        &[&error],
+                    ),
+                );
                 Err(check_error_message(&error))
             }
         }
@@ -827,7 +1046,12 @@ pub async fn install_update(
     }
     let kind = install_kind(&state.profile);
     if !kind.can_install_in_app() {
-        return Err("当前版本不支持应用内覆盖安装，请前往 GitHub Releases 下载新版".into());
+        return Err(crate::profile::msg(
+            "当前版本不支持应用内覆盖安装，请前往 GitHub Releases 下载新版",
+            "This version does not support in-app overlay installation; download the new version from GitHub Releases",
+            "This version does not support in-app overlay installation; download the new version from GitHub Releases",
+            "This version does not support in-app overlay installation; download the new version from GitHub Releases",
+        ));
     }
     let mut update = match runtime.pending.lock().ok().and_then(|mut slot| slot.take()) {
         Some(cached) => cached,
@@ -837,15 +1061,30 @@ pub async fn install_update(
                 .check()
                 .await
                 .map_err(|error| check_error_message(&error))?
-                .ok_or_else(|| "当前已是最新版本".to_string())?
+                .ok_or_else(|| {
+                    crate::profile::msg_for(
+                        lang,
+                        "当前已是最新版本",
+                        "You are on the latest version",
+                        "You are on the latest version",
+                        "You are on the latest version",
+                    )
+                })?
         }
     };
     let target_version = update.version.clone();
     update.timeout = Some(DOWNLOAD_TIMEOUT);
 
-    state
-        .logs
-        .runtime_entry("info", &format!("开始下载更新 v{target_version}"));
+    state.logs.runtime_entry(
+        "info",
+        &crate::profile::msgf(
+            "开始下载更新 v{}",
+            "Starting the update download v{}",
+            "Starting the update download v{}",
+            "Starting the update download v{}",
+            &[&target_version],
+        ),
+    );
     let _ = app.emit(
         PROGRESS_EVENT,
         UpdateProgress {
@@ -918,9 +1157,16 @@ pub async fn install_update(
     {
         Ok(bytes) => bytes,
         Err(error) => {
-            state
-                .logs
-                .runtime_entry("warn", &format!("更新下载或校验失败：{error}"));
+            state.logs.runtime_entry(
+                "warn",
+                &crate::profile::msgf(
+                    "更新下载或校验失败：{}",
+                    "The update download or verification failed: {}",
+                    "The update download or verification failed: {}",
+                    "The update download or verification failed: {}",
+                    &[&error],
+                ),
+            );
             return Err(install_error_message(&error));
         }
     };
@@ -936,10 +1182,22 @@ pub async fn install_update(
     );
 
     if let Err(error) = state.suspend_for_update().await {
-        state
-            .logs
-            .runtime_entry("warn", &format!("更新前停服失败：{error}"));
-        return Err("更新前停止本地服务失败，请稍后重试".into());
+        state.logs.runtime_entry(
+            "warn",
+            &crate::profile::msgf(
+                "更新前停服失败：{}",
+                "Stopping the service before the update failed: {}",
+                "Stopping the service before the update failed: {}",
+                "Stopping the service before the update failed: {}",
+                &[&error],
+            ),
+        );
+        return Err(crate::profile::msg(
+            "更新前停止本地服务失败，请稍后重试",
+            "Stopping the local service before the update failed; try again later",
+            "Stopping the local service before the update failed; try again later",
+            "Stopping the local service before the update failed; try again later",
+        ));
     }
 
     // Windows 上 update.install 会拉起被动模式 NSIS（/P /UPDATE /R）并退出主进程；
@@ -959,11 +1217,23 @@ pub async fn install_update(
         }
         Err(error) => {
             state.exiting.store(false, Ordering::SeqCst);
-            state
-                .logs
-                .runtime_entry("warn", &format!("更新安装器启动失败：{error}"));
+            state.logs.runtime_entry(
+                "warn",
+                &crate::profile::msgf(
+                    "更新安装器启动失败：{}",
+                    "Starting the update installer failed: {}",
+                    "Starting the update installer failed: {}",
+                    "Starting the update installer failed: {}",
+                    &[&error],
+                ),
+            );
             state.resume_after_update_failure().await;
-            Err("更新安装失败，已尝试恢复原连接；也可前往 GitHub Releases 手动更新".into())
+            Err(crate::profile::msg(
+                "更新安装失败，已尝试恢复原连接；也可前往 GitHub Releases 手动更新",
+                "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
+                "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
+                "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
+            ))
         }
     }
 }
@@ -1071,6 +1341,7 @@ mod tests {
 
     #[tokio::test]
     async fn static_manifest_check_handles_new_version_404_and_logs_failures() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         use axum::{Router, http::StatusCode, routing::get};
 
         let app = Router::new()
@@ -1119,6 +1390,9 @@ mod tests {
         assert_eq!(newer.version.as_deref(), Some("9.9.9"));
         assert!(!newer.can_install_in_app);
 
+        // Re-pin: parallel tests re-seed the global language cell;
+        // the check snapshots it at entry, so pin right before each call.
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let missing = check_static_manifest_from_endpoint(
             &format!("http://{addr}/missing.json"),
             "0.3.1".into(),
@@ -1129,6 +1403,9 @@ mod tests {
         .unwrap();
         assert!(!missing.available);
 
+        // Re-pin: parallel tests re-seed the global language cell;
+        // the check snapshots it at entry, so pin right before each call.
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let err_503 = check_static_manifest_from_endpoint(
             &format!("http://{addr}/unavailable.json"),
             "0.3.1".into(),
@@ -1139,6 +1416,9 @@ mod tests {
         .unwrap_err();
         assert!(err_503.contains("暂时不可用"));
 
+        // Re-pin: parallel tests re-seed the global language cell;
+        // the check snapshots it at entry, so pin right before each call.
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let err_json = check_static_manifest_from_endpoint(
             &format!("http://{addr}/corrupt.json"),
             "0.3.1".into(),
