@@ -292,15 +292,13 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, Strin
 
 fn check_error_message(error: &UpdaterError) -> String {
     match error {
-        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg_for(
-            lang,
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg(
             "更新检查失败，请检查网络连接后重试",
             "The update check failed; check the network connection and try again",
             "The update check failed; check the network connection and try again",
             "The update check failed; check the network connection and try again",
         ),
-        _ => crate::profile::msg_for(
-            lang,
+        _ => crate::profile::msg(
             "更新检查暂时不可用，请稍后重试",
             "The update check is temporarily unavailable; try again later",
             "The update check is temporarily unavailable; try again later",
@@ -531,6 +529,10 @@ async fn check_static_manifest_from_endpoint(
     kind: InstallKind,
     logs: &Audit,
 ) -> Result<UpdateCheckResult, String> {
+    // Snapshot the language once: a check spans several network awaits,
+    // and re-reading the global cell per message could mix languages
+    // inside one check (or race a language change mid-flight).
+    let lang = crate::profile::current_language();
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut client_builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -706,12 +708,11 @@ async fn check_static_manifest_from_endpoint(
     if is_newer_version(&current_version, &remote_version) {
         logs.runtime_entry(
             "info",
-            &crate::profile::msgf_for(
-                language,
+            &crate::profile::msgf(
                 "发现新版本 v{}",
-                "New version v{}",
-                "新しいバージョン v{}",
-                "새 버전 v{}",
+                "Found a new version v{}",
+                "Found a new version v{}",
+                "Found a new version v{}",
                 &[&version],
             ),
         );
@@ -886,12 +887,11 @@ async fn run_update_check(
                 }
                 service.logs.runtime_entry(
                     "info",
-                    &crate::profile::msgf_for(
-                        language,
+                    &crate::profile::msgf(
                         "发现新版本 v{}",
-                        "New version v{}",
-                        "新しいバージョン v{}",
-                        "새 버전 v{}",
+                        "Found a new version v{}",
+                        "Found a new version v{}",
+                        "Found a new version v{}",
                         &[&version],
                     ),
                 );
@@ -922,8 +922,7 @@ async fn run_update_check(
                     can_install_in_app: kind.can_install_in_app(),
                     install_kind: kind.as_str().into(),
                     releases_url: RELEASES_PAGE_URL.into(),
-                    message: Some(crate::profile::msg_for(
-                        lang,
+                    message: Some(crate::profile::msg(
                         "当前已是最新版本",
                         "You are on the latest version",
                         "You are on the latest version",
@@ -937,8 +936,7 @@ async fn run_update_check(
                 }
                 service
                     .logs
-                    .runtime_entry("info", &crate::profile::msg_for(
-                lang,
+                    .runtime_entry("info", &crate::profile::msg(
                 "更新源尚无可用更新清单，按已是最新版本处理",
                 "The update source has no manifest yet; treating this as the latest version",
                 "The update source has no manifest yet; treating this as the latest version",
@@ -954,8 +952,7 @@ async fn run_update_check(
                     can_install_in_app: kind.can_install_in_app(),
                     install_kind: kind.as_str().into(),
                     releases_url: RELEASES_PAGE_URL.into(),
-                    message: Some(crate::profile::msg_for(
-                        lang,
+                    message: Some(crate::profile::msg(
                         "当前已是最新版本",
                         "You are on the latest version",
                         "You are on the latest version",
@@ -1062,8 +1059,7 @@ pub async fn install_update(
                 .await
                 .map_err(|error| check_error_message(&error))?
                 .ok_or_else(|| {
-                    crate::profile::msg_for(
-                        lang,
+                    crate::profile::msg(
                         "当前已是最新版本",
                         "You are on the latest version",
                         "You are on the latest version",
@@ -1341,7 +1337,6 @@ mod tests {
 
     #[tokio::test]
     async fn static_manifest_check_handles_new_version_404_and_logs_failures() {
-        crate::profile::set_current_language(crate::profile::Language::Chinese);
         use axum::{Router, http::StatusCode, routing::get};
 
         let app = Router::new()
@@ -1390,9 +1385,6 @@ mod tests {
         assert_eq!(newer.version.as_deref(), Some("9.9.9"));
         assert!(!newer.can_install_in_app);
 
-        // Re-pin: parallel tests re-seed the global language cell;
-        // the check snapshots it at entry, so pin right before each call.
-        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let missing = check_static_manifest_from_endpoint(
             &format!("http://{addr}/missing.json"),
             "0.3.1".into(),
@@ -1403,9 +1395,6 @@ mod tests {
         .unwrap();
         assert!(!missing.available);
 
-        // Re-pin: parallel tests re-seed the global language cell;
-        // the check snapshots it at entry, so pin right before each call.
-        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let err_503 = check_static_manifest_from_endpoint(
             &format!("http://{addr}/unavailable.json"),
             "0.3.1".into(),
@@ -1416,9 +1405,6 @@ mod tests {
         .unwrap_err();
         assert!(err_503.contains("暂时不可用"));
 
-        // Re-pin: parallel tests re-seed the global language cell;
-        // the check snapshots it at entry, so pin right before each call.
-        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let err_json = check_static_manifest_from_endpoint(
             &format!("http://{addr}/corrupt.json"),
             "0.3.1".into(),
