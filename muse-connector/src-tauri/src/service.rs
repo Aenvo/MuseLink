@@ -3739,7 +3739,17 @@ mod tests {
             }
         }
         drop(controller);
-        std::fs::remove_dir_all(home).unwrap();
+        // Windows releases the cancelled jobs' file handles asynchronously;
+        // retry the fixture cleanup briefly instead of racing it.
+        for attempt in 0..20 {
+            match std::fs::remove_dir_all(&home) {
+                Ok(()) => break,
+                Err(_) if attempt < 19 => {
+                    std::thread::sleep(std::time::Duration::from_millis(250))
+                }
+                Err(err) => panic!("failed to remove fixture dir: {err}"),
+            }
+        }
     }
 
     #[cfg(windows)]
