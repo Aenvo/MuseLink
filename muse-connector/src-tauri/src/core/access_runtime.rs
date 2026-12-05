@@ -581,8 +581,7 @@ impl AccessRuntime {
         let note = agent_tokens::sanitize_note(&draft.note)?;
         let roots = agent_tokens::sanitize_roots(draft.roots)?;
         if !draft.scopes.any_enabled() {
-            return Err(crate::profile::msg_for(
-                lang,
+            return Err(crate::profile::msg(
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
                 "Select at least one token permission",
@@ -660,8 +659,7 @@ impl AccessRuntime {
         let note = agent_tokens::sanitize_note(&update.note)?;
         let roots = agent_tokens::sanitize_roots(update.roots)?;
         if !update.scopes.any_enabled() {
-            return Err(crate::profile::msg_for(
-                lang,
+            return Err(crate::profile::msg(
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
                 "Select at least one token permission",
@@ -1866,7 +1864,6 @@ impl AccessRuntime {
         &self,
         saved: &AccessPolicy,
         mut policy: AccessPolicy,
-        lang: crate::profile::Language,
     ) -> Result<AccessPolicy, String> {
         use super::access::{FolderGrant, canonicalize_direct};
 
@@ -1915,7 +1912,8 @@ impl AccessRuntime {
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         policy.folder_grants = Some(grants);
         if !has_agent_grant(&policy) {
-            return Err(crate::profile::msg(
+            return Err(crate::profile::msg_for(
+                lang,
                 "所选文件夹没有可保留的权限。请选择已授权的文件夹，或确认启用全部操作。",
                 "The selected folders have no permissions worth keeping. Choose authorized folders, or confirm enabling all operations.",
                 "The selected folders have no permissions worth keeping. Choose authorized folders, or confirm enabling all operations.",

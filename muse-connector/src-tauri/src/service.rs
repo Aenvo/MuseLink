@@ -303,7 +303,7 @@ impl ServiceController {
             logs.protect_secret(&secret);
             logs.runtime_entry(
                 "info",
-                msg("已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration"),
+                &msg("已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration"),
             );
         }
         let mut tunnel = TunnelManager::new(profile.clone());
@@ -534,7 +534,7 @@ impl ServiceController {
         if !enabled {
             self.exec.abort_token(
                 id,
-                msg(
+                &msg(
                     "Muse 专用令牌已停用",
                     "The Muse token was disabled",
                     "The Muse token was disabled",
@@ -588,7 +588,7 @@ impl ServiceController {
         })??;
         self.exec.abort_token(
             id,
-            msg(
+            &msg(
                 "Muse 专用令牌已轮换",
                 "The Muse token was rotated",
                 "The Muse token was rotated",
@@ -611,7 +611,7 @@ impl ServiceController {
             if removed {
                 logs.runtime_entry(
                     "info",
-                    msg(
+                    &msg(
                         "已撤销指定的 Muse 专用令牌",
                         "Revoked the specified Muse token",
                         "Revoked the specified Muse token",
@@ -635,7 +635,7 @@ impl ServiceController {
         }
         self.exec.abort_token(
             id,
-            msg(
+            &msg(
                 "Muse 专用令牌已撤销",
                 "The Muse token was revoked",
                 "The Muse token was revoked",
@@ -656,7 +656,7 @@ impl ServiceController {
             access.revoke_all_agent_tokens()?;
             logs.runtime_entry(
                 "info",
-                msg(
+                &msg(
                     "已撤销全部 Muse 专用令牌",
                     "Revoked all Muse tokens",
                     "Revoked all Muse tokens",
@@ -806,7 +806,7 @@ impl ServiceController {
         self.logs.protect_secret(&self.api.token());
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "文件令牌已轮换，请在本机更新安全卡片",
                 "The file token was rotated; update the security card on this device",
                 "The file token was rotated; update the security card on this device",
@@ -945,23 +945,23 @@ impl ServiceController {
             || (!legacy_enabled && self.legacy_config_loaded.load(Ordering::Relaxed))
         {
             let mut setup_error = self.setup_error.write().unwrap();
+            let protect_msg = msg_for(
+                lang,
+                "无法保护凭证目录权限",
+                "Could not protect the credential directory permissions",
+                "Could not protect the credential directory permissions",
+                "Could not protect the credential directory permissions",
+            );
+            let agent_read_msg = msg_for(
+                lang,
+                "无法安全读取 Agent 令牌，请检查凭证文件和目录权限",
+                "Could not read the Agent token safely; check the credential file and directory permissions",
+                "Could not read the Agent token safely; check the credential file and directory permissions",
+                "Could not read the Agent token safely; check the credential file and directory permissions",
+            );
             if !matches!(
                 setup_error.as_deref(),
-                Some(
-                    msg_for(
-                        lang,
-                        "无法保护凭证目录权限",
-                        "Could not protect the credential directory permissions",
-                        "Could not protect the credential directory permissions",
-                        "Could not protect the credential directory permissions",
-                    ) | msg_for(
-                        lang,
-                        "无法安全读取 Agent 令牌，请检查凭证文件和目录权限",
-                        "Could not read the Agent token safely; check the credential file and directory permissions",
-                        "Could not read the Agent token safely; check the credential file and directory permissions",
-                        "Could not read the Agent token safely; check the credential file and directory permissions",
-                    )
-                )
+                Some(x) if x == protect_msg.as_str() || x == agent_read_msg.as_str()
             ) {
                 *setup_error = None;
             }
@@ -1911,7 +1911,7 @@ impl ServiceController {
         }
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "文件配置已保存；开放目录未被删除",
                 "The file configuration was saved; shared folders were not deleted",
                 "The file configuration was saved; shared folders were not deleted",
@@ -2180,7 +2180,7 @@ impl ServiceController {
             self.api.set_legacy_api_enabled(true);
             self.logs.runtime_entry(
                 "info",
-                msg(
+                &msg(
                     "旧版 /api 兼容接口已开启（使用独立文件令牌）",
                     "The legacy /api compatibility interface is on (using a separate file token)",
                     "The legacy /api compatibility interface is on (using a separate file token)",
@@ -2205,7 +2205,7 @@ impl ServiceController {
         self.api.set_legacy_api_enabled(false);
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "旧版 /api 兼容接口已关闭",
                 "The legacy /api compatibility interface is off",
                 "The legacy /api compatibility interface is off",
@@ -2251,7 +2251,7 @@ impl ServiceController {
         self.exec.revoke_sessions();
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "已收回所有项目会话执行授权",
                 "Revoked all project session execution grants",
                 "Revoked all project session execution grants",
@@ -2336,7 +2336,7 @@ impl ServiceController {
         let issued = self.remote_approval.create_pairing_code(label)?;
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "已生成 3 分钟一次性远程审批配对码",
                 "Generated a 3-minute one-time remote approval pairing code",
                 "Generated a 3-minute one-time remote approval pairing code",
@@ -2412,7 +2412,7 @@ impl ServiceController {
         self.remote_approval.set_pin(pin)?;
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "已更新跨设备远程审批独立 PIN",
                 "Updated the cross-device remote approval PIN",
                 "Updated the cross-device remote approval PIN",
@@ -2426,7 +2426,7 @@ impl ServiceController {
         self.remote_approval.clear_pin()?;
         self.logs.runtime_entry(
             "info",
-            msg(
+            &msg(
                 "已移除跨设备远程审批独立 PIN",
                 "Removed the cross-device remote approval PIN",
                 "Removed the cross-device remote approval PIN",
@@ -2469,7 +2469,7 @@ impl ServiceController {
         if changed {
             self.logs.runtime_entry(
                 "info",
-                msg(
+                &msg(
                     "已收回指定令牌的限时免审批授权",
                     "Revoked the timed approval-free grant for the specified token",
                     "Revoked the timed approval-free grant for the specified token",
@@ -2488,7 +2488,7 @@ impl ServiceController {
         if count > 0 {
             self.logs.runtime_entry(
                 "info",
-                msg(
+                &msg(
                     "已收回全部限时免审批授权并中止运行中任务",
                     "Revoked all timed approval-free grants and aborted running jobs",
                     "Revoked all timed approval-free grants and aborted running jobs",
