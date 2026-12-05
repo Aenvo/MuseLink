@@ -712,13 +712,8 @@ mod tests {
         const UNCONVERTED_FILES: &[&str] = &[
             "capabilities.rs",
             "clipboard.rs",
-            "core/access.rs",
-            "core/access_runtime.rs",
-            "core/agent_tokens.rs",
-            "core/api.rs",
             "core/audit.rs",
             "core/config.rs",
-            "core/exec_runtime.rs",
             "core/index_storage.rs",
             "core/path_guard.rs",
             "core/remote_approval.rs",

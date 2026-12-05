@@ -51,7 +51,7 @@ use super::tunnel_switch::{
     SwitchRequestInput, SwitchSubmitError, cloudflare_setup_guidance, tailscale_setup_guidance,
 };
 
-pub const VERSION: &str = "0.3"; // 协议版本，与 Python 版对齐
+pub const VERSION: &str = "0.3"; // protocol version, aligned with the Python implementation
 pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_AGENT_READ_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_CHUNK_READ_BYTES: u64 = 2 * 1024 * 1024;
@@ -467,11 +467,22 @@ impl ApiState {
     }
     pub fn update_config(&self, cfg: BridgeConfig) -> Result<(), String> {
         if cfg.roots.is_empty() {
-            return Err("至少保留一个开放目录".into());
+            return Err(crate::profile::msg(
+                "至少保留一个开放目录",
+                "Keep at least one shared folder",
+                "Keep at least one shared folder",
+                "Keep at least one shared folder",
+            ));
         }
         cfg.ensure_roots().map_err(|e| e.to_string())?;
-        cfg.save_to(&self.inner.paths.config)
-            .map_err(|_| "保存文件配置失败，原配置已保留".to_string())?;
+        cfg.save_to(&self.inner.paths.config).map_err(|_| {
+            crate::profile::msg(
+                "保存文件配置失败，原配置已保留",
+                "Saving the file configuration failed; the original configuration was kept",
+                "Saving the file configuration failed; the original configuration was kept",
+                "Saving the file configuration failed; the original configuration was kept",
+            )
+        })?;
         *self.inner.config.write().unwrap() = cfg;
         Ok(())
     }
@@ -480,17 +491,26 @@ impl ApiState {
     }
     fn rotate_token_if(&self, authorized: impl FnOnce(&str) -> bool) -> Result<bool, String> {
         // Complete admitted legacy writes before publishing a new credential.
-        let _guard = self
-            .inner
-            .token_update
-            .write()
-            .map_err(|_| "令牌更新锁不可用".to_string())?;
+        let _guard = self.inner.token_update.write().map_err(|_| {
+            crate::profile::msg(
+                "令牌更新锁不可用",
+                "The token update lock is unavailable",
+                "The token update lock is unavailable",
+                "The token update lock is unavailable",
+            )
+        })?;
         if !authorized(&self.inner.token.read().unwrap()) {
             return Ok(false);
         }
         let new_token = token::generate();
-        token::save(&self.inner.paths.token, &new_token)
-            .map_err(|_| "保存令牌失败，原令牌仍有效".to_string())?;
+        token::save(&self.inner.paths.token, &new_token).map_err(|_| {
+            crate::profile::msg(
+                "保存令牌失败，原令牌仍有效",
+                "Saving the token failed; the original token is still valid",
+                "Saving the token failed; the original token is still valid",
+                "Saving the token failed; the original token is still valid",
+            )
+        })?;
         self.inner.audit.protect_secret(&new_token);
         *self.inner.token.write().unwrap() = new_token;
         Ok(true)
