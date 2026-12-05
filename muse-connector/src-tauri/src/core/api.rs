@@ -1652,7 +1652,12 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
         return post_failure(&state, &parts, 403, "exec_disabled", true).await;
     };
     let client = client_of(&parts);
-    blocking_response(state.inner.file_jobs.clone(), move || {
+    let wait_ms = exec_req.wait_ms;
+    let submitted_job: Arc<std::sync::Mutex<Option<(String, String)>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let submitted_job_sink = submitted_job.clone();
+    let exec_for_wait = exec.clone();
+    let mut response = blocking_response(state.inner.file_jobs.clone(), move || {
         let _guard = state.access_guard();
         let Some(principal) = state.agent_principal(auth_header(&parts)) else {
             return unauthorized_response(&state, &parts);
@@ -1662,6 +1667,8 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
         };
         match exec.submit(&principal, exec_req, guard, &client) {
             Ok((code, view)) => {
+                *submitted_job_sink.lock().unwrap() =
+                    Some((principal.token_id.clone(), view.job_id.clone()));
                 let mut response = json_resp(code, &view);
                 response.headers_mut().insert(
                     header::CACHE_CONTROL,
@@ -1711,7 +1718,25 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
             ),
         }
     })
-    .await
+    .await;
+    // The submit short-wait runs here, after the file_jobs permit has been
+    // released, so a waiting submit no longer queues /read, /write, and
+    // /list behind it. The response contract is unchanged: the waited-for
+    // view replaces the immediate one under the same status-code rule.
+    if let Some((token_id, job_id)) = submitted_job.lock().unwrap().take() {
+        let waited = tokio::task::spawn_blocking(move || {
+            exec_for_wait.wait_for_job(&token_id, &job_id, wait_ms);
+            exec_for_wait.get_job_for(&token_id, &job_id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(view) = waited {
+            let code = if view.status.is_terminal() { 200 } else { 202 };
+            response = exec_no_store_response(code, &view);
+        }
+    }
+    response
 }
 
 fn exec_no_store_response(code: u16, view: &impl Serialize) -> Response {
@@ -2641,6 +2666,7 @@ mod tests {
         roots.insert("r".to_string(), root.clone());
         let cfg = BridgeConfig {
             port: 0,
+            exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
             read_only,
             roots,
         };
