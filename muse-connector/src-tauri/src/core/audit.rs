@@ -114,7 +114,12 @@ impl Audit {
                     // Cursors are local to this run and only cover retained history.
                     for line in io::Cursor::new(bytes).lines() {
                         let Ok(text) = line else {
-                            buffer.error = Some("读取历史日志失败".into());
+                            buffer.error = Some(crate::profile::msg(
+                                "读取历史日志失败",
+                                "Failed to read the log history",
+                                "Failed to read the log history",
+                                "Failed to read the log history",
+                            ));
                             break;
                         };
                         buffer.seq += 1;
@@ -126,7 +131,14 @@ impl Audit {
                         });
                     }
                 }
-                Err(_) => buffer.error = Some("读取历史日志失败".into()),
+                Err(_) => {
+                    buffer.error = Some(crate::profile::msg(
+                        "读取历史日志失败",
+                        "Failed to read the log history",
+                        "Failed to read the log history",
+                        "Failed to read the log history",
+                    ))
+                }
             }
         }
         (
@@ -162,14 +174,17 @@ impl Audit {
             writeln!(f, "{line}")
         });
         state.error = result.as_ref().err().map(|e| {
-            format!(
+            let label = if self.kind == "audit" {
+                crate::profile::msg("审计", "Audit", "Audit", "Audit")
+            } else {
+                crate::profile::msg("运行", "Runtime", "Runtime", "Runtime")
+            };
+            crate::profile::msgf(
                 "{}日志写入失败：{}",
-                if self.kind == "audit" {
-                    "审计"
-                } else {
-                    "运行"
-                },
-                e.kind()
+                "{} log write failed: {}",
+                "{} log write failed: {}",
+                "{} log write failed: {}",
+                &[&label, &e.kind()],
             )
         });
         state.seq += 1;
@@ -213,12 +228,12 @@ impl Audit {
     fn redact(&self, value: &str) -> String {
         let mut result = value.to_string();
         for secret in self.secrets.read().unwrap().iter() {
-            result = result.replace(secret, "[已隐藏令牌]");
+            result = result.replace(secret, &redacted_marker());
         }
         result = redact_agent_tokens(&result);
         let trimmed = result.trim();
         if trimmed.len() == 43 && trimmed.bytes().all(is_token_byte) {
-            return "[已隐藏令牌]".into();
+            return redacted_marker();
         }
         result
     }
@@ -268,7 +283,13 @@ impl Audit {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    return Err(format!("清除日志文件失败：{}", e.kind()));
+                    return Err(crate::profile::msgf(
+                        "清除日志文件失败：{}",
+                        "Failed to clear the log file: {}",
+                        "Failed to clear the log file: {}",
+                        "Failed to clear the log file: {}",
+                        &[&e.kind()],
+                    ));
                 }
             }
         }
@@ -302,6 +323,15 @@ fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
+fn redacted_marker() -> String {
+    crate::profile::msg(
+        "[已隐藏令牌]",
+        "[token hidden]",
+        "[token hidden]",
+        "[token hidden]",
+    )
+}
+
 fn redact_agent_tokens(value: &str) -> String {
     let pass1 = redact_prefixed_tokens(value, "mfa_");
     redact_prefixed_tokens(&pass1, "mas_")
@@ -327,7 +357,7 @@ fn redact_prefixed_tokens(value: &str, prefix: &str) -> String {
                 .all(|&b| is_token_byte(b))
         {
             out.push_str(&value[cursor..start]);
-            out.push_str("[已隐藏令牌]");
+            out.push_str(&redacted_marker());
             cursor = end;
         } else {
             let next = start + prefix.len();
@@ -448,6 +478,7 @@ mod tests {
     }
     #[test]
     fn rotated_agent_tokens_are_redacted_by_shape_without_touching_normal_text() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let dir =
             std::env::temp_dir().join(format!("muse-log-mfa-{}", crate::core::token::generate()));
         std::fs::create_dir_all(&dir).unwrap();

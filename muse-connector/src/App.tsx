@@ -67,12 +67,13 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const openUpdatePromptRef = useRef<() => void>(() => {});
   const updater = useUpdater(s, bridge.windowVisible, () => openUpdatePromptRef.current());
   const activeTimedGrants = s?.timed_grants ?? [];
+  const activeTurboGrants = s?.turbo_grants ?? [];
   useEffect(() => {
-    if (activeTimedGrants.length === 0) return;
+    if (activeTimedGrants.length === 0 && activeTurboGrants.length === 0) return;
     setBannerNow(Date.now());
     const timer = setInterval(() => setBannerNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [activeTimedGrants.length]);
+  }, [activeTimedGrants.length, activeTurboGrants.length]);
   const scroll = useRef<HTMLDivElement>(null);
   const confirmationTrigger = useRef<HTMLElement | null>(null);
   const clearGuideTestError = useRef(false);
@@ -248,6 +249,8 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const needsAttention = !!s?.connection_configured && !s.setup_error && (presentation.tone === "warning" || presentation.tone === "error");
   const showConnectionControl = !!s && (!paused || s.connection_configured && !guiding);
   const leadTimedGrant = activeTimedGrants.find((g) => g.tier === "full") ?? activeTimedGrants[0] ?? null;
+  const leadTurboGrant = activeTurboGrants[0] ?? null;
+  const turboJobsTotal = activeTurboGrants.reduce((sum, g) => sum + g.jobs_approved, 0);
   const formatBannerTime = (msLeft: number) => {
     const totalSec = Math.max(0, Math.ceil(msLeft / 1000));
     const h = Math.floor(totalSec / 3600);
@@ -257,6 +260,37 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     return `${pad(h)}:${pad(m)}:${pad(sec)}`;
   };
   return <TooltipProvider><main className="flex h-dvh flex-col" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
+    {leadTurboGrant ? (
+      <div
+        role="alert"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-status-error/30 bg-banner-full-bg px-4 py-2 text-xs font-medium text-banner-full-fg"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>{t("Turbo 模式开启中：{0}", leadTurboGrant.token_label)}</span>
+          <span className="rounded-full bg-black/30 px-2 py-0.5 font-mono tabular-nums">
+            {formatBannerTime(bannerNow - leadTurboGrant.started_at_ms)}
+          </span>
+          <span>{t("已放行 {0} 条命令", turboJobsTotal)}</span>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 border-white/35 bg-black/30 px-2.5 text-xs text-white hover:bg-black/50 hover:text-white"
+          disabled={!!busy}
+          onClick={() =>
+            void bridge.run(
+              t("正在关闭 Turbo 模式"),
+              "revoke_all_turbo",
+              { abortRunning: true },
+              t("已关闭 Turbo 模式并中止运行中命令"),
+            )
+          }
+        >
+          {t("关闭 Turbo 并中止")}
+        </Button>
+      </div>
+    ) : null}
     {leadTimedGrant ? (
       <div
         role="alert"
@@ -297,7 +331,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     ) : null}
     <header className="app-shell app-header flex shrink-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("Muse连接器")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : `v${s.version}`}</Badge> : null}</div>
+        <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("Muse连接器")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : s.profile === "preprod" ? t("预生产") : `v${s.version}`}</Badge> : null}</div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1" role="status" aria-atomic="true"><StatusBadge tone={presentation.tone} pending={presentation.pending}>{presentation.label}</StatusBadge>{connectionDirty ? <span className="text-caption text-muted-foreground">{t("连接草稿未应用")}</span> : null}</div>
       </div>
       {showConnectionControl ? <Button disabled={!s || transitional || (paused && (!!s.setup_error || !!busy || (s.profile === "production" && !providerToolAvailable(s))))} onClick={() => void toggleConnection()}>

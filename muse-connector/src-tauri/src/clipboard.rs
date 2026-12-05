@@ -14,12 +14,26 @@ mod platform {
     };
 
     const CF_UNICODETEXT: u32 = 13;
-    const COPY_FAILED: &str = "复制令牌失败，可从令牌文件手动复制";
-    const CLIPBOARD_BUSY: &str = "剪贴板正被占用，请稍后再试";
+    fn copy_failed() -> String {
+        crate::profile::msg(
+            "复制令牌失败，可从令牌文件手动复制",
+            "Copying the token failed; you can copy it manually from the token file",
+            "Copying the token failed; you can copy it manually from the token file",
+            "Copying the token failed; you can copy it manually from the token file",
+        )
+    }
+    fn clipboard_busy() -> String {
+        crate::profile::msg(
+            "剪贴板正被占用，请稍后再试",
+            "The clipboard is busy; try again in a moment",
+            "The clipboard is busy; try again in a moment",
+            "The clipboard is busy; try again in a moment",
+        )
+    }
     const OPEN_CLIPBOARD_ATTEMPTS: usize = 10;
     const OPEN_CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(15);
 
-    pub(crate) fn copy_secret(owner: HWND, secret: &str) -> Result<(), &'static str> {
+    pub(crate) fn copy_secret(owner: HWND, secret: &str) -> Result<(), String> {
         let exclude_format = register_format(windows_sys::core::w!(
             "ExcludeClipboardContentFromMonitorProcessing"
         ))?;
@@ -39,7 +53,7 @@ mod platform {
         // instructions) may briefly lock the clipboard; retry with a short backoff.
         let _clipboard = open_clipboard_with_retry(owner)?;
         if unsafe { EmptyClipboard() } == 0 {
-            return Err(COPY_FAILED);
+            return Err(copy_failed());
         }
         // Publish privacy markers before publishing the secret text.
         exclude.publish(exclude_format)?;
@@ -48,16 +62,16 @@ mod platform {
         text.publish(CF_UNICODETEXT)
     }
 
-    fn register_format(name: windows_sys::core::PCWSTR) -> Result<u32, &'static str> {
+    fn register_format(name: windows_sys::core::PCWSTR) -> Result<u32, String> {
         let format = unsafe { RegisterClipboardFormatW(name) };
         if format == 0 {
-            Err(COPY_FAILED)
+            Err(copy_failed())
         } else {
             Ok(format)
         }
     }
 
-    fn open_clipboard_with_retry(owner: HWND) -> Result<ClipboardGuard, &'static str> {
+    fn open_clipboard_with_retry(owner: HWND) -> Result<ClipboardGuard, String> {
         for attempt in 0..OPEN_CLIPBOARD_ATTEMPTS {
             // The main window owns the clipboard until the guard closes it.
             if unsafe { OpenClipboard(owner) } != 0 {
@@ -67,7 +81,7 @@ mod platform {
                 thread::sleep(OPEN_CLIPBOARD_RETRY_DELAY);
             }
         }
-        Err(CLIPBOARD_BUSY)
+        Err(clipboard_busy())
     }
 
     struct ClipboardGuard;
@@ -81,15 +95,15 @@ mod platform {
     struct ClipboardMemory(HGLOBAL);
 
     impl ClipboardMemory {
-        fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+        fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
             // SetClipboardData requires movable memory for these formats.
             let data = Self(unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) });
             if data.0.is_null() {
-                return Err(COPY_FAILED);
+                return Err(copy_failed());
             }
             let target = unsafe { GlobalLock(data.0) }.cast::<u8>();
             if target.is_null() {
-                return Err(COPY_FAILED);
+                return Err(copy_failed());
             }
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
@@ -98,14 +112,14 @@ mod platform {
             Ok(data)
         }
 
-        fn from_utf16(text: &[u16]) -> Result<Self, &'static str> {
+        fn from_utf16(text: &[u16]) -> Result<Self, String> {
             let data = Self(unsafe { GlobalAlloc(GMEM_MOVEABLE, mem::size_of_val(text)) });
             if data.0.is_null() {
-                return Err(COPY_FAILED);
+                return Err(copy_failed());
             }
             let target = unsafe { GlobalLock(data.0) }.cast::<u16>();
             if target.is_null() {
-                return Err(COPY_FAILED);
+                return Err(copy_failed());
             }
             unsafe {
                 ptr::copy_nonoverlapping(text.as_ptr(), target, text.len());
@@ -114,9 +128,9 @@ mod platform {
             Ok(data)
         }
 
-        fn publish(mut self, format: u32) -> Result<(), &'static str> {
+        fn publish(mut self, format: u32) -> Result<(), String> {
             if unsafe { SetClipboardData(format, self.0) }.is_null() {
-                return Err(COPY_FAILED);
+                return Err(copy_failed());
             }
             // Ownership transfers to Windows only after a successful call.
             self.0 = ptr::null_mut();
@@ -142,21 +156,25 @@ mod platform {
     };
     use objc2_foundation::{NSArray, NSData, NSString};
 
-    const COPY_FAILED: &str = "复制令牌失败，可从令牌文件手动复制";
+    fn copy_failed() -> String {
+        crate::profile::msg(
+            "复制令牌失败，可从令牌文件手动复制",
+            "Copying the token failed; you can copy it manually from the token file",
+            "Copying the token failed; you can copy it manually from the token file",
+            "Copying the token failed; you can copy it manually from the token file",
+        )
+    }
     // Standard macOS pasteboard markers honored by clipboard managers (Raycast, Maccy, Paste,
     // Alfred, CleanClip, etc.) to keep sensitive credentials out of persistent history.
     const CONCEALED_TYPE: &str = "org.nspasteboard.ConcealedType";
     const TRANSIENT_TYPE: &str = "org.nspasteboard.TransientType";
 
-    pub(crate) fn copy_secret(secret: &str) -> Result<(), &'static str> {
+    pub(crate) fn copy_secret(secret: &str) -> Result<(), String> {
         let pasteboard = NSPasteboard::generalPasteboard();
         write_secret_to_pasteboard(&pasteboard, secret)
     }
 
-    fn write_secret_to_pasteboard(
-        pasteboard: &NSPasteboard,
-        secret: &str,
-    ) -> Result<(), &'static str> {
+    fn write_secret_to_pasteboard(pasteboard: &NSPasteboard, secret: &str) -> Result<(), String> {
         // CurrentHostOnly prevents Universal Clipboard / Handoff from syncing the secret over iCloud.
         pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
 
@@ -172,13 +190,13 @@ mod platform {
             && item.setData_forType(&empty, &transient)
             && item.setString_forType(&value, string_type);
         if !prepared {
-            return Err(COPY_FAILED);
+            return Err(copy_failed());
         }
 
         let writable = ProtocolObject::<dyn NSPasteboardWriting>::from_retained(item);
         let objects = NSArray::from_retained_slice(&[writable]);
         if !pasteboard.writeObjects(&objects) {
-            return Err(COPY_FAILED);
+            return Err(copy_failed());
         }
         Ok(())
     }
@@ -221,9 +239,22 @@ mod platform {
     use std::io::{self, Write};
     use std::process::{Command, Stdio};
 
-    const COPY_FAILED: &str = "复制令牌失败，可从令牌文件手动复制";
-    const MISSING_TOOL: &str =
-        "未找到系统剪贴板工具（如 wl-copy / xclip / xsel），请从令牌文件手动复制";
+    fn copy_failed() -> String {
+        crate::profile::msg(
+            "复制令牌失败，可从令牌文件手动复制",
+            "Copying the token failed; you can copy it manually from the token file",
+            "Copying the token failed; you can copy it manually from the token file",
+            "Copying the token failed; you can copy it manually from the token file",
+        )
+    }
+    fn missing_tool() -> String {
+        crate::profile::msg(
+            "未找到系统剪贴板工具（如 wl-copy / xclip / xsel），请从令牌文件手动复制",
+            "No system clipboard tool was found (such as wl-copy / xclip / xsel); copy it manually from the token file",
+            "No system clipboard tool was found (such as wl-copy / xclip / xsel); copy it manually from the token file",
+            "No system clipboard tool was found (such as wl-copy / xclip / xsel); copy it manually from the token file",
+        )
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct ClipboardCommand {
@@ -270,7 +301,7 @@ mod platform {
         Ok(status.success())
     }
 
-    pub(crate) fn copy_secret(secret: &str) -> Result<(), &'static str> {
+    pub(crate) fn copy_secret(secret: &str) -> Result<(), String> {
         let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
         let mut any_found = false;
@@ -285,9 +316,9 @@ mod platform {
         }
 
         if any_found {
-            Err(COPY_FAILED)
+            Err(copy_failed())
         } else {
-            Err(MISSING_TOOL)
+            Err(missing_tool())
         }
     }
 

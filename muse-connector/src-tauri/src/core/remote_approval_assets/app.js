@@ -46,6 +46,12 @@
       btnAllowOnce: "仅允许本次",
       btnAllowSession: "允许此目录 4 小时",
       btnRevoke: "收回授权",
+      turboTitle: "Turbo 模式",
+      turboSub: "无时限免审批，仅可在被控电脑本地开启；此处可查看并关闭。",
+      turboActive: "开启中",
+      turboJobs: "已放行 {0} 条",
+      btnTurboOff: "关闭 Turbo",
+      toastTurboOff: "已关闭 Turbo 模式",
       btnDisableToken: "停用",
       tokenDisabled: "已停用",
       riskAlways: "高风险",
@@ -195,6 +201,12 @@
       btnAllowOnce: "Allow Once",
       btnAllowSession: "Allow Folder 4h",
       btnRevoke: "Revoke",
+      turboTitle: "Turbo Mode",
+      turboSub: "Untimed auto-approve. Can only be enabled locally on the host computer; view and turn it off here.",
+      turboActive: "Active",
+      turboJobs: "{0} commands approved",
+      btnTurboOff: "Turn off Turbo",
+      toastTurboOff: "Turbo mode turned off",
       btnDisableToken: "Disable",
       tokenDisabled: "Disabled",
       riskAlways: "High Risk",
@@ -344,6 +356,12 @@
       btnAllowOnce: "今回のみ許可",
       btnAllowSession: "このフォルダを 4 時間許可",
       btnRevoke: "許可を取り消す",
+      turboTitle: "Turbo モード",
+      turboSub: "期限なし自動承認。ホスト PC でのみ有効化でき、ここでは表示と無効化ができます。",
+      turboActive: "有効",
+      turboJobs: "{0} 件を承認済み",
+      btnTurboOff: "Turbo を無効化",
+      toastTurboOff: "Turbo モードを無効化しました",
       btnDisableToken: "停止",
       tokenDisabled: "停止済み",
       riskAlways: "高リスク",
@@ -493,6 +511,12 @@
       btnAllowOnce: "이번만 허용",
       btnAllowSession: "이 폴더 4시간 허용",
       btnRevoke: "권한 회수",
+      turboTitle: "Turbo 모드",
+      turboSub: "시간 제한 없는 자동 승인. 호스트 PC에서만 켤 수 있으며, 여기서는 확인과 종료만 가능합니다.",
+      turboActive: "활성 중",
+      turboJobs: "{0}개 명령 승인됨",
+      btnTurboOff: "Turbo 끄기",
+      toastTurboOff: "Turbo 모드가 꺼졌습니다",
       btnDisableToken: "비활성화",
       tokenDisabled: "비활성화됨",
       riskAlways: "고위험",
@@ -1520,6 +1544,7 @@
     renderBanner();
     renderPending();
     renderTimedGrants();
+    renderTurboGrants();
     renderSessions();
     renderTokens();
     renderRecent();
@@ -1551,6 +1576,65 @@
       showToast(t().toastTimedOff);
     } catch (err) {
       showToast(errorMessage(err.code));
+    }
+  }
+
+  async function handleRevokeTurbo(tokenId) {
+    try {
+      const res = await apiPost("/approval/api/turbo/revoke", {
+        token_id: tokenId,
+        abort_running: true,
+      });
+      if (res.state) applyState(res.state);
+      showToast(t().toastTurboOff);
+    } catch (err) {
+      showToast(errorMessage(err.code));
+    }
+  }
+
+  function renderTurboGrants() {
+    const d = t();
+    const list = (appState && appState.turbo_grants) || [];
+    const section = $("turbo-section");
+    const container = $("turbo-list");
+    if (!section || !container) return;
+    $("turbo-title").textContent = d.turboTitle;
+    $("turbo-sub").textContent = d.turboSub;
+    section.classList.toggle("hidden", list.length === 0);
+    container.textContent = "";
+    for (const g of list) {
+      const row = document.createElement("div");
+      row.className = "folder-row";
+      const left = document.createElement("div");
+      left.className = "folder-row-inline";
+      const label = document.createElement("span");
+      label.className = "folder-row-primary";
+      label.textContent = g.token_label;
+      const active = document.createElement("span");
+      active.className = "folder-row-meta";
+      active.textContent = d.turboActive;
+      const dot = document.createElement("span");
+      dot.className = "folder-row-meta";
+      dot.textContent = "·";
+      const elapsed = document.createElement("span");
+      elapsed.className = "folder-row-meta";
+      elapsed.dataset.startedAt = String(g.started_at_ms);
+      elapsed.dataset.elapsedPrefix = "1";
+      elapsed.textContent = formatDuration(Date.now() - g.started_at_ms, true);
+      const dot2 = document.createElement("span");
+      dot2.className = "folder-row-meta";
+      dot2.textContent = "·";
+      const jobs = document.createElement("span");
+      jobs.className = "folder-row-meta";
+      jobs.textContent = d.turboJobs.replace("{0}", String(g.jobs_approved));
+      left.append(label, active, dot, elapsed, dot2, jobs);
+      const offBtn = document.createElement("button");
+      offBtn.type = "button";
+      offBtn.className = "btn btn-ghost btn-sm";
+      offBtn.textContent = d.btnTurboOff;
+      offBtn.addEventListener("click", () => handleRevokeTurbo(g.token_id));
+      row.append(left, offBtn);
+      container.append(row);
     }
   }
 

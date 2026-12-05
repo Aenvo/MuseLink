@@ -14,10 +14,15 @@ use subtle::ConstantTimeEq;
 pub fn generate() -> String {
     loop {
         let mut buf = [0u8; 32];
-        getrandom::getrandom(&mut buf).expect("系统随机源不可用");
+        getrandom::getrandom(&mut buf).expect(&crate::profile::msg(
+            "系统随机源不可用",
+            "The system randomness source is unavailable",
+            "The system randomness source is unavailable",
+            "The system randomness source is unavailable",
+        ));
         let tok = URL_SAFE_NO_PAD.encode(buf);
         if !tok.starts_with('-') {
-            return tok; // 恒为 43 字符
+            return tok; // always 43 characters
         }
     }
 }
@@ -44,7 +49,12 @@ pub(crate) fn load_limited(path: &Path, limit: u64) -> io::Result<String> {
     let text = String::from_utf8(bytes).map_err(|_| io::Error::other("invalid credential utf8"))?;
     let value = text.trim().to_string();
     if value.is_empty() {
-        return Err(std::io::Error::other("令牌文件为空"));
+        return Err(std::io::Error::other(crate::profile::msg(
+            "令牌文件为空",
+            "The token file is empty",
+            "The token file is empty",
+            "The token file is empty",
+        )));
     }
     Ok(value)
 }

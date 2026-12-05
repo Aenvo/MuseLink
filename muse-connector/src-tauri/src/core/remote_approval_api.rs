@@ -54,6 +54,7 @@ pub(crate) fn router(state: ApiState) -> Router {
         .route("/api/approvals/{id}/decide", post(api_decide_approval))
         .route("/api/timed-grants", post(api_grant_timed))
         .route("/api/timed-grants/revoke", post(api_revoke_timed))
+        .route("/api/turbo/revoke", post(api_revoke_turbo))
         .route("/api/sessions/revoke", post(api_revoke_sessions))
         .route("/api/tokens/{id}/disable", post(api_disable_token))
         .fallback(not_found)
@@ -286,16 +287,25 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         });
     };
 
-    let (seq, pending_approvals, timed_grants, sessions, recent_execs) = match state.exec() {
-        Some(exec) => (
-            exec.subscribe_events().borrow().to_owned(),
-            exec.pending_approvals(),
-            exec.active_timed_grants(),
-            exec.active_sessions(),
-            exec.recent_executions(),
-        ),
-        None => (0, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-    };
+    let (seq, pending_approvals, timed_grants, turbo_grants, sessions, recent_execs) =
+        match state.exec() {
+            Some(exec) => (
+                exec.subscribe_events().borrow().to_owned(),
+                exec.pending_approvals(),
+                exec.active_timed_grants(),
+                exec.active_turbo_grants(),
+                exec.active_sessions(),
+                exec.recent_executions(),
+            ),
+            None => (
+                0,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
 
     let tokens: Vec<Value> = state
         .access()
@@ -342,6 +352,7 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         "seq": seq,
         "pending_approvals": pending_approvals,
         "timed_grants": timed_grants,
+        "turbo_grants": turbo_grants,
         "sessions": sessions,
         "tokens": tokens,
         "recent_execs": recent_execs,
@@ -919,6 +930,53 @@ async fn api_revoke_timed(State(state): State<ApiState>, req: Request) -> Respon
     )
 }
 
+// Turbo is local-activation only by design: the remote console can view
+// Turbo state (build_state_payload) and revoke it here, but there is
+// intentionally no remote grant endpoint for it.
+async fn api_revoke_turbo(State(state): State<ApiState>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let device = match authenticate_mutation(&state, &parts.headers) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let payload: RevokeTimedRequest = match read_json_body(body).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let Some(exec) = state.exec() else {
+        return json_response(StatusCode::OK, json!({"ok": true}));
+    };
+    let actor_label = format!("remote_web:{}:{}", device.device_id, device.label);
+    let actor = ApprovalActor::RemoteWeb {
+        device_id: device.device_id.clone(),
+        label: device.label.clone(),
+    };
+    match payload.token_id.as_deref() {
+        Some(tid) if !tid.is_empty() => {
+            exec.revoke_turbo(tid, payload.abort_running, actor);
+        }
+        _ => {
+            exec.revoke_all_turbo(payload.abort_running, actor);
+        }
+    }
+    record_audit(
+        &state,
+        "POST",
+        "/approval/api/turbo/revoke",
+        true,
+        Some(format!(
+            "revoke_turbo:token={:?},abort_running={}",
+            payload.token_id, payload.abort_running
+        )),
+        200,
+        Some(actor_label),
+    );
+    json_response(
+        StatusCode::OK,
+        json!({"ok": true, "state": build_state_payload(&state, Some(&device))}),
+    )
+}
+
 #[derive(Deserialize, Default)]
 struct RevokeSessionsRequest {
     #[serde(default)]
@@ -986,7 +1044,15 @@ async fn api_disable_token(
         match access.disable_agent_token_only(&token_id) {
             Ok(Some(_)) => {
                 if let Some(exec) = state.exec() {
-                    exec.abort_token(&token_id, "Muse 专用令牌已被远程紧急停用");
+                    exec.abort_token(
+                        &token_id,
+                        &crate::profile::msg(
+                            "Muse 专用令牌已被远程紧急停用",
+                            "The Muse token was emergency-disabled remotely",
+                            "The Muse token was emergency-disabled remotely",
+                            "The Muse token was emergency-disabled remotely",
+                        ),
+                    );
                 }
                 Ok(true)
             }

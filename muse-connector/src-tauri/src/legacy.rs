@@ -55,15 +55,39 @@ impl TaskOps for WindowsTasks {
         let output = cmd
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .output()
-            .map_err(|_| "无法读取旧计划任务")?;
+            .map_err(|_| {
+                crate::profile::msg(
+                    "无法读取旧计划任务",
+                    "Could not read the legacy scheduled task",
+                    "Could not read the legacy scheduled task",
+                    "Could not read the legacy scheduled task",
+                )
+            })?;
         if !output.status.success() {
-            return Err("旧任务读取失败，请检查任务计划程序权限".into());
+            return Err(crate::profile::msg(
+                "旧任务读取失败，请检查任务计划程序权限",
+                "Reading the legacy task failed; check the Task Scheduler permissions",
+                "Reading the legacy task failed; check the Task Scheduler permissions",
+                "Reading the legacy task failed; check the Task Scheduler permissions",
+            ));
         }
-        serde_json::from_slice(&output.stdout).map_err(|_| "旧任务状态解析失败".into())
+        serde_json::from_slice(&output.stdout).map_err(|_| {
+            crate::profile::msg(
+                "旧任务状态解析失败",
+                "Failed to parse the legacy task state",
+                "Failed to parse the legacy task state",
+                "Failed to parse the legacy task state",
+            )
+        })
     }
     fn change(&self, name: &str, action: &str) -> Result<(), String> {
         if !TASKS.contains(&name) {
-            return Err("迁移记录包含未知任务，已拒绝操作".into());
+            return Err(crate::profile::msg(
+                "迁移记录包含未知任务，已拒绝操作",
+                "The migration record contains an unknown task; the operation was refused",
+                "The migration record contains an unknown task; the operation was refused",
+                "The migration record contains an unknown task; the operation was refused",
+            ));
         }
         let mut cmd = std::process::Command::new("schtasks.exe");
         #[cfg(windows)]
@@ -84,13 +108,33 @@ impl TaskOps for WindowsTasks {
             "run" => {
                 cmd.args(["/Run", "/TN", name]);
             }
-            _ => return Err("未知任务操作".into()),
+            _ => {
+                return Err(crate::profile::msg(
+                    "未知任务操作",
+                    "Unknown task operation",
+                    "Unknown task operation",
+                    "Unknown task operation",
+                ));
+            }
         };
-        let output = cmd.output().map_err(|_| "无法调用任务计划程序")?;
+        let output = cmd.output().map_err(|_| {
+            crate::profile::msg(
+                "无法调用任务计划程序",
+                "Could not invoke the Task Scheduler",
+                "Could not invoke the Task Scheduler",
+                "Could not invoke the Task Scheduler",
+            )
+        })?;
         if output.status.success() {
             Ok(())
         } else {
-            Err(format!("{name}：{action} 失败，请检查是否需要管理员权限"))
+            Err(crate::profile::msgf(
+                "{}：{} 失败，请检查是否需要管理员权限",
+                "{}: {} failed; check whether administrator rights are required",
+                "{}: {} failed; check whether administrator rights are required",
+                "{}: {} failed; check whether administrator rights are required",
+                &[&name, &action],
+            ))
         }
     }
 }
@@ -129,20 +173,45 @@ fn save_record(profile: &RuntimeProfile, record: &MigrationRecord) -> Result<(),
         &record_path(profile),
         &serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?,
     )
-    .map_err(|_| "无法保存迁移事务，已停止后续操作".into())
+    .map_err(|_| {
+        crate::profile::msg(
+            "无法保存迁移事务，已停止后续操作",
+            "Could not save the migration transaction; further operations were stopped",
+            "Could not save the migration transaction; further operations were stopped",
+            "Could not save the migration transaction; further operations were stopped",
+        )
+    })
 }
 fn read_record(profile: &RuntimeProfile) -> Result<MigrationRecord, String> {
-    let record: MigrationRecord = serde_json::from_slice(
-        &std::fs::read(record_path(profile)).map_err(|_| "没有可恢复的迁移快照")?,
-    )
-    .map_err(|_| "迁移快照损坏")?;
+    let record: MigrationRecord =
+        serde_json::from_slice(&std::fs::read(record_path(profile)).map_err(|_| {
+            crate::profile::msg(
+                "没有可恢复的迁移快照",
+                "There is no migration snapshot to restore",
+                "There is no migration snapshot to restore",
+                "There is no migration snapshot to restore",
+            )
+        })?)
+        .map_err(|_| {
+            crate::profile::msg(
+                "迁移快照损坏",
+                "The migration snapshot is corrupted",
+                "The migration snapshot is corrupted",
+                "The migration snapshot is corrupted",
+            )
+        })?;
     if record.schema_version != 1
         || record.tasks.len() != 3
         || TASKS
             .iter()
             .any(|name| record.tasks.iter().filter(|t| t.name == *name).count() != 1)
     {
-        return Err("迁移快照格式无效".into());
+        return Err(crate::profile::msg(
+            "迁移快照格式无效",
+            "The migration snapshot format is invalid",
+            "The migration snapshot format is invalid",
+            "The migration snapshot format is invalid",
+        ));
     }
     Ok(record)
 }
@@ -156,12 +225,22 @@ fn stop_tasks(ops: &impl TaskOps, tasks: &[TaskRecord]) -> Result<(), String> {
             ops.change(name, "disable")?;
         }
         let current = ops.read()?;
-        let state = current
-            .iter()
-            .find(|t| t.name == name)
-            .ok_or("旧任务消失，迁移已停止")?;
+        let state = current.iter().find(|t| t.name == name).ok_or_else(|| {
+            crate::profile::msg(
+                "旧任务消失，迁移已停止",
+                "The legacy task disappeared; the migration was stopped",
+                "The legacy task disappeared; the migration was stopped",
+                "The legacy task disappeared; the migration was stopped",
+            )
+        })?;
         if state.enabled {
-            return Err(format!("{name} 未实际禁用"));
+            return Err(crate::profile::msgf(
+                "{} 未实际禁用",
+                "{} was not actually disabled",
+                "{} was not actually disabled",
+                "{} was not actually disabled",
+                &[&name],
+            ));
         }
         if state.running {
             ops.change(name, "end")?;
@@ -171,7 +250,13 @@ fn stop_tasks(ops: &impl TaskOps, tasks: &[TaskRecord]) -> Result<(), String> {
             .iter()
             .any(|t| t.name == name && (t.enabled || t.running))
         {
-            return Err(format!("{name} 仍在运行或未禁用"));
+            return Err(crate::profile::msgf(
+                "{} 仍在运行或未禁用",
+                "{} is still running or not disabled",
+                "{} is still running or not disabled",
+                "{} is still running or not disabled",
+                &[&name],
+            ));
         }
     }
     Ok(())
@@ -185,7 +270,14 @@ fn restore_tasks(ops: &impl TaskOps, tasks: &[TaskRecord]) -> Result<(), String>
         let state = current
             .iter()
             .find(|t| t.name == name && t.exists)
-            .ok_or("旧任务已不存在，不能按快照恢复")?;
+            .ok_or_else(|| {
+                crate::profile::msg(
+                    "旧任务已不存在，不能按快照恢复",
+                    "The legacy task no longer exists; it cannot be restored from the snapshot",
+                    "The legacy task no longer exists; it cannot be restored from the snapshot",
+                    "The legacy task no longer exists; it cannot be restored from the snapshot",
+                )
+            })?;
         if !original.running && state.running {
             ops.change(name, "end")?;
         }
@@ -200,27 +292,47 @@ fn restore_tasks(ops: &impl TaskOps, tasks: &[TaskRecord]) -> Result<(), String>
             ops.change(name, "disable")?;
         }
         let verified = ops.read()?;
-        let restored = verified
-            .iter()
-            .find(|t| t.name == name)
-            .ok_or("恢复验证时任务消失")?;
+        let restored = verified.iter().find(|t| t.name == name).ok_or_else(|| {
+            crate::profile::msg(
+                "恢复验证时任务消失",
+                "The task disappeared during restore verification",
+                "The task disappeared during restore verification",
+                "The task disappeared during restore verification",
+            )
+        })?;
         if restored.enabled != original.enabled || restored.running != original.running {
-            return Err(format!("{name} 未恢复到原状态"));
+            return Err(crate::profile::msgf(
+                "{} 未恢复到原状态",
+                "{} was not restored to its original state",
+                "{} was not restored to its original state",
+                "{} was not restored to its original state",
+                &[&name],
+            ));
         }
     }
     Ok(())
 }
 pub fn takeover(profile: &RuntimeProfile, prior_funnel: Option<Value>) -> Result<(), String> {
-    profile.require_production()?;
+    profile.require_production_only()?;
     if let Ok(existing) = read_record(profile)
         && existing.phase != "restored"
         && existing.phase != "rolled_back"
     {
-        return Err("已有未结束的迁移事务，请先恢复旧版".into());
+        return Err(crate::profile::msg(
+            "已有未结束的迁移事务，请先恢复旧版",
+            "An unfinished migration transaction exists; restore the legacy version first",
+            "An unfinished migration transaction exists; restore the legacy version first",
+            "An unfinished migration transaction exists; restore the legacy version first",
+        ));
     }
     let tasks = WindowsTasks.read()?;
     if !tasks.iter().any(|t| t.exists) {
-        return Err("没有发现旧计划任务，无需接管".into());
+        return Err(crate::profile::msg(
+            "没有发现旧计划任务，无需接管",
+            "No legacy scheduled task was found; no takeover is needed",
+            "No legacy scheduled task was found; no takeover is needed",
+            "No legacy scheduled task was found; no takeover is needed",
+        ));
     }
     let mut record = MigrationRecord {
         schema_version: 1,
@@ -239,13 +351,29 @@ pub fn takeover(profile: &RuntimeProfile, prior_funnel: Option<Value>) -> Result
         }
         .into();
         save_record(profile, &record)?;
-        return Err(format!(
-            "接管失败：{error}；{}",
-            if restored.is_ok() {
-                "旧任务状态已恢复"
-            } else {
-                "恢复不完整，请查看旧任务状态"
-            }
+        return Err(crate::profile::msgf(
+            "接管失败：{}；{}",
+            "Takeover failed: {}; {}",
+            "Takeover failed: {}; {}",
+            "Takeover failed: {}; {}",
+            &[
+                &error,
+                &if restored.is_ok() {
+                    crate::profile::msg(
+                        "旧任务状态已恢复",
+                        "The legacy task state was restored",
+                        "The legacy task state was restored",
+                        "The legacy task state was restored",
+                    )
+                } else {
+                    crate::profile::msg(
+                        "恢复不完整，请查看旧任务状态",
+                        "The restore is incomplete; check the legacy task state",
+                        "The restore is incomplete; check the legacy task state",
+                        "The restore is incomplete; check the legacy task state",
+                    )
+                },
+            ],
         ));
     }
     record.phase = "legacy_stopped".into();
@@ -257,7 +385,7 @@ pub fn mark_active(profile: &RuntimeProfile) -> Result<(), String> {
     save_record(profile, &record)
 }
 pub fn restore(profile: &RuntimeProfile) -> Result<MigrationRecord, String> {
-    profile.require_production()?;
+    profile.require_production_only()?;
     let mut record = read_record(profile)?;
     record.phase = "restoring".into();
     save_record(profile, &record)?;
@@ -284,24 +412,54 @@ pub async fn restore_funnel(record: &MigrationRecord) -> Result<(), String> {
         if cfg["AllowFunnel"][host] != true {
             continue;
         }
-        let handlers = entry["Handlers"].as_object().ok_or("原隧道快照无效")?;
+        let handlers = entry["Handlers"].as_object().ok_or_else(|| {
+            crate::profile::msg(
+                "原隧道快照无效",
+                "The original tunnel snapshot is invalid",
+                "The original tunnel snapshot is invalid",
+                "The original tunnel snapshot is invalid",
+            )
+        })?;
         if handlers.len() != 1 || !handlers.contains_key("/") {
-            return Err("原转发包含复杂路径，请按快照人工恢复".into());
+            return Err(crate::profile::msg(
+                "原转发包含复杂路径，请按快照人工恢复",
+                "The original forwarding contains complex paths; restore it manually from the snapshot",
+                "The original forwarding contains complex paths; restore it manually from the snapshot",
+                "The original forwarding contains complex paths; restore it manually from the snapshot",
+            ));
         }
         let target = handlers["/"]["Proxy"]
             .as_str()
             .and_then(|s| s.strip_prefix("http://127.0.0.1:"))
             .and_then(|s| s.parse::<u16>().ok())
-            .ok_or("原转发不是本机文件服务，已拒绝自动覆盖")?;
+            .ok_or_else(|| crate::profile::msg("原转发不是本机文件服务，已拒绝自动覆盖", "The original forwarding is not this device's file service; automatic overwrite was refused", "The original forwarding is not this device's file service; automatic overwrite was refused", "The original forwarding is not this device's file service; automatic overwrite was refused"))?;
         if !host.ends_with(":443") {
-            return Err("原转发端口不是 443，请人工恢复".into());
+            return Err(crate::profile::msg(
+                "原转发端口不是 443，请人工恢复",
+                "The original forwarding port is not 443; restore it manually",
+                "The original forwarding port is not 443; restore it manually",
+                "The original forwarding port is not 443; restore it manually",
+            ));
         }
-        let exe = crate::tunnel::discover_executable("tailscale.exe")
-            .ok_or("无法找到 Tailscale 恢复原入口")?;
+        let exe = crate::tunnel::discover_executable("tailscale.exe").ok_or_else(|| {
+            crate::profile::msg(
+                "无法找到 Tailscale 恢复原入口",
+                "Could not find the Tailscale entry to restore the original entrance",
+                "Could not find the Tailscale entry to restore the original entrance",
+                "Could not find the Tailscale entry to restore the original entrance",
+            )
+        })?;
         let current: Value = serde_json::from_str(
             &crate::tunnel::run_cli(&exe, &["funnel", "status", "--json"]).await?,
         )
-        .map_err(|_| "无法确认当前入口")?;
+        .map_err(|_| {
+            crate::profile::msg(
+                "无法确认当前入口",
+                "Could not confirm the current entry",
+                "Could not confirm the current entry",
+                "Could not confirm the current entry",
+            )
+        })?;
         crate::tunnel::ensure_exclusive_mapping(&current, target, 443)?;
         crate::tunnel::run_cli(
             &exe,

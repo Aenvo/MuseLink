@@ -77,7 +77,12 @@ impl BridgeConfig {
             })
             .collect();
         if cfg.roots.is_empty() {
-            return Err(std::io::Error::other("没有可用的目录白名单"));
+            return Err(std::io::Error::other(crate::profile::msg(
+                "没有可用的目录白名单",
+                "No directory allowlist is available",
+                "No directory allowlist is available",
+                "No directory allowlist is available",
+            )));
         }
         Ok(cfg)
     }
@@ -106,7 +111,12 @@ impl BridgeConfig {
     pub fn ensure_roots(&self) -> std::io::Result<()> {
         for p in self.roots.values() {
             if !p.is_absolute() || !p.is_dir() {
-                return Err(std::io::Error::other("根目录必须是已存在的绝对目录"));
+                return Err(std::io::Error::other(crate::profile::msg(
+                    "根目录必须是已存在的绝对目录",
+                    "A root must be an existing absolute directory",
+                    "A root must be an existing absolute directory",
+                    "A root must be an existing absolute directory",
+                )));
             }
         }
         Ok(())

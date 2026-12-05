@@ -21,21 +21,32 @@ const tailscalePresetPorts = [443, 8443, 10000] as const;
 const isPresetPort = (port: number) => (tailscalePresetPorts as readonly number[]).includes(port);
 const effectivePort = (port?: number) => (typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 443);
 
-const normalize = (v: ProviderSettings): ProviderSettings => ({
+const normalize = (v: ProviderSettings, isPreprod = false): ProviderSettings => ({
   kind: v.kind,
   tunnel_id: v.kind === "cloudflare_named" ? v.tunnel_id.trim() : "",
   hostname: v.kind === "cloudflare_named" ? v.hostname.trim() : "",
   https_port: v.kind === "cloudflare_named"
     ? 443
-    : v.kind === "tailscale"
+    : v.kind === "tailscale" && !isPreprod
       ? (isPresetPort(effectivePort(v.https_port)) ? effectivePort(v.https_port) : 443)
       : (typeof v.https_port === "number" ? v.https_port : 443),
 });
-const keyOf = (v: ProviderSettings) => JSON.stringify(normalize(v));
-function validate(t: Translate, v: ProviderSettings) {
+const keyOf = (v: ProviderSettings, isPreprod = false) => JSON.stringify(normalize(v, isPreprod));
+function validate(t: Translate, v: ProviderSettings, isPreprod = false) {
   const errors: { tunnel_id?: string; hostname?: string; https_port?: string } = {};
   if (v.kind === "tailscale") {
-    if (!isPresetPort(v.https_port ?? 443)) errors.https_port = t("Tailscale Funnel 仅支持 443、8443 或 10000 端口。");
+    if (isPreprod) {
+      // CONV-P07: in preprod a custom Funnel port is the relocation
+      // ladder's starting point, not a dead error - the app relocates
+      // to a Funnel-legal free port and states the effective port in
+      // the status. Only the numeric range is enforced here.
+      const port = v.https_port;
+      if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+        errors.https_port = t("填写 1–65535 之间的有效端口号。");
+      }
+    } else if (!isPresetPort(v.https_port ?? 443)) {
+      errors.https_port = t("Tailscale Funnel 仅支持 443、8443 或 10000 端口。");
+    }
     return errors;
   }
   if (v.kind === "tailscale_serve") {
@@ -76,10 +87,11 @@ export default function Connection({
 }) {
   const { t, language, diagnostic } = useLanguage();
   const { snapshot: s, busy, run } = bridge;
+  const isPreprod = s?.profile === "preprod";
   const rawCurrent = s?.desktop.provider;
-  const current: ProviderSettings = normalize(rawCurrent ?? { kind: "tailscale", tunnel_id: "", hostname: "", https_port: 443 });
+  const current: ProviderSettings = normalize(rawCurrent ?? { kind: "tailscale", tunnel_id: "", hostname: "", https_port: 443 }, isPreprod);
   const [draft, setDraft] = useState<ProviderSettings>(current);
-  const [customPortMode, setCustomPortMode] = useState(() => current.kind === "tailscale_serve" && !isPresetPort(effectivePort(current.https_port)));
+  const [customPortMode, setCustomPortMode] = useState(() => (current.kind === "tailscale_serve" || (isPreprod && current.kind === "tailscale")) && !isPresetPort(effectivePort(current.https_port)));
   const [customPortText, setCustomPortText] = useState(() => String(effectivePort(current.https_port)));
   const previous = useRef(current);
   const [touched, setTouched] = useState({ tunnel_id: false, hostname: false, https_port: false });
@@ -94,21 +106,21 @@ export default function Connection({
     const before = previous.current;
     previous.current = current;
     setDraft(value => {
-      if (keyOf(value) !== keyOf(before)) return value;
+      if (keyOf(value, isPreprod) !== keyOf(before, isPreprod)) return value;
       const port = effectivePort(current.https_port);
-      setCustomPortMode(current.kind === "tailscale_serve" && !isPresetPort(port));
+      setCustomPortMode((current.kind === "tailscale_serve" || (isPreprod && current.kind === "tailscale")) && !isPresetPort(port));
       setCustomPortText(String(port));
       return current;
     });
   }, [current.kind, current.tunnel_id, current.hostname, current.https_port]);
-  const dirty = keyOf(draft) !== keyOf(current);
+  const dirty = keyOf(draft, isPreprod) !== keyOf(current, isPreprod);
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   if (!s) return null;
   const development = s.profile === "development";
   const needsCloudflare = draft.kind === "cloudflare_named";
   const usesTailscale = draft.kind === "tailscale" || draft.kind === "tailscale_serve";
   const installed = needsCloudflare ? s.dependencies.cloudflared : s.dependencies.tailscale;
-  const errors = validate(t, draft);
+  const errors = validate(t, draft, isPreprod);
   const valid = !errors.tunnel_id && !errors.hostname && !errors.https_port;
   const command = async (action: string, extra?: Record<string, string>) => run<{ message?: string; tunnels?: Array<{ id: string; name: string }> }>(t("正在处理 Cloudflare 操作"), "cloudflare_action", { action, ...extra });
   const refreshTunnels = async () => { const result = await command("list"); if (result.ok) { setTunnels(result.data.tunnels ?? []); setAuthorized(true); } };
@@ -127,7 +139,8 @@ export default function Connection({
       ? t("未检测到所需工具")
       : null;
 
-  const selectedPortValue = draft.kind === "tailscale_serve" && customPortMode
+  const customPortApplies = draft.kind === "tailscale_serve" || (isPreprod && draft.kind === "tailscale");
+  const selectedPortValue = customPortApplies && customPortMode
     ? "custom"
     : String(effectivePort(draft.https_port));
 
@@ -285,7 +298,7 @@ export default function Connection({
           (errors.https_port ? portInput : errors.tunnel_id ? tunnelInput : hostnameInput).current?.focus();
           return;
         }
-        const provider = normalize(draft);
+        const provider = normalize(draft, isPreprod);
         const providerName = t(providerLabels[provider.kind]) + (provider.kind !== "cloudflare_named" && effectivePort(provider.https_port) !== 443 ? ` (:${effectivePort(provider.https_port)})` : "");
         const timing = s.desktop.desired_enabled ? t("切换将短暂中断连接。") : t("更改将在下次开启连接时使用。");
         confirm({ title: t("应用连接更改？"), description: t("将使用 {0}。{1}入口地址改变后需要在 Muse 更新地址。", providerName, timing), action: t("应用更改"), execute: async () => {
@@ -340,10 +353,10 @@ export default function Connection({
                   <SelectItem value="443">{t("443（默认）")}</SelectItem>
                   <SelectItem value="8443">8443</SelectItem>
                   <SelectItem value="10000">10000</SelectItem>
-                  {draft.kind === "tailscale_serve" ? <SelectItem value="custom">{t("自定义端口")}</SelectItem> : null}
+                  {customPortApplies ? <SelectItem value="custom">{t("自定义端口")}</SelectItem> : null}
                 </SelectGroup></SelectContent>
               </Select>
-              {draft.kind === "tailscale_serve" && customPortMode ? (
+              {customPortApplies && customPortMode ? (
                 <Input
                   ref={portInput}
                   id="tailscale-custom-port"
@@ -366,7 +379,9 @@ export default function Connection({
               ) : null}
               <FieldDescription id="https-port-help">
                 {draft.kind === "tailscale"
-                  ? t("443 已被其他 Tailscale 服务占用时，可改用 8443 或 10000。")
+                  ? isPreprod
+                    ? t("可填自定义端口作为起点；若该端口不可用或 Funnel 不支持，应用会自动切换到可用端口，并在状态中告知实际运行的端口。")
+                    : t("443 已被其他 Tailscale 服务占用时，可改用 8443 或 10000。")
                   : t("默认 443；如 443 已被其他服务占用，可改用其他端口（1–65535），不会影响其他端口上的服务。")}
               </FieldDescription>
               {touched.https_port && errors.https_port ? <FieldError id="https-port-error">{errors.https_port}</FieldError> : null}
