@@ -410,6 +410,7 @@ impl AccessRuntime {
             token_hint: record.token_hint.clone(),
             enabled: record.enabled,
             scopes: record.scopes,
+            exec_mode: record.exec_mode,
             roots: record
                 .roots
                 .as_ref()
@@ -557,6 +558,7 @@ impl AccessRuntime {
             token_hint,
             enabled: true,
             scopes: draft.scopes,
+            exec_mode: draft.exec_mode,
             roots,
             created_at: now_iso(),
             last_used_at: None,
@@ -605,6 +607,7 @@ impl AccessRuntime {
         entry.record.note = note;
         entry.record.enabled = update.enabled;
         entry.record.scopes = update.scopes;
+        entry.record.exec_mode = update.exec_mode;
         entry.record.roots = roots;
         let updated_record = entry.record.clone();
         agent_tokens::save_store(&self.agent_tokens_path, &next)
@@ -2443,6 +2446,7 @@ mod tests {
                     note: "backend".into(),
                     scopes: AgentTokenScopes::default(),
                     roots: None,
+                    exec_mode: Default::default(),
                 },
                 false,
                 |secret| redaction = secret.into(),
@@ -3073,6 +3077,7 @@ mod tests {
                         exec: false,
                     },
                     roots: Some(BTreeSet::from(["workspace/frontend".into()])),
+                    exec_mode: Default::default(),
                 },
                 false,
                 |_| {},
