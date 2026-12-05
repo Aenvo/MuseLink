@@ -37,7 +37,7 @@ jobs:
       RUST_BACKTRACE: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Resolve SignPath test configuration
         id: cfg
@@ -84,12 +84,12 @@ jobs:
           ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -139,7 +139,7 @@ jobs:
 
       - name: Upload unsigned Windows installer for SignPath
         id: upload_unsigned_installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-installer-unsigned-test
           path: ${{ steps.pack.outputs.installer_path }}
@@ -250,7 +250,7 @@ jobs:
           }
 
       - name: Upload SignPath test artifacts (no Release created)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-signpath-test
           path: ${{ steps.pack.outputs.out_dir }}/*

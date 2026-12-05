@@ -55,3 +55,28 @@ test("fails on a stray Hangul value in the english table", () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /contain Han\/Hangul\/Kana/);
 });
+
+test("fails when a table parses zero entries", () => {
+  const result = runWithFixture(`export const english = {} as const;\n`);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /parsed 0 entries/);
+});
+
+test("detects Hangul in japanese and Kana in korean tables", () => {
+  const crossScript = `export const english = {
+  "你好": "Hello",
+} as const;
+
+export const japanese = {
+  "你好": "안녕하세요",
+};
+
+export const korean = {
+  "你好": "こんにちは",
+};
+`;
+  const result = runWithFixture(crossScript);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /japanese value\(s\) contain Hangul/);
+  assert.match(result.stderr, /korean value\(s\) contain Kana/);
+});

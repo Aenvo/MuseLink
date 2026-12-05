@@ -27,7 +27,7 @@ jobs:
       MUSE_CONNECTOR_REQUIRE_SYMLINK_TESTS: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Enable Developer Mode for symlink coverage
         shell: pwsh
@@ -41,12 +41,12 @@ jobs:
           New-ItemProperty -LiteralPath $key -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -71,6 +71,9 @@ jobs:
       - name: Test release source resolver
         shell: pwsh
         run: python muse-connector/tests/release_source.py
+
+      - name: Test i18n purity guard
+        run: node --test muse-connector/scripts/check-en-purity.test.mjs
 
       - name: Check Rust formatting
         run: cargo fmt --manifest-path muse-connector/src-tauri/Cargo.toml --all -- --check
@@ -97,7 +100,7 @@ jobs:
       RUST_BACKTRACE: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux Tauri dependencies
         if: runner.os == 'Linux'
@@ -110,12 +113,12 @@ jobs:
             libsoup-3.0-dev libxdo-dev libssl-dev
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm

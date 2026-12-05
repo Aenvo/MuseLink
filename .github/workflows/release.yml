@@ -24,7 +24,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       commit: ${{ steps.resolve.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Resolve immutable release source
@@ -60,7 +60,7 @@ jobs:
       MUSE_CONNECTOR_REQUIRE_SYMLINK_TESTS: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.source.outputs.commit }}
       - name: Verify checked-out source
@@ -87,12 +87,12 @@ jobs:
           New-ItemProperty -LiteralPath $key -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -176,7 +176,7 @@ jobs:
       - name: Upload unsigned Windows installer for SignPath
         if: vars.SIGNPATH_SIGNING_POLICY != ''
         id: upload_unsigned_installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-installer-unsigned
           path: ${{ steps.win_pack.outputs.installer_path }}
@@ -262,7 +262,7 @@ jobs:
           Write-Host "Replaced installer with SignPath-signed binary and regenerated Tauri updater signature."
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-assets
           path: ${{ steps.win_pack.outputs.out_dir }}/*
@@ -289,7 +289,7 @@ jobs:
       APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.source.outputs.commit }}
       - name: Verify checked-out source
@@ -316,12 +316,12 @@ jobs:
             libsoup-3.0-dev libxdo-dev libssl-dev
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -435,7 +435,7 @@ jobs:
           ls -lh "$out_dir"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-assets
           path: ${{ steps.linux_pack.outputs.out_dir }}/*
@@ -460,7 +460,7 @@ jobs:
       RUST_BACKTRACE: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.source.outputs.commit }}
       - name: Verify checked-out source
@@ -471,12 +471,12 @@ jobs:
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -524,7 +524,7 @@ jobs:
           ls -lh "$out_dir"
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-assets
           path: ${{ steps.macos_pack.outputs.out_dir }}/*
@@ -544,7 +544,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: ${{ needs.source.outputs.commit }}
       - name: Verify checked-out source
@@ -552,19 +552,19 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "${{ needs.source.outputs.commit }}"
 
       - name: Download Windows artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: windows-assets
           path: ${{ runner.temp }}/release-inputs/win
 
       - name: Download Linux artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-assets
           path: ${{ runner.temp }}/release-inputs/linux
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: macos-assets
           path: ${{ runner.temp }}/release-inputs/macos
