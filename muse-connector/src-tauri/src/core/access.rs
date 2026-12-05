@@ -110,37 +110,69 @@ impl AccessPolicy {
         &self,
         protected: &[PathBuf],
         development_home: Option<&Path>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let grants = [self.search, self.read, self.write];
         if self.mode == ScopeMode::Folders && grants.contains(&GrantScope::AllLocal) {
-            return Err("全盘访问需要选择管理本机磁盘");
+            return Err(crate::profile::msg(
+                "全盘访问需要选择管理本机磁盘",
+                "Full-disk access requires choosing Manage local disks",
+                "Full-disk access requires choosing Manage local disks",
+                "Full-disk access requires choosing Manage local disks",
+            ));
         }
         if let Some(disks) = &self.disks {
             if self.mode != ScopeMode::Full || !grants.contains(&GrantScope::AllLocal) {
-                return Err("选择指定磁盘需要至少一项操作使用磁盘授权");
+                return Err(crate::profile::msg(
+                    "选择指定磁盘需要至少一项操作使用磁盘授权",
+                    "Choosing specific disks requires at least one operation to use disk authorization",
+                    "Choosing specific disks requires at least one operation to use disk authorization",
+                    "Choosing specific disks requires at least one operation to use disk authorization",
+                ));
             }
             if disks.is_empty()
                 || disks
                     .iter()
                     .any(|alias| !valid_disk_alias(alias, development_home.is_some()))
             {
-                return Err("请至少选择一个有效的本机磁盘");
+                return Err(crate::profile::msg(
+                    "请至少选择一个有效的本机磁盘",
+                    "Select at least one valid local disk",
+                    "Select at least one valid local disk",
+                    "Select at least one valid local disk",
+                ));
             }
         }
         if grants.contains(&GrantScope::Folders) && self.roots.is_empty() {
-            return Err("请至少选择一个文件夹");
+            return Err(crate::profile::msg(
+                "请至少选择一个文件夹",
+                "Select at least one folder",
+                "Select at least one folder",
+                "Select at least one folder",
+            ));
         }
         if self
             .folder_grants
             .as_ref()
             .is_some_and(|grants| grants.keys().ne(self.roots.keys()))
         {
-            return Err("文件夹权限必须与已选目录一一对应");
+            return Err(crate::profile::msg(
+                "文件夹权限必须与已选目录一一对应",
+                "Folder permissions must correspond one-to-one with the selected folders",
+                "Folder permissions must correspond one-to-one with the selected folders",
+                "Folder permissions must correspond one-to-one with the selected folders",
+            ));
         }
         let development_home = development_home
             .map(std::fs::canonicalize)
             .transpose()
-            .map_err(|_| "开发数据目录不可用")?;
+            .map_err(|_| {
+                crate::profile::msg(
+                    "开发数据目录不可用",
+                    "The development data directory is unavailable",
+                    "The development data directory is unavailable",
+                    "The development data directory is unavailable",
+                )
+            })?;
 
         for (alias, path) in &self.roots {
             if alias.is_empty()
@@ -149,24 +181,51 @@ impl AccessPolicy {
                 || alias.contains(['/', '\\', ':'])
                 || alias.chars().any(char::is_control)
             {
-                return Err("目录别名无效");
+                return Err(crate::profile::msg(
+                    "目录别名无效",
+                    "The folder alias is invalid",
+                    "The folder alias is invalid",
+                    "The folder alias is invalid",
+                ));
             }
             if !is_directory_path(path) || !path.is_dir() {
-                return Err("根目录必须是已存在的绝对目录");
+                return Err(crate::profile::msg(
+                    "根目录必须是已存在的绝对目录",
+                    "A root must be an existing absolute directory",
+                    "A root must be an existing absolute directory",
+                    "A root must be an existing absolute directory",
+                ));
             }
             reject_reparse_ancestors(path)?;
-            let real = std::fs::canonicalize(path).map_err(|_| "无法访问目录")?;
+            let real = std::fs::canonicalize(path).map_err(|_| {
+                crate::profile::msg(
+                    "无法访问目录",
+                    "Could not access the directory",
+                    "Could not access the directory",
+                    "Could not access the directory",
+                )
+            })?;
             if is_drive_root(&real) {
-                return Err("盘符根目录需要通过管理本机磁盘授权");
+                return Err(crate::profile::msg(
+                    "盘符根目录需要通过管理本机磁盘授权",
+                    "A drive root requires authorization through Manage local disks",
+                    "A drive root requires authorization through Manage local disks",
+                    "A drive root requires authorization through Manage local disks",
+                ));
             }
             if protected_path(path, protected) || protected_path(&real, protected) {
-                return Err(ERR_PROTECTED);
+                return Err(ERR_PROTECTED.to_string());
             }
             if development_home
                 .as_ref()
                 .is_some_and(|home| !within(&real, home))
             {
-                return Err("开发模式只允许开放独立开发数据目录内的测试文件夹");
+                return Err(crate::profile::msg(
+                    "开发模式只允许开放独立开发数据目录内的测试文件夹",
+                    "Development mode may only share test folders inside the separate development data directory",
+                    "Development mode may only share test folders inside the separate development data directory",
+                    "Development mode may only share test folders inside the separate development data directory",
+                ));
             }
         }
         Ok(())
