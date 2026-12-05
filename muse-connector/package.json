@@ -13,7 +13,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "node scripts/check-en-purity.mjs && tsc && vite build",
+    "check:en": "node scripts/check-en-purity.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },
