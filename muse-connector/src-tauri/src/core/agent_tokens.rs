@@ -532,12 +532,22 @@ mod tests {
     }
 
     fn temp_store_path(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "muse-agent-token-store-test-{}-{label}.json",
+        // The store must live in a dedicated directory: on Unix the
+        // credential layer refuses to write into shared locations such as
+        // the system temp directory itself.
+        let dir = std::env::temp_dir().join(format!(
+            "muse-agent-token-store-test-{}-{label}",
             std::process::id()
         ));
-        let _ = std::fs::remove_file(&path);
-        path
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test store dir");
+        dir.join(AGENT_TOKENS_FILE)
+    }
+
+    fn cleanup_store(path: &Path) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     fn write_store_json(path: &Path, version: u32, records: &[AgentTokenRecord]) -> io::Result<()> {
@@ -614,7 +624,7 @@ mod tests {
             authenticate_index(&second, Some("Bearer mfa_legacy-secret")),
             Some(0)
         );
-        let _ = std::fs::remove_file(&path);
+        cleanup_store(&path);
     }
 
     #[test]
@@ -627,7 +637,7 @@ mod tests {
         )
         .expect("write store");
         assert!(load_store(&path).is_err());
-        let _ = std::fs::remove_file(&path);
+        cleanup_store(&path);
     }
 
     #[test]
@@ -644,7 +654,7 @@ mod tests {
         ];
         write_store_json(&path, STORE_VERSION, &duplicates).expect("write store");
         assert!(load_store(&path).is_err());
-        let _ = std::fs::remove_file(&path);
+        cleanup_store(&path);
     }
 
     #[test]
@@ -654,7 +664,7 @@ mod tests {
         text.push_str(&" ".repeat(MAX_STORE_BYTES as usize + 1));
         std::fs::write(&path, text).expect("write oversized store");
         assert!(load_store(&path).is_err());
-        let _ = std::fs::remove_file(&path);
+        cleanup_store(&path);
     }
 
     #[test]
