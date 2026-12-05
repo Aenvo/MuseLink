@@ -117,7 +117,7 @@ impl fmt::Display for SearchError {
                 "The local index was cleared; rebuild it in File Permissions",
             ),
         };
-        formatter.write_str(message)
+        formatter.write_str(&message)
     }
 }
 

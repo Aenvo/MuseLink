@@ -230,7 +230,7 @@ impl Audit {
         for secret in self.secrets.read().unwrap().iter() {
             result = result.replace(
                 secret,
-                crate::profile::msg(
+                &crate::profile::msg(
                     "[已隐藏令牌]",
                     "[token hidden]",
                     "[token hidden]",
@@ -361,7 +361,7 @@ fn redact_prefixed_tokens(value: &str, prefix: &str) -> String {
                 .all(|&b| is_token_byte(b))
         {
             out.push_str(&value[cursor..start]);
-            out.push_str(crate::profile::msg(
+            out.push_str(&crate::profile::msg(
                 "[已隐藏令牌]",
                 "[token hidden]",
                 "[token hidden]",

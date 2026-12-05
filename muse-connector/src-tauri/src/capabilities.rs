@@ -35,7 +35,7 @@ pub fn file_tools_boundary(enabled: bool, exec_enabled: bool) -> CapabilityBound
         boundary()
     }
 }
-pub fn authorize(_credential: CredentialClass, _tool: &str) -> Result<(), &'static str> {
+pub fn authorize(_credential: CredentialClass, _tool: &str) -> Result<(), String> {
     Err(crate::profile::msg(
         "Agent/MCP 能力尚未启用",
         "Agent/MCP capabilities are not enabled yet",

@@ -943,7 +943,7 @@ pub(crate) fn extract_cookie<'a>(header: Option<&'a str>, name: &str) -> Option<
 
 fn generate_pairing_code() -> String {
     let mut bytes = [0u8; 12];
-    getrandom::getrandom(&mut bytes).expect(crate::profile::msg(
+    getrandom::getrandom(&mut bytes).expect(&crate::profile::msg(
         "系统随机源不可用",
         "The system randomness source is unavailable",
         "The system randomness source is unavailable",
@@ -970,7 +970,7 @@ fn normalize_pairing_code(raw: &str) -> String {
 
 fn random_salt() -> (Vec<u8>, String) {
     let mut buf = [0u8; 16];
-    getrandom::getrandom(&mut buf).expect(crate::profile::msg(
+    getrandom::getrandom(&mut buf).expect(&crate::profile::msg(
         "系统随机源不可用",
         "The system randomness source is unavailable",
         "The system randomness source is unavailable",
@@ -1034,7 +1034,7 @@ fn is_bidi_or_invisible_spoof(c: char) -> bool {
     )
 }
 
-fn sanitize_device_icon(raw: &str) -> Result<Option<String>, &'static str> {
+fn sanitize_device_icon(raw: &str) -> Result<Option<String>, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" => Ok(None),
         "phone" => Ok(Some("phone".to_owned())),
@@ -1048,7 +1048,7 @@ fn sanitize_device_icon(raw: &str) -> Result<Option<String>, &'static str> {
     }
 }
 
-fn sanitize_label(raw: &str) -> Result<String, &'static str> {
+fn sanitize_label(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.chars().count() > MAX_LABEL_CHARS {
         return Err(crate::profile::msg(
@@ -1072,7 +1072,7 @@ fn sanitize_label(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_owned())
 }
 
-fn validate_pin(raw: &str) -> Result<&str, &'static str> {
+fn validate_pin(raw: &str) -> Result<&str, String> {
     let trimmed = raw.trim();
     let len = trimmed.chars().count();
     if !(4..=32).contains(&len) {
