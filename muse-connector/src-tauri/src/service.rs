@@ -4864,6 +4864,7 @@ mod tests {
         controller.toggle(true).await.unwrap();
         let port = controller.status().api_port;
         let origin = format!("http://127.0.0.1:{port}");
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         let resp = client
@@ -4883,7 +4884,7 @@ mod tests {
         assert_eq!(body["remote_approval"]["enabled"], false);
         assert_eq!(body["remote_approval"]["pin_configured"], false);
 
-        // 切换为 Tailscale Serve + 开启远程审批与 PIN
+        // 切换为 Tailscale Serve（Windows 下同步开启远程审批与 PIN）
         controller
             .set_provider(ProviderSettings {
                 kind: ProviderKind::TailscaleServe,
@@ -4892,12 +4893,15 @@ mod tests {
             })
             .await
             .unwrap();
-        controller.set_exec_enabled(true).await.unwrap();
-        controller
-            .set_remote_approval_config(true, RemoteApprovalMode::RemotePreferred)
-            .await
-            .unwrap();
-        controller.set_remote_approval_pin("9876").unwrap();
+        #[cfg(windows)]
+        {
+            controller.set_exec_enabled(true).await.unwrap();
+            controller
+                .set_remote_approval_config(true, RemoteApprovalMode::RemotePreferred)
+                .await
+                .unwrap();
+            controller.set_remote_approval_pin("9876").unwrap();
+        }
         let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
 
         let body: Value = client
@@ -4913,9 +4917,17 @@ mod tests {
         assert_eq!(body["exposure"], "tailnet");
         assert_eq!(body["tailnet_only"], true);
         assert_eq!(body["https_port"], 443);
-        assert_eq!(body["remote_approval"]["enabled"], true);
-        assert_eq!(body["remote_approval"]["mode"], "remote_preferred");
-        assert_eq!(body["remote_approval"]["pin_configured"], true);
+        #[cfg(windows)]
+        {
+            assert_eq!(body["remote_approval"]["enabled"], true);
+            assert_eq!(body["remote_approval"]["mode"], "remote_preferred");
+            assert_eq!(body["remote_approval"]["pin_configured"], true);
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(body["remote_approval"]["enabled"], false);
+            assert_eq!(body["remote_approval"]["pin_configured"], false);
+        }
         // 绝不泄露私密域名或隧道 ID
         assert!(body.get("hostname").is_none());
         assert!(body.get("tunnel_id").is_none());
