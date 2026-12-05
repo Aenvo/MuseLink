@@ -5124,7 +5124,7 @@ mod tests {
                 AgentTokenUpdate {
                     note: String::new(),
                     enabled: true,
-                    scopes: AgentTokenScopes::default(),
+                    scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
                     exec_mode: TokenExecMode::FullAccess,
                     roots: None,
                 },
