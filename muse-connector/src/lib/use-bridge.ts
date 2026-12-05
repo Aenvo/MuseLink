@@ -55,6 +55,7 @@ export interface AgentTokenView {
   token_hint: string;
   enabled: boolean;
   scopes: AgentTokenScopes;
+  exec_mode: "sandboxed" | "full_access";
   roots: string[] | null;
   created_at: string;
   last_used_at: string | null;
