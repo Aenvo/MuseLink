@@ -1662,6 +1662,122 @@ exec /bin/sleep 15
         let _ = std::fs::remove_dir_all(&profile.home);
     }
 
+    #[tokio::test]
+    async fn borrowed_mapping_skips_https_preflight_when_cert_domains_empty() {
+        // Regression test for #24: the reporter's verified workaround was to
+        // pre-create the Serve mapping manually, and the maintainer confirmed
+        // in #24 that such mappings are still borrowed directly. start() must
+        // therefore not run the HTTPS Certificates preflight when a matching
+        // mapping already exists — even if the tailnet reports no CertDomains.
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+
+        let manual = json!({"Web":{"test:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},
+            "TCP":{"8443":{"HTTPS":true}},"AllowFunnel":{"test:8443":false}});
+        let cfg = Arc::new(Mutex::new(manual));
+        let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (cfg_ref, writes_ref) = (cfg.clone(), writes.clone());
+
+        let mut manager = TunnelManager::new(profile.clone());
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": []
+                })
+                .to_string());
+            }
+            if args.get(1) == Some(&"status") {
+                return Ok(cfg_ref.lock().unwrap().to_string());
+            }
+            writes_ref.lock().unwrap().push(args.join(" "));
+            Ok(String::new())
+        }));
+
+        let settings = ProviderSettings {
+            kind: ProviderKind::TailscaleServe,
+            https_port: 8443,
+            ..Default::default()
+        };
+
+        let obs = manager.start(&settings, 18790).await.unwrap();
+        assert!(obs.configured);
+        assert!(manager.is_borrowed());
+        assert!(!manager.configuration_conflict);
+        assert!(writes.lock().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&profile.home);
+    }
+
+    #[test]
+    fn tailscale_https_preflight_rejects_blank_or_malformed_cert_domains() {
+        // The existing preflight test covers [] and null. Only a non-blank
+        // string entry proves HTTPS Certificates are enabled, so blank
+        // entries and non-array shapes must keep failing the preflight.
+        for cert_domains in [json!([""]), json!(["  "]), json!("host.ts.net"), json!(123)] {
+            let err = check_tailscale_https_ready(&json!({
+                "BackendState": "Running",
+                "CertDomains": cert_domains
+            }))
+            .unwrap_err();
+            assert!(
+                err.contains("HTTPS Certificates"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // One usable entry among blanks is enough.
+        assert!(
+            check_tailscale_https_ready(&json!({
+                "BackendState": "Running",
+                "CertDomains": ["", "host.tailnet.ts.net"]
+            }))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn cli_timeout_messages_cover_status_tunnel_create_and_serve_off() {
+        // Branches of cli_timeout_for_args / summarize_cli_subcommand that
+        // cli_timeouts_and_redacted_timeout_messages does not pin yet.
+        assert_eq!(
+            cli_timeout_for_args(&["tunnel", "create", "my-secret-id"]),
+            CLI_CLOUDFLARE_WRITE_TIMEOUT
+        );
+        let create_msg = format_cli_timeout_error(
+            &["tunnel", "create", "my-secret-id"],
+            CLI_CLOUDFLARE_WRITE_TIMEOUT,
+        );
+        assert_eq!(
+            create_msg,
+            "命令超时（tunnel create，等待 30 秒），子进程已取消"
+        );
+        assert!(!create_msg.contains("my-secret-id"));
+
+        // The exact argument shape stop() uses to remove a mapping it created.
+        assert_eq!(
+            cli_timeout_for_args(&["serve", "--https=8443", "off"]),
+            CLI_WRITE_TIMEOUT
+        );
+        let off_msg =
+            format_cli_timeout_error(&["serve", "--https=8443", "off"], CLI_WRITE_TIMEOUT);
+        assert_eq!(
+            off_msg,
+            "命令超时（serve --https=8443 off，等待 90 秒），子进程已取消"
+        );
+
+        let status_msg = format_cli_timeout_error(&["status", "--json"], CLI_READ_TIMEOUT);
+        assert_eq!(
+            status_msg,
+            "命令超时（status --json，等待 15 秒），子进程已取消"
+        );
+    }
+
     #[test]
     fn cli_error_summary_preserves_multiline_authorization_url_and_json_diagnostics() {
         let stderr = "Funnel is not enabled on your tailnet.\nTo enable, visit:\nhttps://login.tailscale.com/f/funnel?node=abc\nextra ignored line";
