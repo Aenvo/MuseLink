@@ -118,7 +118,7 @@ jobs:
       - name: Build connector binary
         run: pnpm -C muse-connector tauri build --no-bundle --ci
 
-      - name: Package Windows portable zip and signed NSIS installer
+      - name: Package Windows portable zip and NSIS installer
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -128,6 +128,7 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "muselink-win-$version"
           $portableDir = Join-Path $work "MuseLink-$version-windows-x64-portable"
           $outDir = Join-Path $work "out"
+          $signedDir = Join-Path $work "signed"
           $null = New-Item -ItemType Directory -Force -Path $outDir
           $installer = Join-Path $outDir "MuseLink-$version-windows-x64-setup.exe"
           $sig = "$installer.sig"
@@ -138,8 +139,127 @@ jobs:
             -NsisDestination $installer `
             -SignatureDestination $sig
           Compress-Archive -Path "$portableDir\*" -DestinationPath $zip -Force
-          "out_dir=$outDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $unsignedHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          @(
+            "out_dir=$outDir"
+            "installer_path=$installer"
+            "signed_dir=$signedDir"
+            "unsigned_sha256=$unsignedHash"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         id: win_pack
+
+      - name: Verify SignPath release signing configuration
+        if: vars.SIGNPATH_SIGNING_POLICY != ''
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIG_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+        run: |
+          $required = @(
+            'SIGNPATH_API_TOKEN',
+            'SIGNPATH_ORGANIZATION_ID',
+            'SIGNPATH_PROJECT_SLUG',
+            'SIGNPATH_ARTIFACT_CONFIG_SLUG',
+            'SIGNPATH_SIGNING_POLICY'
+          )
+          $missing = @($required | Where-Object { [string]::IsNullOrWhiteSpace((Get-Item "Env:$_" -ErrorAction SilentlyContinue).Value) })
+          if ($missing.Count -gt 0) {
+            throw "SignPath signing is enabled (SIGNPATH_SIGNING_POLICY is set), but required settings are missing: $($missing -join ', ')"
+          }
+          if ($env:SIGNPATH_SIGNING_POLICY.Trim() -eq 'test-signing') {
+            throw "Refusing to ship a test-signed installer in release.yml. Use .github/workflows/signpath-test.yml for test-signing, or set SIGNPATH_SIGNING_POLICY to release-signing once the production certificate is approved."
+          }
+
+      - name: Upload unsigned Windows installer for SignPath
+        if: vars.SIGNPATH_SIGNING_POLICY != ''
+        id: upload_unsigned_installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: ${{ steps.win_pack.outputs.installer_path }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Submit SignPath signing request
+        if: vars.SIGNPATH_SIGNING_POLICY != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload_unsigned_installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ steps.win_pack.outputs.signed_dir }}
+
+      - name: Verify signed installer and re-sign Tauri updater signature
+        if: vars.SIGNPATH_SIGNING_POLICY != ''
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ needs.source.outputs.version }}"
+          $expectedName = "MuseLink-$version-windows-x64-setup.exe"
+          $signedDir = "${{ steps.win_pack.outputs.signed_dir }}"
+          $finalInstaller = "${{ steps.win_pack.outputs.installer_path }}"
+          $finalSig = "$finalInstaller.sig"
+          $unsignedHash = "${{ steps.win_pack.outputs.unsigned_sha256 }}"
+
+          if (-not (Test-Path -LiteralPath $signedDir -PathType Container)) {
+            throw "SignPath output directory does not exist: $signedDir"
+          }
+
+          $candidates = @(Get-ChildItem -LiteralPath $signedDir -Recurse -File -Filter $expectedName)
+          if ($candidates.Count -eq 0) {
+            $zips = @(Get-ChildItem -LiteralPath $signedDir -Recurse -File -Filter '*.zip')
+            $extractDir = Join-Path $signedDir "_extracted"
+            foreach ($archive in $zips) {
+              $target = Join-Path $extractDir $archive.BaseName
+              Expand-Archive -LiteralPath $archive.FullName -DestinationPath $target -Force
+            }
+            if (Test-Path -LiteralPath $extractDir) {
+              $candidates = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter $expectedName)
+            }
+          }
+          if ($candidates.Count -ne 1) {
+            $found = (Get-ChildItem -LiteralPath $signedDir -Recurse -File | ForEach-Object { $_.FullName }) -join "`n"
+            throw "Expected exactly 1 signed installer named '$expectedName' in SignPath output, found $($candidates.Count).`nFiles:`n$found"
+          }
+
+          $signedInstaller = $candidates[0].FullName
+          $signedHash = (Get-FileHash -LiteralPath $signedInstaller -Algorithm SHA256).Hash
+          if ($signedHash -eq $unsignedHash) {
+            throw "Signed installer SHA256 matches unsigned installer ($signedHash); Authenticode signature was not applied."
+          }
+
+          $authSig = Get-AuthenticodeSignature -FilePath $signedInstaller
+          Write-Host "Authenticode Status: $($authSig.Status)"
+          if ($null -ne $authSig.SignerCertificate) {
+            Write-Host "Signer Subject: $($authSig.SignerCertificate.Subject)"
+            Write-Host "Signer Thumbprint: $($authSig.SignerCertificate.Thumbprint)"
+          }
+          if ($authSig.Status -ne 'Valid' -or $null -eq $authSig.SignerCertificate) {
+            throw "Authenticode signature verification failed: Status=$($authSig.Status), StatusMessage=$($authSig.StatusMessage)"
+          }
+
+          Copy-Item -LiteralPath $signedInstaller -Destination $finalInstaller -Force
+          if (Test-Path -LiteralPath $finalSig) {
+            Remove-Item -LiteralPath $finalSig -Force
+          }
+          pnpm -C muse-connector tauri signer sign --app-version $version $finalInstaller
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to re-sign Tauri updater signature after SignPath Authenticode signing."
+          }
+          if (-not (Test-Path -LiteralPath $finalSig -PathType Leaf) -or (Get-Item -LiteralPath $finalSig).Length -eq 0) {
+            throw "Re-signed Tauri updater signature is missing or empty: $finalSig"
+          }
+          Write-Host "Replaced installer with SignPath-signed binary and regenerated Tauri updater signature."
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4

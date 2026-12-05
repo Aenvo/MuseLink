@@ -3,18 +3,23 @@ use crate::{
     Services,
     profile::Language,
     tunnel::{Health, TunnelStatus},
+    updater::UpdaterRuntime,
 };
+use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 struct TrayItems {
     toggle: MenuItem<tauri::Wry>,
     status: MenuItem<tauri::Wry>,
+    update: MenuItem<tauri::Wry>,
     show: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
+    has_update_item: Mutex<bool>,
 }
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
@@ -23,8 +28,10 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     app.manage(TrayItems {
         toggle,
         status,
+        update,
         show,
         quit,
+        has_update_item: Mutex::new(false),
     });
     TrayIconBuilder::with_id("main")
         .icon(tauri::include_image!("icons/32x32.png"))
@@ -32,6 +39,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main(app),
+            "update" => crate::updater::open_update_prompt(app),
             "quit" => app.exit(0),
             "toggle" => {
                 let state = app.state::<Services>().inner().clone();
@@ -55,7 +63,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    refresh(app);
+    refresh_inner(app);
     Ok(())
 }
 pub fn spawn_status_watcher(app: AppHandle, mut rx: tokio::sync::watch::Receiver<TunnelStatus>) {
@@ -66,12 +74,35 @@ pub fn spawn_status_watcher(app: AppHandle, mut rx: tokio::sync::watch::Receiver
     });
 }
 pub fn refresh(app: &AppHandle) {
-    let state = app.state::<Services>();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        refresh_inner(&handle);
+    });
+}
+fn update_menu_label(language: Language, version: &str) -> String {
+    match language {
+        Language::Chinese => format!("发现新版本 v{version}"),
+        Language::English => format!("New version v{version}"),
+        Language::Japanese => format!("新しいバージョン v{version}"),
+        Language::Korean => format!("새 버전 v{version}"),
+    }
+}
+fn refresh_inner(app: &AppHandle) {
+    let Some(state) = app.try_state::<Services>() else {
+        return;
+    };
     let language = state.desktop_state().language;
     let status = state.status();
     let health = health_label(&status.health, language);
+    let available_version = app
+        .try_state::<UpdaterRuntime>()
+        .and_then(|runtime| runtime.available_version());
     if let Some(tray) = app.tray_by_id("main") {
         let mut tooltip = format!("{} · {health}", language.product_name());
+        if let Some(version) = available_version.as_deref() {
+            tooltip.push('\n');
+            tooltip.push_str(&update_menu_label(language, version));
+        }
         let pending = state.pending_approval_count();
         if pending > 0 {
             tooltip.push('\n');
@@ -107,13 +138,18 @@ pub fn refresh(app: &AppHandle) {
         }
         let _ = tray.set_tooltip(Some(tooltip));
     }
-    let items = app.state::<TrayItems>();
+    let Some(items) = app.try_state::<TrayItems>() else {
+        return;
+    };
     let _ = items.status.set_text(match language {
         Language::English => format!("Status: {health}"),
         Language::Japanese => format!("ステータス：{health}"),
         Language::Korean => format!("상태: {health}"),
         Language::Chinese => format!("状态：{health}"),
     });
+    if let Some(version) = available_version.as_deref() {
+        let _ = items.update.set_text(update_menu_label(language, version));
+    }
     let _ = items.toggle.set_text(if status.enabled {
         language.text(
             "暂停连接",
@@ -137,6 +173,35 @@ pub fn refresh(app: &AppHandle) {
     let _ = items
         .quit
         .set_text(language.text("退出", "Quit", "終了", "종료"));
+    let should_show_update = available_version.is_some();
+    if let Ok(mut has_update) = items.has_update_item.lock()
+        && *has_update != should_show_update
+        && let Some(tray) = app.tray_by_id("main")
+        && let Ok(sep) = PredefinedMenuItem::separator(app)
+    {
+        let menu = if should_show_update {
+            Menu::with_items(
+                app,
+                &[
+                    &items.status,
+                    &items.update,
+                    &items.toggle,
+                    &items.show,
+                    &sep,
+                    &items.quit,
+                ],
+            )
+        } else {
+            Menu::with_items(
+                app,
+                &[&items.status, &items.toggle, &items.show, &sep, &items.quit],
+            )
+        };
+        if let Ok(menu) = menu {
+            let _ = tray.set_menu(Some(menu));
+            *has_update = should_show_update;
+        }
+    }
 }
 
 fn health_label(health: &Health, language: Language) -> &'static str {

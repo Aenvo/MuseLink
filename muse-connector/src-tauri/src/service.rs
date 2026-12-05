@@ -727,11 +727,47 @@ impl ServiceController {
         }
     }
 
+    pub(crate) fn agent_connection_posture(&self) -> Value {
+        let desktop = self.desktop_state();
+        let status = self.status();
+        let remote = self.remote_approval.snapshot();
+        let (provider, exposure, tailnet_only, https_port) = match desktop.provider.kind {
+            ProviderKind::Tailscale => (
+                "tailscale_funnel",
+                "public",
+                false,
+                Some(desktop.provider.effective_https_port()),
+            ),
+            ProviderKind::TailscaleServe => (
+                "tailscale_serve",
+                "tailnet",
+                true,
+                Some(desktop.provider.effective_https_port()),
+            ),
+            ProviderKind::CloudflareNamed => ("cloudflare_named", "public", false, None),
+        };
+        json!({
+            "version": "1",
+            "provider": provider,
+            "exposure": exposure,
+            "tailnet_only": tailnet_only,
+            "https_port": https_port,
+            "tunnel_enabled": desktop.desired_enabled && status.funnel_up,
+            "desired_enabled": desktop.desired_enabled,
+            "remote_approval": {
+                "enabled": remote.enabled,
+                "mode": remote.mode,
+                "pin_configured": remote.has_pin,
+            }
+        })
+    }
+
     pub async fn clear_logs(&self) -> Result<(), String> {
         let api = self.api.clone();
         let runtime = self.logs.clone();
         tokio::task::spawn_blocking(move || {
             api.audit().clear()?;
+            api.clear_health_probe_audit_states();
             runtime.clear()?;
             Ok::<(), String>(())
         })
@@ -1273,6 +1309,7 @@ impl ServiceController {
         &self,
         close_to_tray: Option<bool>,
         start_minimized: Option<bool>,
+        update_notifications_enabled: Option<bool>,
     ) -> Result<(), String> {
         let _operation = self.runtime.lock().await;
         self.update_desktop(|state| {
@@ -1281,6 +1318,9 @@ impl ServiceController {
             }
             if let Some(value) = start_minimized {
                 state.start_minimized = value;
+            }
+            if let Some(value) = update_notifications_enabled {
+                state.update_notifications_enabled = value;
             }
             Ok(true)
         })?;
@@ -4769,6 +4809,157 @@ mod tests {
             404
         );
         assert!(controller.should_popup_local_desktop());
+
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_connection_endpoint_reports_readonly_posture_across_providers() {
+        use crate::core::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::core::remote_approval::RemoteApprovalMode;
+
+        let home = std::env::temp_dir().join(format!("muse-conn-posture-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let workspace = home.join("files");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), workspace)].into(),
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        controller
+            .save_file_access_edit(policy, None)
+            .await
+            .unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "posture-test".into(),
+                scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        // 默认 Tailscale Funnel + 远程审批关闭
+        controller
+            .set_provider(ProviderSettings {
+                kind: ProviderKind::Tailscale,
+                https_port: 8443,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        controller.toggle(true).await.unwrap();
+        let port = controller.status().api_port;
+        let origin = format!("http://127.0.0.1:{port}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let resp = client
+            .get(format!("{origin}/agent/v1/connection"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["version"], "1");
+        assert_eq!(body["provider"], "tailscale_funnel");
+        assert_eq!(body["exposure"], "public");
+        assert_eq!(body["tailnet_only"], false);
+        assert_eq!(body["https_port"], 8443);
+        assert_eq!(body["tunnel_enabled"], true);
+        assert_eq!(body["remote_approval"]["enabled"], false);
+        assert_eq!(body["remote_approval"]["pin_configured"], false);
+
+        // 切换为 Tailscale Serve + 开启远程审批与 PIN
+        controller
+            .set_provider(ProviderSettings {
+                kind: ProviderKind::TailscaleServe,
+                https_port: 443,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller
+            .set_remote_approval_config(true, RemoteApprovalMode::RemotePreferred)
+            .await
+            .unwrap();
+        controller.set_remote_approval_pin("9876").unwrap();
+        let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
+
+        let body: Value = client
+            .get(format!("{origin}/agent/v1/connection"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["provider"], "tailscale_serve");
+        assert_eq!(body["exposure"], "tailnet");
+        assert_eq!(body["tailnet_only"], true);
+        assert_eq!(body["https_port"], 443);
+        assert_eq!(body["remote_approval"]["enabled"], true);
+        assert_eq!(body["remote_approval"]["mode"], "remote_preferred");
+        assert_eq!(body["remote_approval"]["pin_configured"], true);
+        // 绝不泄露私密域名或隧道 ID
+        assert!(body.get("hostname").is_none());
+        assert!(body.get("tunnel_id").is_none());
+
+        // 切换为 Cloudflare 命名隧道（公网，无 https_port）
+        controller
+            .set_provider(ProviderSettings {
+                kind: ProviderKind::CloudflareNamed,
+                tunnel_id: "cf_secret_tunnel_id".into(),
+                hostname: "private.example.com".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
+        let body: Value = client
+            .get(format!("{origin}/agent/v1/connection"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["provider"], "cloudflare_named");
+        assert_eq!(body["exposure"], "public");
+        assert_eq!(body["tailnet_only"], false);
+        assert_eq!(body["https_port"], Value::Null);
+        let serialized = body.to_string();
+        assert!(!serialized.contains("cf_secret_tunnel_id"));
+        assert!(!serialized.contains("private.example.com"));
+
+        // 只读端点拒绝 POST
+        assert_eq!(
+            client
+                .post(format!("{origin}/agent/v1/connection"))
+                .bearer_auth(&issued.secret)
+                .json(&json!({"provider": "tailscale_serve"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
 
         controller.shutdown().await;
         drop(controller);

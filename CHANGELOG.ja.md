@@ -4,6 +4,25 @@
 
 このファイルは MuseLink の機能追加、セキュリティ強化、不具合修正を記録し、リポジトリのプッシュおよびリリースと同期して更新されます。
 
+## [v0.5.2] - 2026-12-05
+
+### 新機能
+- **バックグラウンド自動アップデート確認・3 OS ネイティブデスクトップ通知・トレイからの新バージョン直行**：メインウィンドウをシステムトレイに隠している間もバックグラウンドで更新を確認し、新バージョン検出時に Windows / macOS / Linux のネイティブ通知でお知らせします（同一起動セッション内の重複通知を抑えつつ、アプリ終了・再起動後の次回起動時には再度通知。「設定 → 一般」でオン／オフ可能）。トレイメニューの「新バージョン vX.Y.Z が利用可能」から更新詳細ダイアログを直接開けます。
+  - Rust 側の `updater.rs` にバックグラウンドチェッカー（起動 15 秒後に初回確認、成功後は 8 時間間隔、失敗時は 30 分後に再試行）を追加し、`tauri-plugin-notification` と `tray.rs` の動的トレイ項目（Linux AppIndicator のスレッド安全性のため表示切替時のみメインスレッドでメニュー再構築）を連携しました。
+  - `DesktopState` に `update_notifications_enabled`（既定オン）を追加して設定画面および 4 言語 UI へ反映し、`use-updater.ts` をバックエンドイベント購読へ移行して、通知やトレイクリック時にウィンドウを前面表示して「アプリ情報 → 更新詳細」へ直行するようにしました。
+- **読み取り専用接続姿勢エンドポイント `/agent/v1/connection`**：認証済みの Muse が現在のトンネル方式・公開範囲（`tailnet` / `public`）・HTTPS ポート・リモート承認／PIN 設定状況を読み取り専用で確認でき、セキュリティ設定の点検案内に活用できます。
+  - `core/api.rs` と `service.rs` に `GET /agent/v1/connection` を追加（Agent トークン認証のみ許可し、未認証・旧トークン・ヘルスプローブ資格情報は拒否）。`version`・`provider`・`exposure`・`tailnet_only`・`https_port`・`tunnel_enabled`・`desired_enabled`・`remote_approval`（`enabled` / `mode` / `pin_configured`）を返し、ホスト名・トンネル ID・ローカルパスは一切露出しません。4 言語の接続手順（`agent-setup.ts`）にも記載しました。
+
+### 不具合修正・改善
+- **Tailscale 1.106.4 以降で「Tailscale 設定構造が不明なため転送を変更しませんでした」と誤判定される不具合を修正**（[#23](https://github.com/Aenvo/MuseLink/issues/23) · [@pansy023](https://github.com/pansy023) 報告）：最新 Tailscale の `ServeConfig` トップレベルキーに対応して接続開始・切替時の誤ブロックを解消し、将来未知キーが現れた場合もトップレベルキー名のみを伏せ字安全に表示します。
+  - `tunnel.rs` で公式 `ServeConfig` の全 6 キー（`Web`・`TCP`・`AllowFunnel`・`Services`・`Foreground`・`ETag`）を認識し、`ETag` と `Services` を安全に許容するとともに `Foreground` 内のネスト設定を再帰的に検査して `https_port` 競合を検出します。未知キー検出時はドメインやパスを露出せずソート済みキー名のみ表示し、`i18n.tsx` / `messages.ts` の 4 言語診断と単体テストを追加しました。
+- **Tailscale Serve/Funnel 初回有効化時のタイムアウトを修正し HTTPS Certificates 事前確認を追加**（[#24](https://github.com/Aenvo/MuseLink/issues/24) · [@duyulo](https://github.com/duyulo) 報告）：新規 Serve/Funnel マッピング作成前に Tailnet の HTTPS Certificates 有効化状態を事前確認して分かりやすい対処手順を案内するとともに、初回証明書発行に備えて書き込み操作のタイムアウトを 90 秒へ延長し、タイムアウト時に該当サブコマンドを表示します。
+  - `tunnel.rs` で新規作成前に `tailscale status --json` の `BackendState == "Running"` および空でない `CertDomains` を検証（未設定時は `configuration_conflict` として無駄な再試行を停止）。`run_cli` を読み取り 15 秒・Cloudflare 書き込み 30 秒・Tailscale `serve`/`funnel` 書き込み 90 秒に分離し、トンネル ID・ホスト名・ローカルポートを露出しないサブコマンド名付きエラーと 4 言語診断・単体テストを追加しました。
+- **ログ画面の刷新・全画面コピー通知の統一・概要ページの冗長カード整理**：ログ画面の既定を「すべての種別」統合タイムラインとし、検索欄右側のツールチップ付きヘルスチェック折りたたみアイコン、トラブルシューティング向けの時間プリセット（全期間／5 分／15 分／1 時間／6 時間／今日／24 時間／7 日間）と日付またぎ時の月日表示、20／50／100 件ページネーション、「コマンド実行」「承認履歴」での承認・失効イベント一元表示、詳細ダイアログの右上コピーアイコンとアプリ全体のコピー完了トースト統一、さらにトークン作成・接続済み後の概要ページに残っていた冗長な案内カードの非表示化を行いました。
+  - バックエンド `core/api.rs` で `/agent/v1/health` と `/api/health?compact=1` の定常連続 200 の重複ディスク記録を抑制（状態変化・失敗・回復は必ず記録）し、フロントエンド `logs.tsx` / `log-export-dialog.tsx` に `all` / `approvals` 範囲、`アクセス` / `実行` / `承認` バッジ、連続 `health 200` 折りたたみ件数（`×N`）、および `/internal/approval-expired`（408）・期限付き自動承認・双方向承認結果の統一表示を追加しました。
+- **SignPath Windows コード署名のリリース CI ゲートと独立テストワークフローを追加**：`.github/workflows/release.yml` にリポジトリ変数で制御する SignPath Authenticode 署名と Tauri `.sig` 再署名手順を組み込み（正式証明書取得前は既定オフでリリースを阻害せず、本番リリースでの `test-signing` 使用も防止）、あわせてリリースを作成せずに `test-signing` を単独検証できる手動実行ワークフロー `.github/workflows/signpath-test.yml` を追加しました。
+  - SignPath 有効時は未署名の `MuseLink-<version>-windows-x64-setup.exe` のみを送信し、`Get-AuthenticodeSignature` と SHA256 変化を検証したうえで `tauri signer sign --app-version` により Minisign `.sig` を再生成してから `windows-assets` のアップロードとビルド来歴証明（Attestation）を行います。
+
 ## [v0.5.1] - 2026-12-04
 
 ### セキュリティ強化

@@ -17,10 +17,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Aenvo/MuseLink/releases/latest";
@@ -51,6 +52,12 @@ const MAX_CHANGELOG_BYTES: usize = 512 * 1024;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const PROGRESS_EMIT_STEP_BYTES: u64 = 64 * 1024;
 const PROGRESS_EVENT: &str = "update-progress";
+const UPDATE_STATUS_EVENT: &str = "update-status-changed";
+const UPDATE_OPEN_PROMPT_EVENT: &str = "update-open-prompt";
+pub const UPDATE_NOTIFICATION_ID: i32 = 2001;
+const BACKGROUND_INITIAL_DELAY: Duration = Duration::from_secs(15);
+const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(8 * 60 * 60);
+const BACKGROUND_RETRY_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -115,10 +122,33 @@ struct CachedChangelog {
     synced_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateStateSnapshot {
+    pub result: Option<UpdateCheckResult>,
+    pub open_prompt: bool,
+}
+
 #[derive(Default)]
 pub struct UpdaterRuntime {
     pending: Mutex<Option<Update>>,
     changelogs: Mutex<HashMap<&'static str, CachedChangelog>>,
+    latest_result: Mutex<Option<UpdateCheckResult>>,
+    /// 仅在当前进程驻留期间按版本号去重：防止后台周期复查对同一版本重复打扰；
+    /// 关闭程序或重启电脑后重新打开 MuseLink 时会清空并再次通过系统通知提醒。
+    notified_version: Mutex<Option<String>>,
+    pending_open_prompt: AtomicBool,
+    check_lock: tokio::sync::Mutex<()>,
+}
+
+impl UpdaterRuntime {
+    pub fn available_version(&self) -> Option<String> {
+        let guard = self.latest_result.lock().ok()?;
+        cached_available_version(guard.as_ref())
+    }
+
+    pub fn latest_result(&self) -> Option<UpdateCheckResult> {
+        self.latest_result.lock().ok().and_then(|g| g.clone())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,91 +565,255 @@ async fn check_static_manifest_from_endpoint(
     }
 }
 
+fn cached_available_version(result: Option<&UpdateCheckResult>) -> Option<String> {
+    result
+        .filter(|item| item.available)
+        .and_then(|item| item.version.as_deref())
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_owned)
+}
+
+fn should_notify_update<'a>(
+    notifications_enabled: bool,
+    last_notified: Option<&str>,
+    result: &'a UpdateCheckResult,
+) -> Option<&'a str> {
+    if !notifications_enabled || !result.available {
+        return None;
+    }
+    let version = result.version.as_deref()?.trim();
+    if version.is_empty() || last_notified == Some(version) {
+        return None;
+    }
+    Some(version)
+}
+
+fn update_notification_copy(
+    language: Language,
+    version: &str,
+    can_install_in_app: bool,
+) -> (String, String) {
+    let title = match language {
+        Language::Chinese => format!("Muse连接器发现新版本 v{version}"),
+        Language::English => format!("MuseLink v{version} available"),
+        Language::Japanese => format!("MuseLink 新バージョン v{version}"),
+        Language::Korean => format!("MuseLink 새 버전 v{version}"),
+    };
+    let body = if can_install_in_app {
+        language.text(
+            "点击托盘菜单或打开主窗口即可立即更新或查看更新详情。",
+            "Open MuseLink from the tray to install the update or view release notes.",
+            "トレイメニューまたはメインウィンドウから今すぐ更新またはリリースノートを確認できます。",
+            "트레이 메뉴 또는 메인 창에서 바로 업데이트하거나 상세 내용을 확인할 수 있습니다.",
+        )
+    } else {
+        language.text(
+            "点击托盘菜单或打开主窗口即可查看更新详情并前往下载。",
+            "Open MuseLink from the tray to view release notes and download.",
+            "トレイメニューまたはメインウィンドウからリリースノートとダウンロードページを開けます。",
+            "트레이 메뉴 또는 메인 창에서 업데이트 상세 내용을 확인하고 다운로드하세요.",
+        )
+    };
+    (title, body.to_owned())
+}
+
+fn send_update_notification(
+    app: &AppHandle,
+    language: Language,
+    version: &str,
+    can_install_in_app: bool,
+) {
+    let (title, body) = update_notification_copy(language, version, can_install_in_app);
+    let _ = app
+        .notification()
+        .builder()
+        .id(UPDATE_NOTIFICATION_ID)
+        .title(title)
+        .body(body)
+        .show();
+}
+
+pub fn open_update_prompt(app: &AppHandle) {
+    if let Some(runtime) = app.try_state::<UpdaterRuntime>() {
+        runtime.pending_open_prompt.store(true, Ordering::SeqCst);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = crate::tray::open_main(&handle);
+        let _ = handle.emit(UPDATE_OPEN_PROMPT_EVENT, ());
+    });
+}
+
+pub fn spawn_background_checker(app: AppHandle, state: Arc<ServiceController>) {
+    if state.profile.is_development() && !debug_auto_check_enabled() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let initial_delay = if debug_override().is_some() {
+            Duration::from_secs(3)
+        } else {
+            BACKGROUND_INITIAL_DELAY
+        };
+        tokio::time::sleep(initial_delay).await;
+        loop {
+            if state.exiting.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let runtime = app.state::<UpdaterRuntime>();
+            let outcome = run_update_check(&app, &state, runtime.inner(), true).await;
+            let wait = if outcome.is_ok() {
+                BACKGROUND_CHECK_INTERVAL
+            } else {
+                BACKGROUND_RETRY_INTERVAL
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
+}
+
+async fn run_update_check(
+    app: &AppHandle,
+    service: &Arc<ServiceController>,
+    runtime: &UpdaterRuntime,
+    notify_if_new: bool,
+) -> Result<UpdateCheckResult, String> {
+    let _guard = runtime.check_lock.lock().await;
+    let kind = install_kind(&service.profile);
+    let current_version = app.package_info().version.to_string();
+    // 便携版、Linux .deb/源码构建等形态不需要匹配特定平台安装器，直接读取同一份静态
+    // latest.json 比对语义化版本，确保新版本提醒与更新详情不漏报。
+    let result = if !kind.can_install_in_app() {
+        if let Ok(mut pending) = runtime.pending.lock() {
+            *pending = None;
+        }
+        check_static_manifest(current_version, kind, service.logs.as_ref()).await
+    } else {
+        let updater = build_updater(app)?;
+        match updater.check().await {
+            Ok(Some(update)) => {
+                let version = update.version.clone();
+                let notes = update.body.clone();
+                let date = update.date.map(|d| d.to_string());
+                if let Ok(mut pending) = runtime.pending.lock() {
+                    *pending = Some(update);
+                }
+                service
+                    .logs
+                    .runtime_entry("info", &format!("发现新版本 v{version}"));
+                Ok(UpdateCheckResult {
+                    configured: true,
+                    available: true,
+                    current_version,
+                    version: Some(version),
+                    notes,
+                    date,
+                    can_install_in_app: kind.can_install_in_app(),
+                    install_kind: kind.as_str().into(),
+                    releases_url: RELEASES_PAGE_URL.into(),
+                    message: None,
+                })
+            }
+            Ok(None) => {
+                if let Ok(mut pending) = runtime.pending.lock() {
+                    *pending = None;
+                }
+                Ok(UpdateCheckResult {
+                    configured: true,
+                    available: false,
+                    current_version,
+                    version: None,
+                    notes: None,
+                    date: None,
+                    can_install_in_app: kind.can_install_in_app(),
+                    install_kind: kind.as_str().into(),
+                    releases_url: RELEASES_PAGE_URL.into(),
+                    message: Some("当前已是最新版本".into()),
+                })
+            }
+            Err(UpdaterError::ReleaseNotFound) => {
+                if let Ok(mut pending) = runtime.pending.lock() {
+                    *pending = None;
+                }
+                service
+                    .logs
+                    .runtime_entry("info", "更新源尚无可用更新清单，按已是最新版本处理");
+                Ok(UpdateCheckResult {
+                    configured: true,
+                    available: false,
+                    current_version,
+                    version: None,
+                    notes: None,
+                    date: None,
+                    can_install_in_app: kind.can_install_in_app(),
+                    install_kind: kind.as_str().into(),
+                    releases_url: RELEASES_PAGE_URL.into(),
+                    message: Some("当前已是最新版本".into()),
+                })
+            }
+            Err(error) => {
+                service
+                    .logs
+                    .runtime_entry("warn", &format!("更新检查失败：{error}"));
+                Err(check_error_message(&error))
+            }
+        }
+    };
+
+    if let Ok(checked) = &result {
+        if let Ok(mut latest) = runtime.latest_result.lock() {
+            *latest = Some(checked.clone());
+        }
+        crate::tray::refresh(app);
+        let _ = app.emit(UPDATE_STATUS_EVENT, checked);
+        if notify_if_new {
+            let desktop = service.desktop_state();
+            let version_to_notify = runtime.notified_version.lock().ok().and_then(|mut seen| {
+                let target = should_notify_update(
+                    desktop.update_notifications_enabled,
+                    seen.as_deref(),
+                    checked,
+                )?
+                .to_owned();
+                *seen = Some(target.clone());
+                Some(target)
+            });
+            if let Some(version) = version_to_notify {
+                send_update_notification(
+                    app,
+                    desktop.language,
+                    &version,
+                    checked.can_install_in_app,
+                );
+            }
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub fn get_update_state(
+    consume_prompt: Option<bool>,
+    runtime: State<'_, UpdaterRuntime>,
+) -> UpdateStateSnapshot {
+    let open_prompt = if consume_prompt == Some(true) {
+        runtime.pending_open_prompt.swap(false, Ordering::SeqCst)
+    } else {
+        runtime.pending_open_prompt.load(Ordering::SeqCst)
+    };
+    UpdateStateSnapshot {
+        result: runtime.latest_result(),
+        open_prompt,
+    }
+}
+
 #[tauri::command]
 pub async fn check_updates(
     app: AppHandle,
     state: State<'_, Arc<ServiceController>>,
     runtime: State<'_, UpdaterRuntime>,
 ) -> Result<UpdateCheckResult, String> {
-    let kind = install_kind(&state.profile);
-    let current_version = app.package_info().version.to_string();
-    // 便携版、Linux .deb/源码构建等形态不需要匹配特定平台安装器，直接读取同一份静态
-    // latest.json 比对语义化版本，确保新版本提醒与更新详情不漏报。
-    if !kind.can_install_in_app() {
-        if let Ok(mut pending) = runtime.pending.lock() {
-            *pending = None;
-        }
-        return check_static_manifest(current_version, kind, state.logs.as_ref()).await;
-    }
-    let updater = build_updater(&app)?;
-    match updater.check().await {
-        Ok(Some(update)) => {
-            let version = update.version.clone();
-            let notes = update.body.clone();
-            let date = update.date.map(|d| d.to_string());
-            if let Ok(mut pending) = runtime.pending.lock() {
-                *pending = Some(update);
-            }
-            state
-                .logs
-                .runtime_entry("info", &format!("发现新版本 v{version}"));
-            Ok(UpdateCheckResult {
-                configured: true,
-                available: true,
-                current_version,
-                version: Some(version),
-                notes,
-                date,
-                can_install_in_app: kind.can_install_in_app(),
-                install_kind: kind.as_str().into(),
-                releases_url: RELEASES_PAGE_URL.into(),
-                message: None,
-            })
-        }
-        Ok(None) => {
-            if let Ok(mut pending) = runtime.pending.lock() {
-                *pending = None;
-            }
-            Ok(UpdateCheckResult {
-                configured: true,
-                available: false,
-                current_version,
-                version: None,
-                notes: None,
-                date: None,
-                can_install_in_app: kind.can_install_in_app(),
-                install_kind: kind.as_str().into(),
-                releases_url: RELEASES_PAGE_URL.into(),
-                message: Some("当前已是最新版本".into()),
-            })
-        }
-        Err(UpdaterError::ReleaseNotFound) => {
-            if let Ok(mut pending) = runtime.pending.lock() {
-                *pending = None;
-            }
-            state
-                .logs
-                .runtime_entry("info", "更新源尚无可用更新清单，按已是最新版本处理");
-            Ok(UpdateCheckResult {
-                configured: true,
-                available: false,
-                current_version,
-                version: None,
-                notes: None,
-                date: None,
-                can_install_in_app: kind.can_install_in_app(),
-                install_kind: kind.as_str().into(),
-                releases_url: RELEASES_PAGE_URL.into(),
-                message: Some("当前已是最新版本".into()),
-            })
-        }
-        Err(error) => {
-            state
-                .logs
-                .runtime_entry("warn", &format!("更新检查失败：{error}"));
-            Err(check_error_message(&error))
-        }
-    }
+    run_update_check(&app, state.inner(), runtime.inner(), false).await
 }
 
 #[tauri::command]
@@ -962,5 +1156,63 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_notification_deduplication_respects_toggle_and_version() {
+        let up_to_date = UpdateCheckResult {
+            configured: true,
+            available: false,
+            current_version: "0.5.1".into(),
+            version: None,
+            notes: None,
+            date: None,
+            can_install_in_app: true,
+            install_kind: "nsis".into(),
+            releases_url: RELEASES_PAGE_URL.into(),
+            message: None,
+        };
+        let v052 = UpdateCheckResult {
+            available: true,
+            version: Some("0.5.2".into()),
+            ..up_to_date.clone()
+        };
+        let v053 = UpdateCheckResult {
+            available: true,
+            version: Some("0.5.3".into()),
+            ..up_to_date.clone()
+        };
+
+        assert_eq!(should_notify_update(true, None, &up_to_date), None);
+        assert_eq!(should_notify_update(false, None, &v052), None);
+        assert_eq!(should_notify_update(true, None, &v052), Some("0.5.2"));
+        assert_eq!(should_notify_update(true, Some("0.5.2"), &v052), None);
+        assert_eq!(
+            should_notify_update(true, Some("0.5.2"), &v053),
+            Some("0.5.3")
+        );
+        // 模拟退出/关机后重新启动：新的 UpdaterRuntime 内存去重状态为空，下次打开会再次提醒。
+        let restarted_runtime = UpdaterRuntime::default();
+        let restarted_last = restarted_runtime.notified_version.lock().unwrap().clone();
+        assert_eq!(
+            should_notify_update(true, restarted_last.as_deref(), &v052),
+            Some("0.5.2")
+        );
+        assert_eq!(cached_available_version(Some(&up_to_date)), None);
+        assert_eq!(
+            cached_available_version(Some(&v052)).as_deref(),
+            Some("0.5.2")
+        );
+
+        for lang in [
+            Language::Chinese,
+            Language::English,
+            Language::Japanese,
+            Language::Korean,
+        ] {
+            let (title, body) = update_notification_copy(lang, "0.5.2", true);
+            assert!(title.contains("0.5.2"));
+            assert!(!body.is_empty());
+        }
     }
 }

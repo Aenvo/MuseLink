@@ -1,6 +1,7 @@
 import { useLanguage } from "@/lib/i18n";
 import { lazy, Suspense, useState } from "react";
 import { Check, Copy, Link2, Server, Globe, ShieldCheck, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -44,7 +45,7 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
   const timeLabel = (value: string | null) => value ? formatTime(value, language) : t("尚无记录");
   const errorRate = stats.completed ? `${(100 * stats.errors / stats.completed).toFixed(1)}%` : t("尚未统计");
   return <div className="page-stack">
-    {!s.initialized && s.file_access ? accessCard : null}
+    {!s.agent_ready && !s.initialized && s.file_access ? accessCard : null}
     {legacy?.needs_takeover && !development && legacy.migration_phase !== "active" ? <Notice title={t("检测到旧计划任务")}>
       <p>{t("接管前会保存原状态，先停止看门狗，再切换文件服务。旧任务保留，可按快照恢复。")}</p>
       <div className="flex flex-wrap gap-3"><Button size="sm" disabled={!!busy || !s.initialized} onClick={() => confirm({ title: t("接管旧文件服务？"), description: t("将保存当前任务状态，停用旧看门狗与文件服务，并由本程序接管。失败会尝试按快照恢复。"), action: t("确认接管"), execute: async () => (await run(t("正在接管旧服务"), "takeover_legacy", undefined, t("接管完成，仍需 Muse 实际读写验收"))).ok })}>{t("接管旧系统")}</Button></div>
@@ -61,9 +62,10 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
                 try {
                   await navigator.clipboard.writeText(s.status.url!);
                   setCopied(true);
+                  toast.success(t("连接地址已复制"));
                   setTimeout(() => setCopied(false), 1800);
                 } catch {
-                  bridge.setError(t("复制地址失败，请选择地址后手动复制。"));
+                  toast.error(t("复制地址失败，请选择地址后手动复制。"));
                 }
               }}
             >
@@ -110,9 +112,10 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
                         try {
                           await navigator.clipboard.writeText(approvalUrl);
                           setCopiedApproval(true);
+                          toast.success(t("远程审批地址已复制"));
                           setTimeout(() => setCopiedApproval(false), 1800);
                         } catch {
-                          bridge.setError(t("复制地址失败，请选择地址后手动复制。"));
+                          toast.error(t("复制地址失败，请选择地址后手动复制。"));
                         }
                       }}
                     >

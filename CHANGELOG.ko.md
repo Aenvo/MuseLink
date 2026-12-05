@@ -4,6 +4,25 @@
 
 이 변경 로그는 MuseLink의 기능 업데이트, 보안 강화 및 버그 수정을 기록하며, 저장소 푸시 및 릴리스와 함께 동기화됩니다.
 
+## [v0.5.2] - 2026-12-05
+
+### 추가됨
+- **백그라운드 자동 업데이트 확인, 3대 OS 네이티브 데스크톱 알림 및 트레이 새 버전 바로가기**: 메인 창이 시스템 트레이에 숨겨져 있어도 백그라운드에서 주기적으로 업데이트를 확인하며, 새 버전이 감지되면 Windows / macOS / Linux 네이티브 알림으로 알려 드립니다(단일 실행 세션 내 중복 알림은 억제하되, 앱 종료·재부팅 후 다음 실행 시 다시 알림. **설정 → 일반**에서 켜기/끄기 가능). 트레이 메뉴의 **새 버전 vX.Y.Z 사용 가능** 항목으로 업데이트 상세 모달을 바로 열 수 있습니다.
+  - Rust 백엔드 `updater.rs`에 백그라운드 확인 스케줄러(시작 15초 후 첫 확인, 성공 후 8시간 주기, 실패 시 30분 후 재시도)를 추가하고 `tauri-plugin-notification` 및 `tray.rs` 동적 트레이 메뉴 항목(Linux AppIndicator 스레드 안전을 위해 표시 상태 변경 시에만 메인 스레드에서 메뉴 재구성)을 연동했습니다.
+  - `DesktopState`에 `update_notifications_enabled`(기본 켜짐)를 추가해 설정 화면 및 4개 언어 UI에 반영했으며, `use-updater.ts`를 백엔드 이벤트 구독 구조로 전환해 알림 또는 트레이 항목 클릭 시 창을 앞으로 가져오고 **정보 → 업데이트 상세**로 바로 이동하도록 했습니다.
+- **읽기 전용 연결 상태 엔드포인트 `/agent/v1/connection`**: 인증된 Muse가 현재 터널 방식, 노출 범위(`tailnet` / `public`), HTTPS 포트, 원격 승인 및 PIN 설정 상태를 읽기 전용으로 조회해 보안 설정 점검 안내에 활용할 수 있습니다.
+  - `core/api.rs` 및 `service.rs`에 `GET /agent/v1/connection`을 추가했습니다(인증된 Agent 토큰만 허용하며 미인증·레거시 토큰·헬스 프로브 자격 증명은 거부). 호스트명·터널 ID·로컬 경로를 노출하지 않고 `version`, `provider`, `exposure`, `tailnet_only`, `https_port`, `tunnel_enabled`, `desired_enabled`, `remote_approval`(`enabled` / `mode` / `pin_configured`)만 반환하며 4개 언어 연결 안내(`agent-setup.ts`)에도 반영했습니다.
+
+### 수정 및 개선
+- **Tailscale 1.106.4 이상에서 「Tailscale 구성 구조를 알 수 없어 전달 설정을 변경하지 않았습니다」 오류가 발생하던 문제 수정**([#23](https://github.com/Aenvo/MuseLink/issues/23), [@pansy023](https://github.com/pansy023) 제보): 최신 Tailscale의 `ServeConfig` 최상위 키를 모두 인식해 연결 시작·전환 시 오탐 차단을 해소하고, 향후 알 수 없는 키가 등장해도 최상위 키 이름만 안전하게 표시합니다.
+  - `tunnel.rs`에서 공식 `ServeConfig` 최상위 6개 키(`Web`, `TCP`, `AllowFunnel`, `Services`, `Foreground`, `ETag`)를 모두 인식해 `ETag`와 `Services`를 안전하게 허용하고 `Foreground` 중첩 구성을 재귀 검사하여 `https_port` 충돌을 확인합니다. 알 수 없는 키 발생 시 도메인이나 경로를 노출하지 않고 정렬된 최상위 키 목록만 표시하며 `i18n.tsx` / `messages.ts` 4개 언어 진단 및 단위 테스트를 보완했습니다.
+- **Tailscale Serve/Funnel 최초 활성화 시 명령 시간 초과 수정 및 HTTPS Certificates 사전 확인 추가**([#24](https://github.com/Aenvo/MuseLink/issues/24), [@duyulo](https://github.com/duyulo) 제보): 새 Serve/Funnel 매핑을 만들기 전에 Tailnet의 HTTPS Certificates 활성화 여부를 먼저 확인해 명확한 해결 안내를 표시하고, 최초 TLS 인증서 발급에 맞춰 쓰기 명령 제한 시간을 90초로 늘리며 시간 초과 시 해당 하위 명령을 함께 표시합니다.
+  - `tunnel.rs`에서 새 매핑 생성 전 `tailscale status --json`의 `BackendState == "Running"` 및 비어 있지 않은 `CertDomains`를 검사(미설정 시 `configuration_conflict`로 불필요한 재시도 중지). `run_cli` 제한 시간을 조회 15초 / Cloudflare 쓰기 30초 / Tailscale `serve`·`funnel` 쓰기 90초로 분리하고 터널 ID·호스트명·로컬 포트를 노출하지 않는 하위 명령 포함 오류 메시지, 4개 언어 진단 및 단위 테스트를 추가했습니다.
+- **로그 페이지 전면 개선, 앱 전체 복사 알림 통일 및 개요 페이지 중복 카드 정리**: 로그 페이지의 기본 보기를 **모든 유형** 통합 타임라인으로 구성하고 검색창 오른쪽의 툴팁 지원 상태 확인 접기 아이콘, 장애 분석용 시간 프리셋(전체 기간 / 5분 / 15분 / 1시간 / 6시간 / 오늘 / 24시간 / 7일) 및 이전 날짜의 월/일 표시, 페이지당 20/50/100건 페이지네이션, **명령 실행**·**승인 기록**의 승인/만료 통합 표시, 상세 모달 우측 상단 복사 아이콘(자동 툴팁 방지) 및 GUI 전체 복사 성공 토스트 통일, 그리고 토큰 생성 및 연결 완료 후 개요 상단에 남아 있던 중복 안내 카드 제거를 반영했습니다.
+  - 백엔드 `core/api.rs`에서 `/agent/v1/health`와 `/api/health?compact=1`의 정상 연속 200 중복 디스크 기록을 억제(상태 전환·실패·복구는 항상 기록)하고, 프런트엔드 `logs.tsx` 및 `log-export-dialog.tsx`에 `all` / `approvals` 범위, `접근` / `런타임` / `승인` 출처 배지, 연속 `health 200` 접기 카운트(`×N`), `/internal/approval-expired`(408)·시간 제한 자동 승인·로컬/원격 승인 결정 통합 표시를 추가했습니다.
+- **SignPath Windows 코드 서명 릴리스 CI 게이트 및 독립 테스트 워크플로 추가**: `.github/workflows/release.yml`에 저장소 변수로 제어되는 SignPath Authenticode 서명 및 Tauri `.sig` 재서명 단계를 연동하고(정식 인증서 발급 전까지 기본 비활성화로 릴리스를 막지 않으며 프로덕션 릴리스에서 `test-signing` 사용 차단), 릴리스를 생성하지 않고 `test-signing`을 단독 검증할 수 있는 수동 실행 워크플로 `.github/workflows/signpath-test.yml`을 추가했습니다.
+  - SignPath가 활성화되면 미서명 `MuseLink-<version>-windows-x64-setup.exe`만 업로드해 서명 요청을 보내고, `Get-AuthenticodeSignature` 및 SHA256 변경을 검증한 뒤 `tauri signer sign --app-version`으로 Minisign `.sig`를 재생성한 다음 최종 `windows-assets` 업로드 및 빌드 출처 증명(Attestation)을 수행합니다.
+
 ## [v0.5.1] - 2026-12-04
 
 ### 보안 강화

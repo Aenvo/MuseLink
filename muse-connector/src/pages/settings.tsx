@@ -112,6 +112,18 @@ export default function Settings({
                 onCheckedChange={closeToTray => void run(t("正在保存窗口偏好"), "save_preferences", { closeToTray }, t("窗口偏好已保存"))}
               />
             </Field>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel htmlFor="update-notifications">{t("发现新版本时发送桌面通知")}</FieldLabel>
+                <FieldDescription>{t("后台自动检查到可用更新时，通过系统通知进行提醒。")}</FieldDescription>
+              </FieldContent>
+              <Switch
+                id="update-notifications"
+                checked={s.desktop.update_notifications_enabled ?? true}
+                disabled={!!busy}
+                onCheckedChange={updateNotificationsEnabled => void run(t("正在保存更新提醒偏好"), "save_preferences", { updateNotificationsEnabled }, t("更新提醒偏好已保存"))}
+              />
+            </Field>
           </FieldGroup>
         </CardContent>
       </Card>

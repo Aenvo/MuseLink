@@ -64,7 +64,8 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [changelogModal, setChangelogModal] = useState<"all" | "release" | null>(null);
   const [bannerNow, setBannerNow] = useState(() => Date.now());
-  const updater = useUpdater(s, bridge.windowVisible);
+  const openUpdatePromptRef = useRef<() => void>(() => {});
+  const updater = useUpdater(s, bridge.windowVisible, () => openUpdatePromptRef.current());
   const activeTimedGrants = s?.timed_grants ?? [];
   useEffect(() => {
     if (activeTimedGrants.length === 0) return;
@@ -166,6 +167,12 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     setVisited(previous => previous.has(next) ? previous : new Set(previous).add(next));
     setPage(next);
     setFocusRequest(target ? { page: next, target } : null);
+  };
+  openUpdatePromptRef.current = () => {
+    selectPage("about");
+    if (updater.phase !== "downloading" && updater.phase !== "verifying" && updater.phase !== "installing") {
+      setChangelogModal("release");
+    }
   };
   const navigate = (next: string, target?: string) => {
     if (next === page) {

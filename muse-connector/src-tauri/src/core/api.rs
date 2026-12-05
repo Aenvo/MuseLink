@@ -198,6 +198,7 @@ struct Inner {
     audit: Audit,
     options: ApiOptions,
     rate: Mutex<HashMap<String, (Instant, u64)>>,
+    health_probe_audit_states: Mutex<HashMap<(String, Option<String>), u16>>,
     stats: Stats,
     file_stats: Stats,
     file_jobs: Arc<Semaphore>,
@@ -234,6 +235,7 @@ impl ApiState {
                     audit,
                     options: ApiOptions::default(),
                     rate: Mutex::new(HashMap::new()),
+                    health_probe_audit_states: Mutex::new(HashMap::new()),
                     stats: Stats::default(),
                     file_stats: Stats::default(),
                     file_jobs: Arc::new(Semaphore::new(4)),
@@ -270,6 +272,7 @@ impl ApiState {
                     audit,
                     options,
                     rate: Mutex::new(HashMap::new()),
+                    health_probe_audit_states: Mutex::new(HashMap::new()),
                     stats: Stats::default(),
                     file_stats: Stats::default(),
                     file_jobs: Arc::new(Semaphore::new(4)),
@@ -309,6 +312,9 @@ impl ApiState {
     }
     pub fn stats(&self) -> &Stats {
         &self.inner.stats
+    }
+    pub(crate) fn clear_health_probe_audit_states(&self) {
+        self.inner.health_probe_audit_states.lock().unwrap().clear();
     }
     pub fn stats_snapshot(&self) -> Value {
         let mut value = self.stats().snapshot();
@@ -655,6 +661,35 @@ fn record_response(
     } else {
         (None, None)
     };
+    let is_compact_legacy_health = endpoint == "/api/health"
+        && parts
+            .uri
+            .query()
+            .is_some_and(|q| q.split('&').any(|pair| pair == "compact=1"));
+    let is_agent_health = endpoint == "/agent/v1/health";
+    if is_agent_health || is_compact_legacy_health {
+        let probe_key = if is_compact_legacy_health {
+            Some("__legacy_compact__".to_owned())
+        } else if token_id.is_some() {
+            token_id.clone()
+        } else if authed {
+            Some("__internal_probe__".to_owned())
+        } else {
+            None
+        };
+        let mut states = state.inner.health_probe_audit_states.lock().unwrap();
+        let key = (endpoint.to_string(), probe_key);
+        if code != 200 {
+            states.clear();
+        } else {
+            if states.len() >= 64 && !states.contains_key(&key) {
+                states.clear();
+            }
+            if states.insert(key, code) == Some(200) {
+                return;
+            }
+        }
+    }
     state.audit().record(&AuditEntry {
         ts: now_iso(),
         client: client_of(parts),
@@ -710,6 +745,7 @@ pub fn json_resp(code: u16, body: &impl Serialize) -> Response {
 pub fn router(state: ApiState) -> Router {
     let agent = Router::new()
         .route("/health", get(agent_health))
+        .route("/connection", get(agent_connection))
         .route("/roots", get(agent_roots))
         .route("/locations/desktop", get(agent_desktop))
         .route("/search", post(agent_search))
@@ -889,6 +925,43 @@ async fn agent_health(State(state): State<ApiState>, request: Request) -> Respon
 
 pub(crate) fn matches_agent_health(body: &Value) -> bool {
     body["ok"] == true && body["version"] == "1"
+}
+
+async fn agent_connection(State(state): State<ApiState>, request: Request) -> Response {
+    let controller = state.controller();
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        if state.agent_principal(auth_header(&parts)).is_none() {
+            return unauthorized_response(&state, &parts);
+        }
+        match controller {
+            Some(ctrl) => respond(
+                &state,
+                &parts,
+                200,
+                ctrl.agent_connection_posture(),
+                true,
+                None,
+                None,
+                None,
+            ),
+            None => respond(
+                &state,
+                &parts,
+                503,
+                json!({"error": "connection state unavailable"}),
+                true,
+                None,
+                None,
+                None,
+            ),
+        }
+    })
+    .await
 }
 
 async fn agent_roots(State(state): State<ApiState>, request: Request) -> Response {
@@ -4583,6 +4656,133 @@ mod tests {
         assert!(audit.contains("writer-all"));
         assert!(!audit.contains(&tok_a.secret));
         assert!(!audit.contains(&tok_b.secret));
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn agent_health_probe_audit_logs_state_changes_and_failures_without_repeating_steady_200s()
+     {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-health-dedup-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), home.join("files"))].into(),
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.save(policy, false).unwrap();
+        let agent_key = access.issue_agent_token(|_| {}).unwrap();
+
+        // 连续多次内部 probe 200 仅首条落盘；即使中间夹杂文件读请求也不重复落盘
+        for _ in 0..3 {
+            let (probe_secret, _guard) = access.begin_health_probe();
+            assert_eq!(
+                call(&e.app, "GET", "/agent/v1/health", Some(&probe_secret), "")
+                    .await
+                    .0,
+                200
+            );
+        }
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/roots", Some(&agent_key), "")
+                .await
+                .0,
+            200
+        );
+        let (probe_secret, _guard) = access.begin_health_probe();
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", Some(&probe_secret), "")
+                .await
+                .0,
+            200
+        );
+        // 外部 token 连续 200 也仅首次落盘；失败（401）必落盘且恢复 200 后重新落盘
+        for _ in 0..3 {
+            assert_eq!(
+                call(&e.app, "GET", "/agent/v1/health", Some(&agent_key), "")
+                    .await
+                    .0,
+                200
+            );
+        }
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", None, "").await.0,
+            401
+        );
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", Some(&agent_key), "")
+                .await
+                .0,
+            200
+        );
+
+        let entries: Vec<Value> = e
+            .state
+            .audit()
+            .recent(None, 1000)
+            .entries
+            .into_iter()
+            .map(|r| serde_json::from_str(&r.text).unwrap())
+            .collect();
+        let health_codes: Vec<(Option<String>, u64)> = entries
+            .iter()
+            .filter(|v| v["endpoint"] == "/agent/v1/health")
+            .map(|v| {
+                (
+                    v["token_id"].as_str().map(str::to_owned),
+                    v["code"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        // 预期：1 次内部 probe 200 + 1 次 token 初始 200 + 1 次未鉴权 401 + 1 次失败后恢复 token 200
+        assert_eq!(
+            health_codes
+                .iter()
+                .filter(|(id, c)| id.is_none() && *c == 200)
+                .count(),
+            1
+        );
+        assert_eq!(
+            health_codes
+                .iter()
+                .filter(|(id, c)| id.is_some() && *c == 200)
+                .count(),
+            2
+        );
+        assert_eq!(health_codes.iter().filter(|(_, c)| *c == 401).count(), 1);
+
+        // /agent/v1/connection 拒绝未鉴权请求与一次性 health_probe
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/connection", None, "")
+                .await
+                .0,
+            401
+        );
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/connection",
+                Some(&probe_secret),
+                ""
+            )
+            .await
+            .0,
+            401
+        );
 
         let _ = std::fs::remove_dir_all(home);
     }

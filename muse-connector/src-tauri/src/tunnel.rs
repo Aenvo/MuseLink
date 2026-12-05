@@ -218,12 +218,59 @@ fn parse_tailscale_json(
     })
 }
 
+const CLI_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const CLI_WRITE_TIMEOUT: Duration = Duration::from_secs(90);
+const CLI_CLOUDFLARE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn cli_timeout_for_args(args: &[&str]) -> Duration {
+    match args {
+        ["serve" | "funnel", second, ..] if *second != "status" => CLI_WRITE_TIMEOUT,
+        ["tunnel", "create" | "route", ..] => CLI_CLOUDFLARE_WRITE_TIMEOUT,
+        _ => CLI_READ_TIMEOUT,
+    }
+}
+
+fn summarize_cli_subcommand(args: &[&str]) -> String {
+    match args {
+        ["serve" | "funnel", rest @ ..] => {
+            let mut parts = vec![args[0]];
+            for arg in rest {
+                if *arg == "status"
+                    || *arg == "--json"
+                    || *arg == "--bg"
+                    || *arg == "off"
+                    || arg.starts_with("--https=")
+                {
+                    parts.push(arg);
+                }
+            }
+            parts.join(" ")
+        }
+        ["status", "--json"] => "status --json".into(),
+        ["tunnel", "route", "dns", ..] => "tunnel route dns".into(),
+        ["tunnel", sub, ..] => format!("tunnel {sub}"),
+        [first, ..] => (*first).to_string(),
+        [] => String::new(),
+    }
+}
+
+fn format_cli_timeout_error(args: &[&str], timeout: Duration) -> String {
+    let subcommand = summarize_cli_subcommand(args);
+    let secs = timeout.as_secs();
+    if subcommand.is_empty() {
+        format!("命令超时（等待 {secs} 秒），子进程已取消")
+    } else {
+        format!("命令超时（{subcommand}，等待 {secs} 秒），子进程已取消")
+    }
+}
+
 pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = command(exe);
     cmd.args(args);
-    let out = tokio::time::timeout(Duration::from_secs(12), cmd.output())
+    let timeout = cli_timeout_for_args(args);
+    let out = tokio::time::timeout(timeout, cmd.output())
         .await
-        .map_err(|_| "命令超时，子进程已取消".to_string())?
+        .map_err(|_| format_cli_timeout_error(args, timeout))?
         .map_err(|e| format!("工具启动失败：{}", e.kind()))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -416,23 +463,23 @@ impl TunnelManager {
             .ok_or("未检测到 Tailscale，请先安装并登录")?;
         run_cli(&exe, args).await
     }
+    async fn tailscale_exe_for_diagnostics(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if self.test_cli.is_some() {
+            return None;
+        }
+        discover_executable(&exe_file_name("tailscale"))
+    }
     async fn mapping_status(&self, mode: &str) -> Result<Value, String> {
-        let exe = {
-            #[cfg(test)]
-            {
-                if self.test_cli.is_some() {
-                    None
-                } else {
-                    discover_executable(&exe_file_name("tailscale"))
-                }
-            }
-            #[cfg(not(test))]
-            {
-                discover_executable(&exe_file_name("tailscale"))
-            }
-        };
+        let exe = self.tailscale_exe_for_diagnostics().await;
         let raw = self.tailscale_cli(&[mode, "status", "--json"]).await?;
         parse_tailscale_json(exe.as_deref(), &raw, "无法解析 Tailscale 配置，未改变入口")
+    }
+    async fn verify_tailscale_https_ready(&self) -> Result<(), String> {
+        let exe = self.tailscale_exe_for_diagnostics().await;
+        let raw = self.tailscale_cli(&["status", "--json"]).await?;
+        let node = parse_tailscale_json(exe.as_deref(), &raw, "节点状态解析失败")?;
+        check_tailscale_https_ready(&node)
     }
     fn forget_owner(&self) -> Result<(), String> {
         match std::fs::remove_file(self.owner_path()) {
@@ -472,6 +519,9 @@ impl TunnelManager {
                         self.usage = TunnelUse::Borrowed;
                     }
                 } else {
+                    self.verify_tailscale_https_ready()
+                        .await
+                        .inspect_err(|_| self.configuration_conflict = true)?;
                     self.usage = TunnelUse::Idle;
                     self.remember(settings, port, None)?;
                     let flag = format!("--https={https_port}");
@@ -710,6 +760,29 @@ impl TunnelManager {
                 )
             })
     }
+}
+
+fn check_tailscale_https_ready(node: &Value) -> Result<(), String> {
+    if let Some(state) = node.get("BackendState").and_then(Value::as_str)
+        && state != "Running"
+    {
+        return Err("Tailscale 尚未登录或未运行，请先在 Tailscale 客户端完成登录后重试".into());
+    }
+    let has_cert_domain = node
+        .get("CertDomains")
+        .and_then(Value::as_array)
+        .is_some_and(|domains| {
+            domains
+                .iter()
+                .any(|entry| entry.as_str().is_some_and(|d| !d.trim().is_empty()))
+        });
+    if !has_cert_domain {
+        return Err(
+            "Tailnet 尚未启用 HTTPS Certificates，无法为 Serve/Funnel 签发证书；请先在 Tailscale 管理控制台 DNS 页面开启 HTTPS Certificates 后重试"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 // Keep the whole selected listener, including host names and handler options. Other
@@ -971,26 +1044,64 @@ fn has_funnel_enabled_on_port(cfg: &Value, https_port: u16) -> bool {
             .any(|(host, enabled)| host_matches_https_port(host, https_port) && *enabled == true)
     })
 }
+const KNOWN_SERVE_CONFIG_KEYS: &[&str] = &[
+    "Web",
+    "TCP",
+    "AllowFunnel",
+    "Services",
+    "Foreground",
+    "ETag",
+];
+
 pub(crate) fn ensure_exclusive_mapping(
     cfg: &Value,
     port: u16,
     https_port: u16,
 ) -> Result<(), String> {
-    let object = cfg
-        .as_object()
-        .ok_or("Tailscale 返回了未知结构，未改变转发")?;
-    if !object.is_empty()
-        && !["Web", "TCP", "AllowFunnel"]
-            .iter()
-            .any(|key| object.contains_key(*key))
-    {
-        return Err("Tailscale 配置结构未知，未改变转发".into());
+    ensure_exclusive_mapping_inner(cfg, port, https_port, 0)
+}
+
+fn ensure_exclusive_mapping_inner(
+    cfg: &Value,
+    port: u16,
+    https_port: u16,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 4 {
+        return Err("Tailscale 路由结构无效".into());
     }
-    if ["Web", "TCP", "AllowFunnel"].iter().any(|key| {
-        object
-            .get(*key)
-            .is_some_and(|v| !v.is_null() && !v.is_object())
-    }) {
+    let object = cfg.as_object().ok_or_else(|| {
+        if depth == 0 {
+            "Tailscale 返回了未知结构，未改变转发".to_string()
+        } else {
+            "Tailscale 路由结构无效".to_string()
+        }
+    })?;
+    if object
+        .keys()
+        .any(|key| !KNOWN_SERVE_CONFIG_KEYS.contains(&key.as_str()))
+    {
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        return Err(format!(
+            "Tailscale 配置结构未知（顶层键：{}），未改变转发",
+            keys.join(", ")
+        ));
+    }
+    if ["Web", "TCP", "AllowFunnel", "Services", "Foreground"]
+        .iter()
+        .any(|key| {
+            object
+                .get(*key)
+                .is_some_and(|v| !v.is_null() && !v.is_object())
+        })
+    {
+        return Err("Tailscale 路由结构无效".into());
+    }
+    if object
+        .get("ETag")
+        .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
         return Err("Tailscale 路由结构无效".into());
     }
     if let Some(web) = cfg["Web"].as_object() {
@@ -1014,6 +1125,14 @@ pub(crate) fn ensure_exclusive_mapping(
     let tcp_port = https_port.to_string();
     if cfg["TCP"][&tcp_port].get("TCPForward").is_some() {
         return Err(format!("HTTPS 端口 {https_port} 正被其他 TCP 转发使用"));
+    }
+    if let Some(foreground) = object.get("Foreground").and_then(Value::as_object) {
+        for sub_cfg in foreground.values() {
+            if sub_cfg.is_null() {
+                continue;
+            }
+            ensure_exclusive_mapping_inner(sub_cfg, port, https_port, depth + 1)?;
+        }
     }
     Ok(())
 }
@@ -1071,8 +1190,16 @@ mod tests {
                 let mut m = TunnelManager::new(profile.clone());
                 let (cfg, writes, manual) = (cfg.clone(), writes.clone(), manual.clone());
                 m.test_cli = Some(Box::new(move |args| {
+                    if args == ["status", "--json"] {
+                        return Ok(json!({
+                            "BackendState": "Running",
+                            "Self": { "Online": true },
+                            "CertDomains": ["test.ts.net"]
+                        })
+                        .to_string());
+                    }
                     let mut cfg = cfg.lock().unwrap();
-                    if args[1] == "status" {
+                    if args.get(1) == Some(&"status") {
                         return Ok(cfg.to_string());
                     }
                     writes.lock().unwrap().push(args.join(" "));
@@ -1414,6 +1541,128 @@ exec /bin/sleep 15
     }
 
     #[test]
+    fn cli_timeouts_and_redacted_timeout_messages() {
+        assert_eq!(
+            cli_timeout_for_args(&["status", "--json"]),
+            CLI_READ_TIMEOUT
+        );
+        assert_eq!(
+            cli_timeout_for_args(&["serve", "status", "--json"]),
+            CLI_READ_TIMEOUT
+        );
+        assert_eq!(
+            cli_timeout_for_args(&["funnel", "status", "--json"]),
+            CLI_READ_TIMEOUT
+        );
+        assert_eq!(
+            cli_timeout_for_args(&["serve", "--bg", "--https=8443", "18790"]),
+            CLI_WRITE_TIMEOUT
+        );
+        assert_eq!(
+            cli_timeout_for_args(&["funnel", "--https=443", "off"]),
+            CLI_WRITE_TIMEOUT
+        );
+        assert_eq!(
+            cli_timeout_for_args(&["tunnel", "route", "dns", "my-secret-id", "priv.example.com"]),
+            CLI_CLOUDFLARE_WRITE_TIMEOUT
+        );
+
+        let serve_msg = format_cli_timeout_error(
+            &["serve", "--bg", "--https=8443", "18790"],
+            CLI_WRITE_TIMEOUT,
+        );
+        assert_eq!(
+            serve_msg,
+            "命令超时（serve --bg --https=8443，等待 90 秒），子进程已取消"
+        );
+        assert!(!serve_msg.contains("18790"));
+
+        let cf_msg = format_cli_timeout_error(
+            &["tunnel", "route", "dns", "my-secret-id", "priv.example.com"],
+            CLI_CLOUDFLARE_WRITE_TIMEOUT,
+        );
+        assert_eq!(
+            cf_msg,
+            "命令超时（tunnel route dns，等待 30 秒），子进程已取消"
+        );
+        assert!(!cf_msg.contains("my-secret-id"));
+        assert!(!cf_msg.contains("priv.example.com"));
+    }
+
+    #[tokio::test]
+    async fn tailscale_https_preflight_requires_running_backend_and_cert_domains() {
+        assert!(
+            check_tailscale_https_ready(&json!({
+                "BackendState": "NeedsLogin",
+                "CertDomains": ["test.ts.net"]
+            }))
+            .unwrap_err()
+            .contains("尚未登录或未运行")
+        );
+        assert!(
+            check_tailscale_https_ready(&json!({
+                "BackendState": "Running",
+                "CertDomains": []
+            }))
+            .unwrap_err()
+            .contains("HTTPS Certificates")
+        );
+        assert!(
+            check_tailscale_https_ready(&json!({
+                "BackendState": "Running",
+                "CertDomains": null
+            }))
+            .unwrap_err()
+            .contains("HTTPS Certificates")
+        );
+        assert!(
+            check_tailscale_https_ready(&json!({
+                "BackendState": "Running",
+                "CertDomains": ["host.tailnet.ts.net"]
+            }))
+            .is_ok()
+        );
+
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+        let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let writes_clone = writes.clone();
+        let mut manager = TunnelManager::new(profile.clone());
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": []
+                })
+                .to_string());
+            }
+            if args.get(1) == Some(&"status") {
+                return Ok(json!({}).to_string());
+            }
+            writes_clone.lock().unwrap().push(args.join(" "));
+            Ok(String::new())
+        }));
+        let settings = ProviderSettings {
+            kind: ProviderKind::TailscaleServe,
+            https_port: 8443,
+            ..Default::default()
+        };
+        let err = manager.start(&settings, 18790).await.unwrap_err();
+        assert!(
+            err.contains("HTTPS Certificates"),
+            "unexpected error: {err}"
+        );
+        assert!(manager.configuration_conflict);
+        assert!(writes.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&profile.home);
+    }
+
+    #[test]
     fn cli_error_summary_preserves_multiline_authorization_url_and_json_diagnostics() {
         let stderr = "Funnel is not enabled on your tailnet.\nTo enable, visit:\nhttps://login.tailscale.com/f/funnel?node=abc\nextra ignored line";
         let summary = summarize_cli_error(stderr, "");
@@ -1436,5 +1685,141 @@ exec /bin/sleep 15
 
         let empty_err = parse_tailscale_json(None, "   ", "节点状态解析失败").unwrap_err();
         assert!(empty_err.contains("空输出"));
+    }
+
+    #[tokio::test]
+    async fn serve_config_handles_tailscale_1_106_plus_keys_and_redacts_unknown_error_details() {
+        // 1) 空配置仅含 ETag（Tailscale 1.106.4+ 常见输出）应安全放行
+        let etag_only = json!({"ETag": "\"0-abc\""});
+        assert!(ensure_exclusive_mapping(&etag_only, 18790, 443).is_ok());
+        assert_eq!(
+            matching_mapping(&etag_only, 18790, 443, true).unwrap(),
+            None
+        );
+
+        // 2) Services（Tailscale Services 独立对象）与可空键应安全放行，不与本机端口冲突
+        let with_services = json!({
+            "ETag": "\"1-def\"",
+            "TCP": null,
+            "Web": null,
+            "AllowFunnel": null,
+            "Foreground": null,
+            "Services": {
+                "svc:internal-web": {
+                    "TCP": {"443": {"HTTPS": true}},
+                    "Web": {"internal-web.tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}
+                }
+            }
+        });
+        assert!(ensure_exclusive_mapping(&with_services, 18790, 443).is_ok());
+
+        // 3) Foreground 嵌套子配置递归检查目标 https_port 冲突；不同端口放行，同端口他应用拒绝
+        let fg_other_port = json!({
+            "ETag": "\"2-ghi\"",
+            "Foreground": {
+                "session-a": {
+                    "TCP": {"443": {"HTTPS": true}},
+                    "Web": {"node.tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}
+                }
+            }
+        });
+        assert!(ensure_exclusive_mapping(&fg_other_port, 18790, 8443).is_ok());
+        let fg_conflict = ensure_exclusive_mapping(&fg_other_port, 18790, 443).unwrap_err();
+        assert!(fg_conflict.contains("443"));
+
+        let fg_tcp_conflict = json!({
+            "Foreground": {
+                "session-b": {
+                    "TCP": {"8443": {"TCPForward": "127.0.0.1:2222"}}
+                }
+            }
+        });
+        assert!(ensure_exclusive_mapping(&fg_tcp_conflict, 18790, 8443).is_err());
+        assert!(ensure_exclusive_mapping(&fg_tcp_conflict, 18790, 443).is_ok());
+
+        // 4) 非法字段类型应拒绝
+        assert!(ensure_exclusive_mapping(&json!({"ETag": 123}), 18790, 443).is_err());
+        assert!(ensure_exclusive_mapping(&json!({"Services": []}), 18790, 443).is_err());
+        assert!(ensure_exclusive_mapping(&json!({"Foreground": "bad"}), 18790, 443).is_err());
+        assert!(ensure_exclusive_mapping(&json!({"Foreground": {"s": 123}}), 18790, 443).is_err());
+
+        // 5) 未来未知顶层键报错仅输出顶层键名列表，绝不泄露域名/路径
+        let future_cfg = json!({
+            "ETag": "\"3-jkl\"",
+            "Web": {
+                "private-node.secret.ts.net:443": {
+                    "Handlers": {
+                        "/secret-endpoint": {"Proxy": "http://127.0.0.1:18790"}
+                    }
+                }
+            },
+            "FutureIngress": {
+                "another-secret.ts.net:443": {"Path": "/vault"}
+            }
+        });
+        let err = ensure_exclusive_mapping(&future_cfg, 18790, 443).unwrap_err();
+        assert!(err.contains("ETag"));
+        assert!(err.contains("FutureIngress"));
+        assert!(err.contains("Web"));
+        assert!(!err.contains("private-node.secret.ts.net"));
+        assert!(!err.contains("another-secret.ts.net"));
+        assert!(!err.contains("/secret-endpoint"));
+        assert!(!err.contains("/vault"));
+
+        // 6) 完整 start -> observe -> stop 流程：ETag 变化与 Services 存在时仍可识别与撤销自有映射
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+        let settings = ProviderSettings {
+            kind: ProviderKind::Tailscale,
+            https_port: 443,
+            ..Default::default()
+        };
+        let cfg = Arc::new(Mutex::new(json!({
+            "ETag": "\"v1\"",
+            "Services": {"svc:demo": {"TCP": {"443": {"HTTPS": true}}}}
+        })));
+        let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut manager = TunnelManager::new(profile.clone());
+        let (cfg_ref, writes_ref) = (cfg.clone(), writes.clone());
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": ["node.tailnet.ts.net"]
+                })
+                .to_string());
+            }
+            let mut state = cfg_ref.lock().unwrap();
+            if args.get(1) == Some(&"status") {
+                return Ok(state.to_string());
+            }
+            writes_ref.lock().unwrap().push(args.join(" "));
+            if args.contains(&"off") {
+                *state = json!({"ETag": "\"v3\"", "Services": {"svc:demo": {"TCP": {"443": {"HTTPS": true}}}}});
+            } else {
+                *state = json!({
+                    "ETag": "\"v2\"",
+                    "Services": {"svc:demo": {"TCP": {"443": {"HTTPS": true}}}},
+                    "TCP": {"443": {"HTTPS": true}},
+                    "Web": {"node.tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:18790"}}}},
+                    "AllowFunnel": {"node.tailnet.ts.net:443": true}
+                });
+            }
+            Ok(String::new())
+        }));
+        let obs = manager.start(&settings, 18790).await.unwrap();
+        assert!(obs.configured);
+        assert_eq!(obs.url.as_deref(), Some("https://node.tailnet.ts.net"));
+        assert!(manager.is_owned());
+        // 即使 ETag 再次变化，Owner.mapping 不含 ETag，仍能确认归属并关闭映射
+        cfg.lock().unwrap()["ETag"] = json!("\"v2-updated\"");
+        assert_eq!(manager.stop().await.unwrap(), TunnelStopOutcome::Stopped);
+        assert_eq!(writes.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(profile.home).unwrap();
     }
 }

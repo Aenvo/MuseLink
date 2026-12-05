@@ -2,7 +2,8 @@ import { useLanguage } from "@/lib/i18n";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ScrollText, Copy, Check, Pause, Play, Search } from "lucide-react";
+import { ScrollText, Copy, Check, Pause, Play, Search, FoldVertical, UnfoldVertical, ChevronLeft, ChevronRight, Upload } from "lucide-react";
+import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,15 +14,36 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Notice } from "@/components/feedback";
-import { fileEndpoints, filterLogRows, parseLog, type LogKind, type LogScope, type ParsedLog } from "@/components/log-export-dialog";
+import LogExportDialog, {
+  filterLogRows,
+  isApprovalEntry,
+  isSteadyHealthProbe,
+  matchesLogScope,
+  mergeCombinedLogs,
+  parseLog,
+  type LogKind,
+  type LogScope,
+  type ParsedLog,
+} from "@/components/log-export-dialog";
 import { formatTime, type BridgeModel, type LogRecord, type LogBatch } from "@/lib/use-bridge";
 
 const kinds = ["audit", "runtime"] as const;
 const logLimit = 1000;
 const clock = { en: logClock("en"), "zh-CN": logClock("zh-CN"), ja: logClock("ja"), ko: logClock("ko") };
+const dateClock = { en: logDateClock("en"), "zh-CN": logDateClock("zh-CN"), ja: logDateClock("ja"), ko: logDateClock("ko") };
 
 function logClock(language: string) {
   return new Intl.DateTimeFormat(language, { hour: "numeric", minute: "numeric", second: "numeric", hour12: false });
+}
+
+function logDateClock(language: string) {
+  return new Intl.DateTimeFormat(language, { month: "2-digit", day: "2-digit", hour: "numeric", minute: "numeric", second: "numeric", hour12: false });
+}
+
+function startOfTodayMs(nowMs = Date.now()) {
+  const start = new Date(nowMs);
+  start.setHours(0, 0, 0, 0);
+  return start.getTime();
 }
 
 type LogEntries = Record<LogKind, ParsedLog[]>;
@@ -114,18 +136,84 @@ function useLogFeed(active: boolean) {
   return { records, error };
 }
 
-const LogTableRow = memo(function LogTableRow({ entry, show }: { entry: ParsedLog; show: (entry: ParsedLog, trigger: HTMLButtonElement) => void }) {
+type DisplayLogRow = {
+  key: string;
+  entry: ParsedLog;
+  foldedHealthCount: number;
+};
+
+function formatDisplaySummary(entry: ParsedLog, foldedHealthCount: number, t: ReturnType<typeof useLanguage>["t"]) {
+  if (foldedHealthCount > 0) {
+    const endpoint = String(entry.object?.endpoint ?? "/agent/v1/health");
+    return foldedHealthCount > 1
+      ? t("{0} · 常规健康探测正常（已折叠 {1} 次）", endpoint, foldedHealthCount)
+      : t("{0} · 常规健康探测正常", endpoint);
+  }
+  const endpoint = String(entry.object?.endpoint ?? "");
+  if (endpoint === "/internal/approval-expired") {
+    const root = entry.object?.root ? String(entry.object.root) : "";
+    const detail = entry.object?.path ? String(entry.object.path) : "";
+    const token = entry.object?.token_name ? `[${String(entry.object.token_name)}] ` : "";
+    return `${token}${t("命令审批已超时")} ${[root, detail].filter(Boolean).join(" ")}`.trim();
+  }
+  if (endpoint === "/internal/timed-grant") {
+    const token = entry.object?.token_name ? `[${String(entry.object.token_name)}] ` : "";
+    const detail = entry.object?.path ? String(entry.object.path) : "";
+    return `${token}${t("限时免审批变更")} ${detail}`.trim();
+  }
+  if (endpoint.startsWith("/approval/api/approvals/decide")) {
+    const detail = entry.object?.path ? String(entry.object.path) : "";
+    const actor = entry.object?.actor ? ` (${String(entry.object.actor)})` : "";
+    return `${t("远程命令审批")} ${detail}${actor}`.trim();
+  }
+  return entry.summary;
+}
+
+function sourceBadgeLabel(entry: ParsedLog, t: ReturnType<typeof useLanguage>["t"]) {
+  if (entry.record.kind === "runtime") return t("运行");
+  if (isApprovalEntry(entry)) return t("审批");
+  return t("访问");
+}
+
+const LogTableRow = memo(function LogTableRow({
+  row,
+  showScopeTag,
+  todayStartMs,
+  show,
+}: {
+  row: DisplayLogRow;
+  showScopeTag: boolean;
+  todayStartMs: number;
+  show: (entry: ParsedLog, trigger: HTMLButtonElement) => void;
+}) {
   const { language, t } = useLanguage();
+  const { entry, foldedHealthCount } = row;
+  const text = formatDisplaySummary(entry, foldedHealthCount, t);
+  const formattedTime = entry.time && Number.isFinite(entry.timeMs)
+    ? (entry.timeMs >= todayStartMs ? clock[language].format(entry.timeMs) : dateClock[language].format(entry.timeMs))
+    : "—";
   return (
     <TableRow className="log-row">
-      <TableCell className="text-sm tabular-nums">{entry.time && Number.isFinite(entry.timeMs) ? clock[language].format(entry.timeMs) : "—"}</TableCell>
+      <TableCell className="whitespace-nowrap text-sm tabular-nums">{formattedTime}</TableCell>
       <TableCell className="max-w-72 text-sm">
-        <Tooltip>
-          <TooltipTrigger asChild><span className="block truncate">{entry.summary}</span></TooltipTrigger>
-          <TooltipContent className="max-w-sm break-all">{entry.summary}</TooltipContent>
-        </Tooltip>
+        <div className="flex min-w-0 items-center gap-2">
+          {showScopeTag ? (
+            <Badge variant={entry.record.kind === "runtime" ? "secondary" : "outline"} className="shrink-0 text-[11px]">
+              {sourceBadgeLabel(entry, t)}
+            </Badge>
+          ) : null}
+          <Tooltip>
+            <TooltipTrigger asChild><span className="min-w-0 flex-1 truncate">{text}</span></TooltipTrigger>
+            <TooltipContent className="max-w-sm break-all">{text}</TooltipContent>
+          </Tooltip>
+        </div>
       </TableCell>
-      <TableCell><Badge variant="outline">{entry.code}</Badge></TableCell>
+      <TableCell>
+        <div className="flex items-center gap-1.5">
+          <Badge variant="outline">{entry.code}</Badge>
+          {foldedHealthCount > 1 ? <Badge variant="secondary">×{foldedHealthCount}</Badge> : null}
+        </div>
+      </TableCell>
       <TableCell><Button variant="ghost" size="sm" onClick={event => show(entry, event.currentTarget)} aria-label={t("查看日志 {0} 详情", entry.record.seq)}>{t("详情")}</Button></TableCell>
     </TableRow>
   );
@@ -138,25 +226,91 @@ export default function Logs({ bridge, selected }: { bridge: BridgeModel; select
 
 function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeof useLogFeed> }) {
   const { language, t } = useLanguage();
-  const [scope, setScope] = useState<LogScope>("files");
-  const kind: LogKind = scope === "runtime" ? "runtime" : "audit";
+  const [scope, setScope] = useState<LogScope>("all");
+  const [collapseHealth, setCollapseHealth] = useState(true);
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query.toLocaleLowerCase());
   const [resultFilter, setResultFilter] = useState("all");
   const [windowMinutes, setWindowMinutes] = useState("all");
-  const [frozen, setFrozen] = useState<ParsedLog[] | null>(null);
+  const [frozen, setFrozen] = useState<LogEntries | null>(null);
   const [detail, setDetail] = useState<ParsedLog | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [limit, setLimit] = useState(200);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const detailTrigger = useRef<HTMLButtonElement | null>(null);
+  const closeDetailButton = useRef<HTMLButtonElement | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const source = frozen ?? feed.records[kind];
-  const rows = useMemo(
-    () => filterLogRows(source, scope, search, windowMinutes, resultFilter, Date.now()).reverse(),
-    [source, scope, search, windowMinutes, resultFilter],
-  );
-  const newCount = frozen ? feed.records[kind].filter(entry => entry.record.seq > (frozen[frozen.length - 1]?.record.seq ?? 0) && (scope === "files" ? fileEndpoints.has(String(entry.object?.endpoint)) : scope === "exec" ? String(entry.object?.endpoint ?? "").startsWith("/agent/v1/exec") : true)).length : 0;
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  useEffect(() => {
+    setPage(1);
+  }, [scope, search, windowMinutes, resultFilter, collapseHealth, pageSize]);
+  const activeRecords = frozen ?? feed.records;
+  const source = useMemo(() => {
+    if (scope === "all") return mergeCombinedLogs(activeRecords.audit, activeRecords.runtime);
+    if (scope === "runtime") return activeRecords.runtime;
+    return activeRecords.audit;
+  }, [activeRecords, scope]);
+  const rows = useMemo<DisplayLogRow[]>(() => {
+    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, Date.now()).reverse();
+    const shouldFoldHealth = collapseHealth && (scope === "all" || scope === "audit");
+    if (!shouldFoldHealth) {
+      return filtered.map(entry => ({
+        key: `${entry.record.kind}:${entry.record.seq}`,
+        entry,
+        foldedHealthCount: 0,
+      }));
+    }
+    const grouped: DisplayLogRow[] = [];
+    for (const entry of filtered) {
+      if (isSteadyHealthProbe(entry)) {
+        const last = grouped[grouped.length - 1];
+        if (last && last.foldedHealthCount > 0) {
+          last.foldedHealthCount += 1;
+        } else {
+          grouped.push({
+            key: `health:${entry.record.kind}:${entry.record.seq}`,
+            entry,
+            foldedHealthCount: 1,
+          });
+        }
+      } else {
+        grouped.push({
+          key: `${entry.record.kind}:${entry.record.seq}`,
+          entry,
+          foldedHealthCount: 0,
+        });
+      }
+    }
+    return grouped;
+  }, [source, scope, search, windowMinutes, resultFilter, collapseHealth]);
+  const newCount = useMemo(() => {
+    if (!frozen) return 0;
+    const countKind = (kind: LogKind) => {
+      const lastSeq = frozen[kind][frozen[kind].length - 1]?.record.seq ?? 0;
+      return feed.records[kind].filter(entry => entry.record.seq > lastSeq && matchesLogScope(entry, scope)).length;
+    };
+    if (scope === "all") return countKind("audit") + countKind("runtime");
+    if (scope === "runtime") return countKind("runtime");
+    return countKind("audit");
+  }, [frozen, feed.records, scope]);
   const show = useCallback((entry: ParsedLog, trigger: HTMLButtonElement) => { detailTrigger.current = trigger; setDetail(entry); }, []);
+  const showHealthToggle = scope === "all" || scope === "audit";
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pagedRows = useMemo(
+    () => rows.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [rows, currentPage, pageSize],
+  );
+  const todayStartMs = startOfTodayMs();
+
+  const healthToggleLabel = collapseHealth
+    ? t("已折叠连续健康探测，点击展开")
+    : t("已展开全部健康探测，点击折叠");
 
   return <div className="page-stack">
     {feed.error ? <Notice title={t("日志存储需要检查")} error>{feed.error}</Notice> : null}
@@ -164,10 +318,27 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle>{t("日志")}</CardTitle>
-          <Button size="sm" onClick={() => setFrozen(value => value ? null : [...feed.records[kind]])}>
-            {frozen ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}
-            {frozen ? t("继续同步") + (newCount > 0 ? ` (${newCount})` : "") : t("暂停同步")}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-9"
+                  aria-label={t("导出日志")}
+                  onClick={() => setExportOpen(true)}
+                >
+                  <Upload />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t("导出日志")}</TooltipContent>
+            </Tooltip>
+            <Button size="sm" onClick={() => setFrozen(value => value ? null : { audit: [...feed.records.audit], runtime: [...feed.records.runtime] })}>
+              {frozen ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}
+              {frozen ? t("继续同步") + (newCount > 0 ? ` (${newCount})` : "") : t("暂停同步")}
+            </Button>
+          </div>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -178,10 +349,14 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                <SelectItem value="all">{t("全部缓存")}</SelectItem>
+                <SelectItem value="all">{t("全部时间")}</SelectItem>
                 <SelectItem value="5">{t("最近 5 分钟")}</SelectItem>
                 <SelectItem value="15">{t("最近 15 分钟")}</SelectItem>
                 <SelectItem value="60">{t("最近 1 小时")}</SelectItem>
+                <SelectItem value="360">{t("最近 6 小时")}</SelectItem>
+                <SelectItem value="today">{t("今天")}</SelectItem>
+                <SelectItem value="1440">{t("最近 24 小时")}</SelectItem>
+                <SelectItem value="10080">{t("最近 7 天")}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>
@@ -197,33 +372,54 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
               </SelectGroup>
             </SelectContent>
           </Select>
-          <Select value={scope} onValueChange={value => { setScope(value as LogScope); setFrozen(null); setLimit(200); }}>
+          <Select value={scope} onValueChange={value => setScope(value as LogScope)}>
             <SelectTrigger id="log-kind" aria-label={t("显示内容")} className="w-full min-[600px]:w-auto">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
+                <SelectItem value="all">{t("全部类型")}</SelectItem>
                 <SelectItem value="files">{t("文件操作")}</SelectItem>
                 <SelectItem value="exec">{t("命令执行")}</SelectItem>
-                <SelectItem value="audit">{t("全部访问（含健康探测）")}</SelectItem>
-                <SelectItem value="runtime">{t("连接器运行日志")}</SelectItem>
+                <SelectItem value="approvals">{t("审批记录")}</SelectItem>
+                <SelectItem value="audit">{t("访问日志")}</SelectItem>
+                <SelectItem value="runtime">{t("运行日志")}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>
-          <div className="relative col-span-2 min-[600px]:col-span-1">
-            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              ref={searchInput}
-              id="log-query"
-              name="log_query"
-              aria-label={t("检索")}
-              autoComplete="off"
-              spellCheck={false}
-              className="pl-9"
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder={t("查找记录…")}
-            />
+          <div className="col-span-2 flex items-center gap-2 min-[600px]:col-span-1">
+            <div className="relative min-w-0 flex-1">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                ref={searchInput}
+                id="log-query"
+                name="log_query"
+                aria-label={t("检索")}
+                autoComplete="off"
+                spellCheck={false}
+                className="pl-9"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder={t("查找记录…")}
+              />
+            </div>
+            {showHealthToggle ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant={collapseHealth ? "secondary" : "outline"}
+                    size="icon"
+                    aria-pressed={collapseHealth}
+                    aria-label={healthToggleLabel}
+                    onClick={() => setCollapseHealth(value => !value)}
+                  >
+                    {collapseHealth ? <FoldVertical /> : <UnfoldVertical />}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{healthToggleLabel}</TooltipContent>
+              </Tooltip>
+            ) : null}
           </div>
         </div>
         {rows.length ? (
@@ -237,9 +433,50 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
                   <TableHead><span className="sr-only">{t("详情操作")}</span></TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>{rows.slice(0, limit).map(entry => <LogTableRow key={entry.record.seq} entry={entry} show={show} />)}</TableBody>
+              <TableBody>{pagedRows.map(row => <LogTableRow key={row.key} row={row} showScopeTag={scope === "all" || scope === "exec" || scope === "approvals"} todayStartMs={todayStartMs} show={show} />)}</TableBody>
             </Table>
-            {rows.length > limit ? <Button variant="outline" onClick={() => setLimit(value => value + 200)}>{t("再显示 200 条")}</Button> : null}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-2 text-caption text-muted-foreground">
+                <span className="tabular-nums">{t("共 {0} 条", rows.length)}</span>
+                <Select value={String(pageSize)} onValueChange={value => setPageSize(Number(value))}>
+                  <SelectTrigger aria-label={t("每页条数")} className="h-8 w-auto text-caption">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="20">{t("{0} 条/页", 20)}</SelectItem>
+                      <SelectItem value="50">{t("{0} 条/页", 50)}</SelectItem>
+                      <SelectItem value="100">{t("{0} 条/页", 100)}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-caption tabular-nums text-muted-foreground">
+                  {t("第 {0}/{1} 页", currentPage, totalPages)}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  disabled={currentPage <= 1}
+                  aria-label={t("上一页")}
+                  onClick={() => setPage(value => Math.max(1, value - 1))}
+                >
+                  <ChevronLeft className="size-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  disabled={currentPage >= totalPages}
+                  aria-label={t("下一页")}
+                  onClick={() => setPage(value => Math.min(totalPages, value + 1))}
+                >
+                  <ChevronRight className="size-4" />
+                </Button>
+              </div>
+            </div>
           </>
         ) : (
           <Empty>
@@ -253,17 +490,59 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
       </CardContent>
     </Card>
     <Dialog open={detail !== null} onOpenChange={open => { if (!open) { setDetail(null); setCopied(false); } }}>
-      <DialogContent onCloseAutoFocus={event => { event.preventDefault(); (detailTrigger.current?.isConnected ? detailTrigger.current : searchInput.current)?.focus(); }}>
+      <DialogContent
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          closeDetailButton.current?.focus();
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          (detailTrigger.current?.isConnected ? detailTrigger.current : searchInput.current)?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t("日志详情")}</DialogTitle>
           <DialogDescription>{detail?.time ? formatTime(detail.time, language) : t("尚无记录")} · {detail?.record.persisted ? t("已写入日志文件") : t("尚未写入文件，请检查存储")}</DialogDescription>
         </DialogHeader>
-        <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-caption">{detail?.object ? JSON.stringify(detail.object, null, 2) : detail?.record.text}</pre>
+        <div className="relative">
+          <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 pr-11 text-caption">{detail?.object ? JSON.stringify(detail.object, null, 2) : detail?.record.text}</pre>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={copied ? t("已复制") : t("复制日志")}
+                className="absolute right-2 top-2 bg-muted/80 text-muted-foreground hover:bg-background/80 hover:text-foreground"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(detail?.record.text ?? "");
+                    setCopied(true);
+                    toast.success(t("日志已复制"));
+                  } catch {
+                    toast.error(t("日志复制失败，请选择内容后手动复制。"));
+                  }
+                }}
+              >
+                {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{copied ? t("已复制") : t("复制日志")}</TooltipContent>
+          </Tooltip>
+        </div>
         <DialogFooter>
-          <Button variant="outline" onClick={async () => { try { await navigator.clipboard.writeText(detail?.record.text ?? ""); setCopied(true); } catch { bridge.setError(t("日志复制失败，请选择内容后手动复制。")); } }}>{copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}{copied ? t("已复制") : t("复制此条")}</Button>
-          <Button onClick={() => setDetail(null)}>{t("关闭")}</Button>
+          <Button ref={closeDetailButton} onClick={() => setDetail(null)}>{t("关闭")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <LogExportDialog
+      open={exportOpen}
+      onOpenChange={setExportOpen}
+      bridge={bridge}
+      initialScope={scope}
+      initialResult={resultFilter}
+      initialWindow={windowMinutes}
+      initialQuery={query}
+    />
   </div>;
 }

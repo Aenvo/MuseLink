@@ -199,6 +199,7 @@ export function connectorBrief(
       : `이름이 「Muse 로컬 파일」인 Custom Connector를 설정해 주세요. HTTPS 기본 URL은 ${origin}, API 접두사는 /agent/v1입니다.${noteLine}`;
     const lines: string[] = [
       "- GET /agent/v1/roots는 roots.search, roots.read, roots.write(및 exec 허용 여부)를 반환하며, 이 토큰에 허용된 별칭 목록을 제공합니다.",
+      "- GET /agent/v1/connection은 현재 터널 방식(provider), 노출 범위(exposure: \"tailnet\" 또는 \"public\"), https_port, 원격 승인 활성/PIN 설정 여부 등 읽기 전용 연결 상태를 반환합니다. 보안 설정 확인을 안내할 때 활용하세요.",
       "- POST /agent/v1/client/identity는 {\"name\":\"현재 당신의 이름\"}을 받습니다. 최초 연결 검증 시 한 번 호출해 현재 Muse 이름을 MuseLink에 동기화해 주세요. 이후 대화에서 제가 이름을 변경한 경우 MuseLink의 표시 이름도 동기화할지 먼저 확인을 받고, 동의한 뒤에만 이 엔드포인트로 업데이트하세요(동의 없이 변경하지 마세요).",
     ];
     if (caps.read || caps.search) {
@@ -246,6 +247,7 @@ ${lines.join("\n")}
       : `名前が「Muse ローカルファイル」の Custom Connector を設定してください。HTTPS ベース URL は ${origin}、API プレフィックスは /agent/v1 です。${noteLine}`;
     const lines: string[] = [
       "- GET /agent/v1/roots は roots.search、roots.read、roots.write（および exec の可否）を返し、このトークンに許可された別名を列挙します。",
+      "- GET /agent/v1/connection は現在のトンネル方式（provider）、公開範囲（exposure: \"tailnet\" または \"public\"）、https_port、リモート承認と PIN 設定状況など読み取り専用の接続状態を返します。セキュリティ設定の確認を案内する際に参照してください。",
       "- POST /agent/v1/client/identity は {\"name\":\"現在のあなたの名前\"} を受け付けます。初回接続の検証時に 1 回呼び出し、現在の Muse 名を MuseLink へ同期してください。今後、会話内で私から名前を変更された場合は、MuseLink 側の表示名も同期してよいか先に私へ確認し、同意を得てからこのエンドポイントで更新してください（無断で変更しないでください）。",
     ];
     if (caps.read || caps.search) {
@@ -293,6 +295,7 @@ This connector serves only “${deviceName}”. Ask me which device to use if I 
       : `Set up a Custom Connector named “Muse Local Files”. Its HTTPS base URL is ${origin} and its API prefix is /agent/v1.${noteLine}`;
     const lines: string[] = [
       "- GET /agent/v1/roots returns roots.search, roots.read, roots.write (and exec availability), listing the aliases authorized for this token.",
+      "- GET /agent/v1/connection returns read-only connection posture (provider, exposure \"tailnet\" or \"public\", https_port, and remote_approval status/pin_configured) so you can check exposure and remind me about security settings if needed.",
       "- POST /agent/v1/client/identity accepts {\"name\":\"your current name\"}. Call it once during initial setup verification to register your current Muse name in MuseLink. If I later ask you to change your name in chat, ask me first whether to sync the new name to MuseLink, and call this endpoint only after I confirm (never rename silently).",
     ];
     if (caps.read || caps.search) {
@@ -339,6 +342,7 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
     : `请配置一个名为「Muse 本机文件」的 Custom Connector。HTTPS 地址为 ${origin}，接口前缀为 /agent/v1。${noteLine}`;
   const lines: string[] = [
     "- GET /agent/v1/roots 返回 roots.search、roots.read、roots.write（以及 exec 是否可用），各自列出此令牌实际获授权的目录别名。",
+    "- GET /agent/v1/connection 返回只读连接姿态（provider、exposure 为 \"tailnet\" 或 \"public\"、https_port，以及 remote_approval 启用与 PIN 配置状态），可用于判断暴露面并在需要时提醒我检查安全设置。",
     "- POST /agent/v1/client/identity 接收 {\"name\":\"你的当前名称\"}。首次接入验证时请先调用一次此接口，把你当前的 Muse 名字同步给 MuseLink 便于识别；之后若我在对话中为你改了名字，请先询问我是否同步更新到 MuseLink，得到我明确同意后再调用此接口同步（未经同意切勿擅自改名）。",
   ];
   if (caps.read || caps.search) {

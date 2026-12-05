@@ -33,6 +33,11 @@ const diagnosticPatterns = [
   [/^HTTPS 端口 (\d+) 含其他应用的转发，已拒绝覆盖或撤销$/, "HTTPS 端口 {0} 含其他应用的转发，已拒绝覆盖或撤销"],
   [/^HTTPS 端口 (\d+) 路由结构未知，未改变转发$/, "HTTPS 端口 {0} 路由结构未知，未改变转发"],
   [/^HTTPS 端口 (\d+) 正被其他 TCP 转发使用$/, "HTTPS 端口 {0} 正被其他 TCP 转发使用"],
+  [/^Tailscale 配置结构未知（顶层键：([\s\S]+)），未改变转发$/, "Tailscale 配置结构未知（顶层键：{0}），未改变转发"],
+  [/^命令超时（([^）]+)，等待 (\d+) 秒），子进程已取消$/, "命令超时（{0}，等待 {1} 秒），子进程已取消"],
+  [/^命令超时（等待 (\d+) 秒），子进程已取消$/, "命令超时（等待 {0} 秒），子进程已取消"],
+  [/^切换失败：([\s\S]+)；原连接已恢复$/, "切换失败：{0}；原连接已恢复"],
+  [/^切换失败：([\s\S]+)；原连接恢复失败，请检查运行日志$/, "切换失败：{0}；原连接恢复失败，请检查运行日志"],
 ] as const satisfies readonly (readonly [RegExp, Message])[];
 
 export function LanguageProvider({ language, children }: { language: Language; children: ReactNode }) {
@@ -56,7 +61,7 @@ export function useLanguage() {
     if (Object.prototype.hasOwnProperty.call(catalogs[language], message)) return t(message as Message);
     for (const [pattern, key] of diagnosticPatterns) {
       const match = pattern.exec(message);
-      if (match) return t(key, formatDiagnostic(match[1]));
+      if (match) return t(key, ...match.slice(1).map(formatDiagnostic));
     }
     return message;
   }, [language, t]);

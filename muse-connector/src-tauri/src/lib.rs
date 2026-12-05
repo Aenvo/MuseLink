@@ -16,6 +16,7 @@ use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 type Services = Arc<ServiceController>;
 
@@ -346,10 +347,11 @@ async fn rotate_file_token(state: tauri::State<'_, Services>) -> Result<(), Stri
 async fn save_preferences(
     close_to_tray: Option<bool>,
     start_minimized: Option<bool>,
+    update_notifications_enabled: Option<bool>,
     state: tauri::State<'_, Services>,
 ) -> Result<(), String> {
     state
-        .save_window_preferences(close_to_tray, start_minimized)
+        .save_window_preferences(close_to_tray, start_minimized, update_notifications_enabled)
         .await
 }
 #[tauri::command]
@@ -978,6 +980,7 @@ pub fn run() {
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             tray::show_main(app)
@@ -1006,8 +1009,21 @@ pub fn run() {
         .setup(move |app| {
             app.manage(startup.clone());
             app.manage(updater::UpdaterRuntime::default());
+            let _ = app.notification().on_action({
+                let handle = app.handle().clone();
+                move |performed| {
+                    if performed
+                        .notification()
+                        .is_some_and(|n| n.id() == updater::UPDATE_NOTIFICATION_ID)
+                        || performed.action_id() == "tap"
+                    {
+                        updater::open_update_prompt(&handle);
+                    }
+                }
+            });
             tray::build_tray(app.handle())?;
             tray::spawn_status_watcher(app.handle().clone(), startup.subscribe());
+            updater::spawn_background_checker(app.handle().clone(), startup.clone());
             let mut status = startup.subscribe();
             let handle = app.handle().clone();
             let events = startup.clone();
@@ -1165,6 +1181,7 @@ pub fn run() {
             open_tool_setup,
             cloudflare_action,
             test_public_connection,
+            updater::get_update_state,
             updater::check_updates,
             updater::install_update,
             updater::get_bundled_changelog,

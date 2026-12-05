@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, ChevronDown, ChevronUp, Clipboard, Copy, ExternalLink, RefreshCw } from "lucide-react";
@@ -188,8 +189,10 @@ export default function SetupGuide({
     try {
       await navigator.clipboard.writeText(instructions);
       setCopied({ text: instructions, scope, ok: true });
+      toast.success(t("说明已复制，可以发给 Muse。"));
     } catch {
       setCopied({ text: instructions, scope, ok: false });
+      toast.error(t("复制失败，请手动选中复制。"));
     }
   };
   const issueToken = () => {

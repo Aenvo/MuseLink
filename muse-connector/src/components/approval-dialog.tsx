@@ -120,6 +120,7 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
     <Dialog open onOpenChange={() => undefined}>
       <DialogContent
         showCloseButton={false}
+        onOpenAutoFocus={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           event.preventDefault();
           if (!remoteOnly) {
