@@ -139,6 +139,90 @@ impl Language {
     }
 }
 
+/// Shared language cell: the one process-wide source of the app
+/// language for backend-composed strings. ServiceController seeds it at
+/// open from the loaded desktop state and updates it in save_language,
+/// so every backend surface composes in the same language the UI uses.
+/// Before any controller opens it defaults to English, matching
+/// Language::default.
+static CURRENT_LANGUAGE: std::sync::RwLock<Language> = std::sync::RwLock::new(Language::English);
+
+pub fn current_language() -> Language {
+    *CURRENT_LANGUAGE.read().unwrap()
+}
+
+pub fn set_current_language(language: Language) {
+    *CURRENT_LANGUAGE.write().unwrap() = language;
+}
+
+/// Localized backend message in the current app language. Follows the
+/// Language::text quadruple convention; ja/ko may ride the English text
+/// until their translations land.
+pub fn msg(
+    chinese: &'static str,
+    english: &'static str,
+    japanese: &'static str,
+    korean: &'static str,
+) -> String {
+    current_language()
+        .text(chinese, english, japanese, korean)
+        .to_owned()
+}
+
+/// msg() with positional `{}` substitution, applied in argument order.
+pub fn msgf(
+    chinese: &str,
+    english: &str,
+    japanese: &str,
+    korean: &str,
+    args: &[&dyn std::fmt::Display],
+) -> String {
+    msgf_for(current_language(), chinese, english, japanese, korean, args)
+}
+
+/// msg() for a caller that already holds an explicit language (e.g. a
+/// function that snapshots the language once at entry so a long async
+/// operation speaks one language throughout).
+pub fn msg_for(
+    language: Language,
+    chinese: &'static str,
+    english: &'static str,
+    japanese: &'static str,
+    korean: &'static str,
+) -> String {
+    language.text(chinese, english, japanese, korean).to_owned()
+}
+
+pub fn msgf_for(
+    language: Language,
+    chinese: &str,
+    english: &str,
+    japanese: &str,
+    korean: &str,
+    args: &[&dyn std::fmt::Display],
+) -> String {
+    let template = match language {
+        Language::Chinese => chinese,
+        Language::English => english,
+        Language::Japanese => japanese,
+        Language::Korean => korean,
+    };
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    for arg in args {
+        match rest.find("{}") {
+            Some(i) => {
+                out.push_str(&rest[..i]);
+                out.push_str(&arg.to_string());
+                rest = &rest[i + 2..];
+            }
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn normalize_locale_primary(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -360,7 +444,12 @@ impl RuntimeProfile {
             .find(|p| p[0] == "--profile")
             .map(|p| p[1].as_str());
         if cfg!(debug_assertions) && requested == Some("production") {
-            return Err("调试版本不能操作生产 profile".into());
+            return Err(msg(
+                "调试版本不能操作生产 profile",
+                "A debug build cannot operate the production profile",
+                "A debug build cannot operate the production profile",
+                "A debug build cannot operate the production profile",
+            ));
         }
         let onboarding_qa = requested == Some("onboarding-qa");
         let development = cfg!(debug_assertions)
@@ -369,7 +458,12 @@ impl RuntimeProfile {
         if requested
             .is_some_and(|p| !["dev", "development", "onboarding-qa", "production"].contains(&p))
         {
-            return Err("未知运行 profile".into());
+            return Err(msg(
+                "未知运行 profile",
+                "Unknown runtime profile",
+                "Unknown runtime profile",
+                "Unknown runtime profile",
+            ));
         }
         let home = if development {
             std::env::var_os("MUSE_CONNECTOR_DEV_HOME")
@@ -399,7 +493,12 @@ impl RuntimeProfile {
         if profile.is_development()
             && same_location(&profile.home, &crate::core::config::bridge_home())
         {
-            return Err("开发数据目录不能指向生产目录".into());
+            return Err(msg(
+                "开发数据目录不能指向生产目录",
+                "The development data directory cannot point at the production directory",
+                "The development data directory cannot point at the production directory",
+                "The development data directory cannot point at the production directory",
+            ));
         }
         Ok(profile)
     }
@@ -428,7 +527,12 @@ impl RuntimeProfile {
     }
     pub fn require_production(&self) -> Result<(), String> {
         if self.is_development() {
-            Err("开发模式使用模拟适配器，禁止修改生产任务、隧道与自启项".into())
+            Err(msg(
+                "开发模式使用模拟适配器，禁止修改生产任务、隧道与自启项",
+                "Development mode uses simulated adapters; changing production tasks, tunnels, and autostart entries is forbidden",
+                "Development mode uses simulated adapters; changing production tasks, tunnels, and autostart entries is forbidden",
+                "Development mode uses simulated adapters; changing production tasks, tunnels, and autostart entries is forbidden",
+            ))
         } else {
             Ok(())
         }
@@ -437,11 +541,30 @@ impl RuntimeProfile {
         if !self.is_development() {
             return Ok(());
         }
-        let base = std::fs::canonicalize(&self.home).map_err(|_| "开发数据目录不可用")?;
+        let base = std::fs::canonicalize(&self.home).map_err(|_| {
+            msg(
+                "开发数据目录不可用",
+                "The development data directory is unavailable",
+                "The development data directory is unavailable",
+                "The development data directory is unavailable",
+            )
+        })?;
         for root in config.roots.values() {
-            let resolved = std::fs::canonicalize(root).map_err(|_| "开发测试目录不存在")?;
+            let resolved = std::fs::canonicalize(root).map_err(|_| {
+                msg(
+                    "开发测试目录不存在",
+                    "The development test directory does not exist",
+                    "The development test directory does not exist",
+                    "The development test directory does not exist",
+                )
+            })?;
             if !resolved.starts_with(&base) {
-                return Err("开发模式只允许开放独立开发数据目录内的测试文件夹".into());
+                return Err(msg(
+                    "开发模式只允许开放独立开发数据目录内的测试文件夹",
+                    "Development mode may only share test folders inside the separate development data directory",
+                    "Development mode may only share test folders inside the separate development data directory",
+                    "Development mode may only share test folders inside the separate development data directory",
+                ));
             }
         }
         Ok(())
@@ -465,29 +588,56 @@ impl RuntimeProfile {
         match std::fs::read_to_string(self.state_path()) {
             Ok(raw) => {
                 let cleaned = raw.trim_start_matches('\u{feff}');
-                let value: serde_json::Value = serde_json::from_str(cleaned)
-                    .map_err(|_| "桌面状态损坏，请先修复或恢复配置".to_string())?;
+                let value: serde_json::Value = serde_json::from_str(cleaned).map_err(|_| {
+                    msg(
+                        "桌面状态损坏，请先修复或恢复配置",
+                        "The desktop state is corrupted; repair or restore the configuration first",
+                        "The desktop state is corrupted; repair or restore the configuration first",
+                        "The desktop state is corrupted; repair or restore the configuration first",
+                    )
+                })?;
                 let legacy_api_explicit = value
                     .as_object()
                     .is_some_and(|map| map.contains_key("legacy_api_enabled"));
-                let state: DesktopState = serde_json::from_value(value)
-                    .map_err(|_| "桌面状态损坏，请先修复或恢复配置".to_string())?;
+                let state: DesktopState = serde_json::from_value(value).map_err(|_| {
+                    msg(
+                        "桌面状态损坏，请先修复或恢复配置",
+                        "The desktop state is corrupted; repair or restore the configuration first",
+                        "The desktop state is corrupted; repair or restore the configuration first",
+                        "The desktop state is corrupted; repair or restore the configuration first",
+                    )
+                })?;
                 if state.schema_version != 1 {
-                    return Err("桌面状态版本不受支持".into());
+                    return Err(msg(
+                        "桌面状态版本不受支持",
+                        "The desktop state version is not supported",
+                        "The desktop state version is not supported",
+                        "The desktop state version is not supported",
+                    ));
                 }
                 // 当前只有结构预留，不能通过编辑 JSON 获得尚未实施的 Agent 权限。
                 if !state.capabilities.is_empty()
                     || state.agent_token_ref.is_some()
                     || state.permission_mode != "request_approval"
                 {
-                    return Err("Agent 能力尚未启用，不能通过配置授予权限".into());
+                    return Err(msg(
+                        "Agent 能力尚未启用，不能通过配置授予权限",
+                        "Agent capabilities are not enabled yet; permissions cannot be granted through configuration",
+                        "Agent capabilities are not enabled yet; permissions cannot be granted through configuration",
+                        "Agent capabilities are not enabled yet; permissions cannot be granted through configuration",
+                    ));
                 }
                 Ok((state, legacy_api_explicit))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Ok((DesktopState::default(), false))
             }
-            Err(_) => Err("无法读取桌面状态".into()),
+            Err(_) => Err(msg(
+                "无法读取桌面状态",
+                "Could not read the desktop state",
+                "Could not read the desktop state",
+                "Could not read the desktop state",
+            )),
         }
     }
     pub fn save_desktop(&self, state: &DesktopState) -> Result<(), String> {
@@ -507,11 +657,25 @@ impl RuntimeProfile {
             &self.state_path(),
             &serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
         )
-        .map_err(|_| "保存桌面状态失败".into())
+        .map_err(|_| {
+            msg(
+                "保存桌面状态失败",
+                "Failed to save the desktop state",
+                "Failed to save the desktop state",
+                "Failed to save the desktop state",
+            )
+        })
     }
     pub fn initialize_development(&self) -> Result<(), String> {
         #[cfg(unix)]
-        token::prepare_home(&self.home).map_err(|_| "无法保护凭证目录权限".to_string())?;
+        token::prepare_home(&self.home).map_err(|_| {
+            msg(
+                "无法保护凭证目录权限",
+                "Could not protect the credential directory permissions",
+                "Could not protect the credential directory permissions",
+                "Could not protect the credential directory permissions",
+            )
+        })?;
         if !self.is_development() {
             return Ok(());
         }
@@ -522,7 +686,12 @@ impl RuntimeProfile {
             let canonical = std::fs::canonicalize(&sample).map_err(|e| e.to_string())?;
             let home = std::fs::canonicalize(&self.home).map_err(|e| e.to_string())?;
             if !canonical.starts_with(home) {
-                return Err("验收目录必须位于独立开发数据目录内".into());
+                return Err(msg(
+                    "验收目录必须位于独立开发数据目录内",
+                    "The QA directory must be inside the separate development data directory",
+                    "The QA directory must be inside the separate development data directory",
+                    "The QA directory must be inside the separate development data directory",
+                ));
             }
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -548,8 +717,14 @@ impl RuntimeProfile {
                 .map_err(|e| e.to_string())?;
         }
         if !self.token_path().exists() {
-            token::save(&self.token_path(), &token::generate())
-                .map_err(|_| "初始化开发令牌失败".to_string())?;
+            token::save(&self.token_path(), &token::generate()).map_err(|_| {
+                msg(
+                    "初始化开发令牌失败",
+                    "Failed to initialize the development token",
+                    "Failed to initialize the development token",
+                    "Failed to initialize the development token",
+                )
+            })?;
         }
         Ok(())
     }
@@ -575,6 +750,148 @@ fn same_location(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn msgf_substitutes_positionally_per_language() {
+        let args: &[&dyn std::fmt::Display] = &[&8443, &"x"];
+        assert_eq!(
+            msgf_for(
+                Language::English,
+                "端口 {} 与 {}",
+                "port {} and {}",
+                "port {} and {}",
+                "port {} and {}",
+                args
+            ),
+            "port 8443 and x"
+        );
+        assert_eq!(
+            msgf_for(
+                Language::Chinese,
+                "端口 {} 与 {}",
+                "port {} and {}",
+                "port {} and {}",
+                "port {} and {}",
+                args
+            ),
+            "端口 8443 与 x"
+        );
+    }
+    #[test]
+    fn language_cell_roundtrips() {
+        set_current_language(Language::Japanese);
+        assert_eq!(current_language(), Language::Japanese);
+        set_current_language(Language::English);
+        assert_eq!(current_language(), Language::English);
+    }
+    /// Guard: no hardcoded CJK string may appear in production code
+    /// outside a localization call (msg/msgf/msg_for/msgf_for/Language::text) — files still
+    /// being converted are listed in UNCONVERTED_FILES and removed one by
+    /// one as their conversion lands; the list must end empty. Lines that are
+    /// genuinely not user-visible carry a trailing `i18n-allow` marker.
+    #[test]
+    fn no_hardcoded_cjk_outside_localization_calls() {
+        const UNCONVERTED_FILES: &[&str] = &[];
+        fn scan(path: &std::path::Path, rel: &str, out: &mut Vec<String>) {
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                return;
+            };
+            // Normalize CRLF: the offset math below assumes one byte per
+            // line break; a CRLF checkout (Windows autocrlf) would drift
+            // the exempt-span offsets and flag localized strings.
+            let text = raw.replace("\r\n", "\n");
+            // Exempt spans: the argument lists of msg(/msgf(/msg_for(/
+            // msgf_for(/.text( calls (rustfmt splits them across lines, so
+            // line matching is not enough). Span ends at the call's
+            // matching close paren; parentheses inside the message strings
+            // are balanced.
+            let bytes = text.as_bytes();
+            let mut exempt = vec![false; bytes.len()];
+            for needle in ["msg(", "msgf(", "msg_for(", "msgf_for(", ".text(", "pick2("] {
+                let mut at = 0usize;
+                while let Some(found) = text[at..].find(needle) {
+                    let open = at + found + needle.len() - 1;
+                    let mut depth = 0i32;
+                    let mut i = open;
+                    while i < bytes.len() {
+                        match bytes[i] {
+                            b'(' => depth += 1,
+                            b')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    for slot in exempt
+                        .iter_mut()
+                        .take(i.min(bytes.len() - 1) + 1)
+                        .skip(open)
+                    {
+                        *slot = true;
+                    }
+                    at = open + 1;
+                }
+            }
+            let mut depth = 0i32;
+            let mut in_tests = false;
+            let mut offset = 0usize;
+            for (n, line) in text.lines().enumerate() {
+                if line.contains("mod tests {") {
+                    in_tests = true;
+                }
+                if in_tests {
+                    depth += line.matches('{').count() as i32;
+                    depth -= line.matches('}').count() as i32;
+                    if depth <= 0 && n > 0 {
+                        in_tests = false;
+                    }
+                    offset += line.len() + 1;
+                    continue;
+                }
+                if !line.trim_start().starts_with("//") && !line.contains("i18n-allow") {
+                    for (j, ch) in line.char_indices() {
+                        if ('\u{4e00}'..='\u{9fff}').contains(&ch)
+                            && !exempt.get(offset + j).copied().unwrap_or(false)
+                        {
+                            out.push(format!("{rel}:{}", n + 1));
+                            break;
+                        }
+                    }
+                }
+                offset += line.len() + 1;
+            }
+        }
+        fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let rel = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if !UNCONVERTED_FILES.contains(&rel.as_str()) {
+                        scan(&path, &rel, out);
+                    }
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut violations = Vec::new();
+        walk(&src, &src, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "hardcoded CJK outside localization calls: {violations:?}"
+        );
+    }
 
     #[test]
     fn desktop_language_defaults_for_existing_state_and_survives_reload() {
