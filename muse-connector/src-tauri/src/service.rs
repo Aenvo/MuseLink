@@ -727,6 +727,7 @@ impl ServiceController {
         {
             self.configure(BridgeConfig {
                 port: self.api.config_snapshot().port,
+                exec_concurrency_limit: self.api.config_snapshot().exec_concurrency_limit,
                 roots: policy.roots.clone(),
                 read_only: true,
             })
@@ -1758,6 +1759,7 @@ impl ServiceController {
                 };
                 let mut config = BridgeConfig {
                     port: self.api.config_snapshot().port,
+                    exec_concurrency_limit: self.api.config_snapshot().exec_concurrency_limit,
                     roots: policy.roots.clone(),
                     read_only: true,
                 };

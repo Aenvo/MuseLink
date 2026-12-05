@@ -2014,7 +2014,8 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
     // released, so a waiting submit no longer queues /read, /write, and
     // /list behind it. The response contract is unchanged: the waited-for
     // view replaces the immediate one under the same status-code rule.
-    if let Some((token_id, job_id)) = submitted_job.lock().unwrap().take() {
+    let submitted = submitted_job.lock().unwrap().take();
+    if let Some((token_id, job_id)) = submitted {
         let waited = tokio::task::spawn_blocking(move || {
             exec_for_wait.wait_for_job(&token_id, &job_id, wait_ms);
             exec_for_wait.get_job_for(&token_id, &job_id)
