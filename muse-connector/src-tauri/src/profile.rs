@@ -736,11 +736,8 @@ mod tests {
             "core/storage.rs",
             "core/token.rs",
             "legacy.rs",
-            "lib.rs",
             "profile.rs",
-            "service.rs",
             "tray.rs",
-            "tunnel.rs",
             "updater.rs",
         ];
         fn scan(path: &std::path::Path, rel: &str, out: &mut Vec<String>) {
@@ -758,7 +755,7 @@ mod tests {
             // are balanced.
             let bytes = text.as_bytes();
             let mut exempt = vec![false; bytes.len()];
-            for needle in ["msg(", "msgf(", "msg_for(", "msgf_for(", ".text("] {
+            for needle in ["msg(", "msgf(", "msg_for(", "msgf_for(", ".text(", "pick2("] {
                 let mut at = 0usize;
                 while let Some(found) = text[at..].find(needle) {
                     let open = at + found + needle.len() - 1;
