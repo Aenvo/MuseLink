@@ -1,7 +1,6 @@
 //! 隧道适配器。开发 profile 不调用真实工具；只撤销本应用拥有的入口。
 use crate::profile::{
     Language, ProviderKind, ProviderSettings, RuntimeProfile, current_language, msg, msg_for, msgf,
-    msgf_for,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1948,7 +1947,7 @@ exec /bin/sleep 15
                 .unwrap()
                 .cloudflare_diagnostic
                 .as_ref()
-                .map(|d| d.message),
+                .map(|d| d.message.as_str()),
             Some("Cloudflare 域名解析失败")
         );
 
