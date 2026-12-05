@@ -581,7 +581,8 @@ impl AccessRuntime {
         let note = agent_tokens::sanitize_note(&draft.note)?;
         let roots = agent_tokens::sanitize_roots(draft.roots)?;
         if !draft.scopes.any_enabled() {
-            return Err(crate::profile::msg(
+            return Err(crate::profile::msg_for(
+                lang,
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
                 "Select at least one token permission",
@@ -659,7 +660,8 @@ impl AccessRuntime {
         let note = agent_tokens::sanitize_note(&update.note)?;
         let roots = agent_tokens::sanitize_roots(update.roots)?;
         if !update.scopes.any_enabled() {
-            return Err(crate::profile::msg(
+            return Err(crate::profile::msg_for(
+                lang,
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
                 "Select at least one token permission",
