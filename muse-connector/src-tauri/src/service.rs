@@ -168,6 +168,7 @@ impl ServiceController {
             Ok((state, explicit)) => (state, None, explicit),
             Err(error) => (DesktopState::default(), Some(error), false),
         };
+        crate::profile::set_current_language(desktop.language);
         if initialization.is_none()
             && access_error.is_none()
             && desktop_error.is_none()
@@ -1649,6 +1650,7 @@ impl ServiceController {
             state.language = language;
             Ok(true)
         })?;
+        crate::profile::set_current_language(language);
         Ok(())
     }
     pub async fn save_device_name(
