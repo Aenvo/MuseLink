@@ -80,12 +80,14 @@ pub fn refresh(app: &AppHandle) {
     });
 }
 fn update_menu_label(language: Language, version: &str) -> String {
-    match language {
-        Language::Chinese => format!("发现新版本 v{version}"),
-        Language::English => format!("New version v{version}"),
-        Language::Japanese => format!("新しいバージョン v{version}"),
-        Language::Korean => format!("새 버전 v{version}"),
-    }
+    crate::profile::msgf_for(
+        language,
+        "发现新版本 v{}",
+        "New version v{}",
+        "新しいバージョン v{}",
+        "새 버전 v{}",
+        &[&version],
+    )
 }
 fn refresh_inner(app: &AppHandle) {
     let Some(state) = app.try_state::<Services>() else {
@@ -106,12 +108,14 @@ fn refresh_inner(app: &AppHandle) {
         let pending = state.pending_approval_count();
         if pending > 0 {
             tooltip.push('\n');
-            tooltip.push_str(&match language {
-                Language::Chinese => format!("待审批命令：{pending} 条"),
-                Language::English => format!("Pending approvals: {pending}"),
-                Language::Japanese => format!("承認待ちコマンド：{pending} 件"),
-                Language::Korean => format!("승인 대기 명령: {pending}건"),
-            });
+            tooltip.push_str(&crate::profile::msgf_for(
+                language,
+                "待审批命令：{} 条",
+                "Pending approvals: {}",
+                "承認待ちコマンド：{} 件",
+                "승인 대기 명령: {}건",
+                &[&pending],
+            ));
         }
         if state.has_pending_connection_switch() {
             tooltip.push('\n');
@@ -150,12 +154,14 @@ fn refresh_inner(app: &AppHandle) {
     let Some(items) = app.try_state::<TrayItems>() else {
         return;
     };
-    let _ = items.status.set_text(match language {
-        Language::English => format!("Status: {health}"),
-        Language::Japanese => format!("ステータス：{health}"),
-        Language::Korean => format!("상태: {health}"),
-        Language::Chinese => format!("状态：{health}"),
-    });
+    let _ = items.status.set_text(crate::profile::msgf_for(
+        language,
+        "状态：{}",
+        "Status: {}",
+        "ステータス：{}",
+        "상태: {}",
+        &[&health],
+    ));
     if let Some(version) = available_version.as_deref() {
         let _ = items.update.set_text(update_menu_label(language, version));
     }
@@ -247,15 +253,29 @@ pub fn show_main(app: &AppHandle) {
             return;
         }
         if let Err(error) = open_main(&handle) {
-            state
-                .logs
-                .runtime_entry("error", &format!("无法打开主窗口：{error}"));
+            state.logs.runtime_entry(
+                "error",
+                &crate::profile::msgf(
+                    "无法打开主窗口：{}",
+                    "Could not open the main window: {}",
+                    "Could not open the main window: {}",
+                    "Could not open the main window: {}",
+                    &[&error],
+                ),
+            );
         }
     }) && let Some(state) = app.try_state::<Services>()
     {
-        state
-            .logs
-            .runtime_entry("error", &format!("无法调度主窗口：{error}"));
+        state.logs.runtime_entry(
+            "error",
+            &crate::profile::msgf(
+                "无法调度主窗口：{}",
+                "Could not schedule the main window: {}",
+                "Could not schedule the main window: {}",
+                "Could not schedule the main window: {}",
+                &[&error],
+            ),
+        );
     }
 }
 

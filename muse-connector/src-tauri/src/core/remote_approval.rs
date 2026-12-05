@@ -257,7 +257,12 @@ impl RemoteApprovalRuntime {
             Err(_) => (
                 None,
                 Vec::new(),
-                Some("无法安全读取远程审批设备配置，远程审批已保持关闭".to_owned()),
+                Some(crate::profile::msg(
+                    "无法安全读取远程审批设备配置，远程审批已保持关闭",
+                    "Could not read the remote approval device configuration safely; remote approval stayed off",
+                    "Could not read the remote approval device configuration safely; remote approval stayed off",
+                    "Could not read the remote approval device configuration safely; remote approval stayed off",
+                )),
             ),
         };
         let enabled = initial_enabled && err.is_none();
@@ -464,7 +469,7 @@ impl RemoteApprovalRuntime {
         };
         let mut store = self.store.write().unwrap();
         save_store(&self.store_path, Some(&loaded), &store.devices)
-            .map_err(|_| "无法保存独立审批 PIN，原配置仍有效".to_string())?;
+            .map_err(|_| crate::profile::msg("无法保存独立审批 PIN，原配置仍有效", "Could not save the separate approval PIN; the original configuration is still valid", "Could not save the separate approval PIN; the original configuration is still valid", "Could not save the separate approval PIN; the original configuration is still valid"))?;
         store.pin = Some(loaded);
         drop(store);
         {
@@ -483,7 +488,7 @@ impl RemoteApprovalRuntime {
             return Ok(());
         }
         save_store(&self.store_path, None, &store.devices)
-            .map_err(|_| "无法清除独立审批 PIN，原配置仍有效".to_string())?;
+            .map_err(|_| crate::profile::msg("无法清除独立审批 PIN，原配置仍有效", "Could not clear the separate approval PIN; the original configuration is still valid", "Could not clear the separate approval PIN; the original configuration is still valid", "Could not clear the separate approval PIN; the original configuration is still valid"))?;
         store.pin = None;
         drop(store);
         {
@@ -547,12 +552,21 @@ impl RemoteApprovalRuntime {
     /// B 机本地生成 3 分钟有效的一次性配对码（仅存于内存，明文仅展示一次）。
     pub(crate) fn create_pairing_code(&self, raw_label: &str) -> Result<IssuedPairingCode, String> {
         if !self.is_enabled() {
-            return Err("请先开启跨设备远程审批".into());
+            return Err(crate::profile::msg(
+                "请先开启跨设备远程审批",
+                "Enable cross-device remote approval first",
+                "Enable cross-device remote approval first",
+                "Enable cross-device remote approval first",
+            ));
         }
         let label = sanitize_label(raw_label).map_err(str::to_owned)?;
         if self.store.read().unwrap().devices.len() >= MAX_DEVICES {
-            return Err(format!(
-                "最多只能绑定 {MAX_DEVICES} 台审批设备，请先移除不用的设备"
+            return Err(crate::profile::msgf(
+                "最多只能绑定 {} 台审批设备，请先移除不用的设备",
+                "At most {} approval devices can be bound; remove unused devices first",
+                "At most {} approval devices can be bound; remove unused devices first",
+                "At most {} approval devices can be bound; remove unused devices first",
+                &[&MAX_DEVICES],
             ));
         }
         let code = generate_pairing_code();
@@ -812,7 +826,7 @@ impl RemoteApprovalRuntime {
         entry.record.note = note;
         entry.record.icon = next_icon;
         save_store(&self.store_path, store.pin.as_ref(), &next)
-            .map_err(|_| "无法保存审批设备备注，原配置仍有效".to_string())?;
+            .map_err(|_| crate::profile::msg("无法保存审批设备备注，原配置仍有效", "Could not save the approval device note; the original configuration is still valid", "Could not save the approval device note; the original configuration is still valid", "Could not save the approval device note; the original configuration is still valid"))?;
         store.devices = next;
         drop(store);
         self.emit_change();
@@ -827,7 +841,12 @@ impl RemoteApprovalRuntime {
     ) -> Result<String, String> {
         let label = sanitize_label(raw_label).map_err(str::to_owned)?;
         if label.is_empty() {
-            return Err("设备名称不能为空".into());
+            return Err(crate::profile::msg(
+                "设备名称不能为空",
+                "The device name cannot be empty",
+                "The device name cannot be empty",
+                "The device name cannot be empty",
+            ));
         }
         let mut store = self.store.write().unwrap();
         let mut next = store.devices.clone();
@@ -836,8 +855,14 @@ impl RemoteApprovalRuntime {
         };
         if entry.record.label != label {
             entry.record.label = label.clone();
-            save_store(&self.store_path, store.pin.as_ref(), &next)
-                .map_err(|_| "无法更新审批设备名称".to_string())?;
+            save_store(&self.store_path, store.pin.as_ref(), &next).map_err(|_| {
+                crate::profile::msg(
+                    "无法更新审批设备名称",
+                    "Could not update the approval device name",
+                    "Could not update the approval device name",
+                    "Could not update the approval device name",
+                )
+            })?;
             store.devices = next;
             drop(store);
             self.emit_change();
@@ -853,8 +878,14 @@ impl RemoteApprovalRuntime {
         if next.len() == before {
             return Ok(false);
         }
-        save_store(&self.store_path, store.pin.as_ref(), &next)
-            .map_err(|_| "无法移除该审批设备，原配置仍有效".to_string())?;
+        save_store(&self.store_path, store.pin.as_ref(), &next).map_err(|_| {
+            crate::profile::msg(
+                "无法移除该审批设备，原配置仍有效",
+                "Could not remove this approval device; the original configuration is still valid",
+                "Could not remove this approval device; the original configuration is still valid",
+                "Could not remove this approval device; the original configuration is still valid",
+            )
+        })?;
         store.devices = next;
         drop(store);
         self.active_connections.lock().unwrap().remove(device_id);
@@ -869,8 +900,14 @@ impl RemoteApprovalRuntime {
         if count == 0 {
             return Ok(0);
         }
-        save_store(&self.store_path, store.pin.as_ref(), &[])
-            .map_err(|_| "无法撤销审批设备，原配置仍有效".to_string())?;
+        save_store(&self.store_path, store.pin.as_ref(), &[]).map_err(|_| {
+            crate::profile::msg(
+                "无法撤销审批设备，原配置仍有效",
+                "Could not revoke the approval device; the original configuration is still valid",
+                "Could not revoke the approval device; the original configuration is still valid",
+                "Could not revoke the approval device; the original configuration is still valid",
+            )
+        })?;
         store.devices.clear();
         drop(store);
         self.active_connections.lock().unwrap().clear();
@@ -906,7 +943,12 @@ pub(crate) fn extract_cookie<'a>(header: Option<&'a str>, name: &str) -> Option<
 
 fn generate_pairing_code() -> String {
     let mut bytes = [0u8; 12];
-    getrandom::getrandom(&mut bytes).expect("系统随机源不可用");
+    getrandom::getrandom(&mut bytes).expect(crate::profile::msg(
+        "系统随机源不可用",
+        "The system randomness source is unavailable",
+        "The system randomness source is unavailable",
+        "The system randomness source is unavailable",
+    ));
     let chars: Vec<char> = bytes
         .iter()
         .map(|b| PAIRING_ALPHABET[(b & 0x1F) as usize] as char)
@@ -928,7 +970,12 @@ fn normalize_pairing_code(raw: &str) -> String {
 
 fn random_salt() -> (Vec<u8>, String) {
     let mut buf = [0u8; 16];
-    getrandom::getrandom(&mut buf).expect("系统随机源不可用");
+    getrandom::getrandom(&mut buf).expect(crate::profile::msg(
+        "系统随机源不可用",
+        "The system randomness source is unavailable",
+        "The system randomness source is unavailable",
+        "The system randomness source is unavailable",
+    ));
     let hex = buf.iter().map(|b| format!("{b:02x}")).collect();
     (buf.to_vec(), hex)
 }
@@ -992,20 +1039,35 @@ fn sanitize_device_icon(raw: &str) -> Result<Option<String>, &'static str> {
         "" => Ok(None),
         "phone" => Ok(Some("phone".to_owned())),
         "computer" => Ok(Some("computer".to_owned())),
-        _ => Err("不支持的设备图标类型"),
+        _ => Err(crate::profile::msg(
+            "不支持的设备图标类型",
+            "Unsupported device icon type",
+            "Unsupported device icon type",
+            "Unsupported device icon type",
+        )),
     }
 }
 
 fn sanitize_label(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.chars().count() > MAX_LABEL_CHARS {
-        return Err("设备备注长度不能超过 32 个字符");
+        return Err(crate::profile::msg(
+            "设备备注长度不能超过 32 个字符",
+            "The device note cannot exceed 32 characters",
+            "The device note cannot exceed 32 characters",
+            "The device note cannot exceed 32 characters",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
     {
-        return Err("设备备注包含不允许的控制字符");
+        return Err(crate::profile::msg(
+            "设备备注包含不允许的控制字符",
+            "The device note contains disallowed control characters",
+            "The device note contains disallowed control characters",
+            "The device note contains disallowed control characters",
+        ));
     }
     Ok(trimmed.to_owned())
 }
@@ -1014,13 +1076,23 @@ fn validate_pin(raw: &str) -> Result<&str, &'static str> {
     let trimmed = raw.trim();
     let len = trimmed.chars().count();
     if !(4..=32).contains(&len) {
-        return Err("独立审批 PIN 长度须为 4 至 32 个字符");
+        return Err(crate::profile::msg(
+            "独立审批 PIN 长度须为 4 至 32 个字符",
+            "The separate approval PIN must be 4 to 32 characters",
+            "The separate approval PIN must be 4 to 32 characters",
+            "The separate approval PIN must be 4 to 32 characters",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
     {
-        return Err("独立审批 PIN 包含不允许的控制字符");
+        return Err(crate::profile::msg(
+            "独立审批 PIN 包含不允许的控制字符",
+            "The separate approval PIN contains disallowed control characters",
+            "The separate approval PIN contains disallowed control characters",
+            "The separate approval PIN contains disallowed control characters",
+        ));
     }
     Ok(trimmed)
 }

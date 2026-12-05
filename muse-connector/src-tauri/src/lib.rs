@@ -301,12 +301,12 @@ fn copy_secret_to_window(window: &tauri::WebviewWindow, secret: &str) -> Result<
                 "Could not read the connector window",
             )
         })?;
-        clipboard::copy_secret(owner.0, secret).map_err(str::to_owned)
+        clipboard::copy_secret(owner.0, secret)
     }
     #[cfg(not(windows))]
     {
         let _ = window;
-        clipboard::copy_secret(secret).map_err(str::to_owned)
+        clipboard::copy_secret(secret)
     }
 }
 #[tauri::command]
