@@ -4,6 +4,24 @@
 
 このファイルは MuseLink の機能追加、セキュリティ強化、不具合修正を記録し、リポジトリのプッシュおよびリリースと同期して更新されます。
 
+## [Unreleased]
+
+### 新機能
+- **トークン別設定による隔離診断ログ API（`GET /agent/v1/logs`）**：`~/.muse-bridge` 配下の生ログファイル保護を維持したまま、「接続」画面で Muse トークンごとに診断ログ読み取りを個別有効化（既定オフ）でき、そのトークン自身の伏せ字済み監査ログとトンネル／インデックス／状態イベントだけを安全に参照できます。
+  - `AgentTokenScopes` に `logs: bool`（既定 `false`・既存 `agent-tokens.json` と後方互換）を追加し、無効時は `403 logs_disabled` を返却。監査ログは呼び出し元 `token_id` に厳格限定し、他トークン・`/approval/*`・旧 `/api/*`・`/internal/timed-grant` を除外し、`actor` 内のリモート承認端末 ID・名称も除去します。
+  - `Audit` にホワイトリスト制の `RuntimeLogCategory`（`tunnel` / `index` / `health` / `service`）を導入して未分類や内部管理ログを不可視化。URL・ローカルポート・ホスト絶対パス・トークンを伏せ字化し、既定 30 件（最大 50 件）・32 KiB 以下のハード上限（`truncated` 付き）で返却します。
+- **Muse 起点・本機確認型のトンネル切替と Cloudflare 手順案内**：認証済み Muse は `GET /agent/v1/connection` で `tailscale_cli_ready` / `cloudflare_configured` 準備フラグ（ドメインや認証情報は非公開）を確認し、`POST /agent/v1/connection/switch-request` で Serve / Funnel / Cloudflare 切替を要求できます。AI による無断切替は不可で、全方向（Funnel → Serve を含む）が PC 側の専用確認ダイアログを経て、確認後約 500ms 遅延で切替を実行します。
+  - 有効な `POST /agent/v1/connection/switch-request` は現在のトンネルを切らずに `202 Accepted` を返し、同一トークンから `GET /agent/v1/connection/switch-request/{id}` で結果照会が可能。確認ダイアログには発信元 Muse（旧名・メモ含む）・切替前後方式・公開範囲変化・旧 URL 無効化警告を表示し、リモート `/approval` からの代理承認は禁止しています。
+  - Cloudflare 未設定時は直ちに `409 cloudflare_not_configured` と段階的なローカル設定案内を返し（AI 経由で認証情報を渡さない）、`DesktopState` に `saved_cloudflare` を保持して Tailscale へ戻した後も再切替できるようにしました。
+
+### エンジニアリング・テスト改善
+- **Agent トークンストアの直接単体テストを追加**（[#31](https://github.com/Aenvo/MuseLink/pull/31) · [@andyvandaric](https://github.com/andyvandaric)）：`core/agent_tokens.rs` にハッシュ保存・認証照合・旧トークン移行の冪等性・ストア読込ガード（バージョン・32 件上限・ID 重複・サイズ上限）の単体テストを追加しました。
+- **フロントエンド多言語テーブル純度チェックの追加**（[#27](https://github.com/Aenvo/MuseLink/pull/27) · [@andyvandaric](https://github.com/andyvandaric)）：`pnpm build` 実行前に `messages.ts` の英語・日本語・韓国語テーブルへの他言語文字混入を自動検出し、CI 単体テストへ組み込みました。
+  - `muse-connector/scripts/check-en-purity.mjs` と `check-en-purity.test.mjs` をマージし、`japanese` のハングル混入・`korean` の仮名混入・0 件パース防止へ拡張のうえ `.github/workflows/windows.yml` で `node --test` を実行します。
+- **Tailscale Serve/Funnel タイムアウト・借用マッピング回帰テストを拡充**（[#25](https://github.com/Aenvo/MuseLink/pull/25) · 関連 [#24](https://github.com/Aenvo/MuseLink/issues/24) · [@KammyAugust11](https://github.com/KammyAugust11)）：借用マッピング時の HTTPS 事前確認スキップ、空の `CertDomains`、残りのタイムアウト文言の回帰テストを固定しました。
+- **GitHub Actions の Node.js 20 非推奨警告を解消**：非推奨の Node.js 20 向けアクションをネイティブ Node.js 24 対応メジャー版へ更新しました。
+  - `.github/workflows/windows.yml`、`release.yml`、`signpath-test.yml` を `actions/checkout@v6`・`actions/setup-node@v6`・`pnpm/action-setup@v6`・`actions/upload-artifact@v7`・`actions/download-artifact@v8` へ更新しました。
+
 ## [v0.5.2] - 2026-12-05
 
 ### 新機能

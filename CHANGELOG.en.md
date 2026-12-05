@@ -4,6 +4,24 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
+## [Unreleased]
+
+### Added
+- **Isolated diagnostic logs (`GET /agent/v1/logs`) with per-token opt-in**: Each Muse token can now independently enable isolated diagnostic log reads under **Connection** (off by default) while keeping `~/.muse-bridge` raw log files protected, allowing troubleshooting of only that token's own sanitized audit entries and tunnel/index/health runtime events.
+  - Added `logs: bool` (default `false`, backward-compatible with existing `agent-tokens.json`) to `AgentTokenScopes` returning `403 logs_disabled` when off; audit queries strictly filter by calling `token_id`, exclude other tokens, `/approval/*`, legacy `/api/*`, and `/internal/timed-grant`, and strip remote approval device IDs/labels from `actor`.
+  - Added whitelisted `RuntimeLogCategory` tagging (`tunnel` / `index` / `health` / `service`) in `Audit` so untagged or internal admin records remain invisible; responses redact URLs, local ports, host paths, and tokens, and cap payloads at 30–50 entries and ≤ 32 KiB with a `truncated` flag.
+- **Muse-initiated, locally confirmed tunnel switching & Cloudflare step-by-step guidance**: Authenticated Muses can now inspect read-only `tailscale_cli_ready` and `cloudflare_configured` flags on `GET /agent/v1/connection` (without leaking hostnames or credentials) and submit `POST /agent/v1/connection/switch-request` to switch between Serve, Funnel, and Cloudflare — never silently; every direction (including Funnel → Serve) requires confirmation in a dedicated local desktop dialog and applies after a ~500ms delay.
+  - Valid `POST /agent/v1/connection/switch-request` calls return `202 Accepted` without dropping the active tunnel, with per-token status lookup at `GET /agent/v1/connection/switch-request/{id}`; the local modal displays requester identity (including previous name and local note), current → target provider, exposure delta, and URL invalidation warnings, and cannot be approved remotely via `/approval`.
+  - Requests targeting an unconfigured Cloudflare Named Tunnel fail fast with `409 cloudflare_not_configured` and structured step-by-step guidance to complete the local wizard under **Connection** (never passing credentials through AI); `DesktopState` now preserves `saved_cloudflare` settings across Tailscale switches.
+
+### Engineering & Tests
+- **Direct unit tests for the agent token store** ([#31](https://github.com/Aenvo/MuseLink/pull/31) by [@andyvandaric](https://github.com/andyvandaric)): Added direct unit coverage in `core/agent_tokens.rs` for secret hashing, authentication lookup, legacy migration idempotency, and store load guards (schema version, 32-token ceiling, duplicate IDs, and file size cap).
+- **Frontend locale-table purity guard** ([#27](https://github.com/Aenvo/MuseLink/pull/27) by [@andyvandaric](https://github.com/andyvandaric)): Runs before `pnpm build` to block cross-script paste mistakes in `messages.ts` across English, Japanese, and Korean tables, with unit tests wired into CI.
+  - Merged `muse-connector/scripts/check-en-purity.mjs` and `check-en-purity.test.mjs`, extended checks to reject Hangul in `japanese`, Kana in `korean`, and zero-entry parse regressions, and added `node --test` execution to `.github/workflows/windows.yml`.
+- **Tailscale Serve/Funnel timeout & borrowed-mapping regression tests** ([#25](https://github.com/Aenvo/MuseLink/pull/25), related to [#24](https://github.com/Aenvo/MuseLink/issues/24) by [@KammyAugust11](https://github.com/KammyAugust11)): Pinned regression coverage for borrowed mappings skipping HTTPS pre-flight, blank `CertDomains`, and remaining timeout messages.
+- **Eliminate GitHub Actions Node.js 20 deprecation warnings**: Upgraded workflow actions targeting deprecated Node.js 20 to native Node.js 24 major versions.
+  - Updated `.github/workflows/windows.yml`, `release.yml`, and `signpath-test.yml` to `actions/checkout@v6`, `actions/setup-node@v6`, `pnpm/action-setup@v6`, `actions/upload-artifact@v7`, and `actions/download-artifact@v8`.
+
 ## [v0.5.2] - 2026-12-05
 
 ### Added

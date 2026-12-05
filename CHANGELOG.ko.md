@@ -4,6 +4,24 @@
 
 이 변경 로그는 MuseLink의 기능 업데이트, 보안 강화 및 버그 수정을 기록하며, 저장소 푸시 및 릴리스와 함께 동기화됩니다.
 
+## [Unreleased]
+
+### 추가됨
+- **토큰별 독립 스위치 기반 격리 진단 로그 API(`GET /agent/v1/logs`)**: `~/.muse-bridge` 원본 로그 파일 보호를 유지한 채 **연결** 화면에서 Muse 토큰별로 진단 로그 읽기를 개별 활성화(기본 꺼짐)할 수 있으며, 해당 토큰 자신의 마스킹된 감사 로그와 터널·인덱스·상태 런타임 이벤트만 안전하게 조회할 수 있습니다.
+  - `AgentTokenScopes`에 `logs: bool`(기본 `false`, 기존 `agent-tokens.json` 하위 호환)을 추가해 비활성화 시 `403 logs_disabled`를 반환합니다. 감사 로그는 호출 `token_id`로 엄격 격리해 다른 토큰·`/approval/*`·레거시 `/api/*`·`/internal/timed-grant`를 제외하고 `actor`의 원격 승인 기기 ID와 이름을 제거합니다.
+  - `Audit`에 화이트리스트 기반 `RuntimeLogCategory`(`tunnel` / `index` / `health` / `service`)를 도입해 미분류·내부 관리 이벤트를 차단하고, URL·로컬 포트·호스트 절대 경로·토큰을 마스킹하며 기본 30건(최대 50건)·32 KiB 이하 하드 상한(`truncated` 플래그 포함)으로 반환합니다.
+- **Muse 요청·로컬 확인 기반 터널 전환 및 Cloudflare 단계별 안내**: 인증된 Muse가 `GET /agent/v1/connection`으로 `tailscale_cli_ready` / `cloudflare_configured` 준비 플래그(도메인·자격 증명 비노출)를 확인하고 `POST /agent/v1/connection/switch-request`로 Serve / Funnel / Cloudflare 전환을 요청할 수 있습니다. AI 임의 전환은 금지되며 모든 방향(Funnel → Serve 포함)이 PC 전용 확인 창에서 승인된 뒤 약 500ms 지연 후 전환을 실행합니다.
+  - 유효한 `POST /agent/v1/connection/switch-request`는 현재 터널을 끊지 않고 `202 Accepted`를 반환하며 동일 토큰에서 `GET /agent/v1/connection/switch-request/{id}`로 결과를 조회할 수 있습니다. 로컬 확인 모달은 요청 Muse(이전 이름·로컬 메모 포함), 현재→대상 방식, 노출 범위 변화, 기존 URL 만료 경고를 표시하며 원격 `/approval` 대리 승인은 차단됩니다.
+  - Cloudflare 미구성 상태에서는 즉시 `409 cloudflare_not_configured`와 구조화된 단계별 안내를 반환해 사용자가 로컬 **연결** 탭의 네임드 터널 마법사로 설정하도록 안내합니다(자격 증명을 AI로 전달 금지). 또한 `DesktopState`에 `saved_cloudflare`를 보존해 Tailscale 전환 후에도 설정이 유지됩니다.
+
+### 엔지니어링 및 테스트 개선
+- **Agent 토큰 저장소 직접 단위 테스트 추가**([#31](https://github.com/Aenvo/MuseLink/pull/31), [@andyvandaric](https://github.com/andyvandaric) 기여): `core/agent_tokens.rs`에 해시 저장, 인증 조회, 레거시 마이그레이션 멱등성 및 저장소 로드 가드(버전·32개 상한·중복 ID·크기 상한) 직접 단위 테스트를 추가했습니다.
+- **프런트엔드 다국어 테이블 순도 빌드 가드 추가**([#27](https://github.com/Aenvo/MuseLink/pull/27), [@andyvandaric](https://github.com/andyvandaric) 기여): `pnpm build` 전에 `messages.ts`의 영어·일본어·한국어 테이블에 타 언어 문자가 잘못 붙여넣기 되었는지 자동 검사하고 CI 단위 테스트에 연동했습니다.
+  - `muse-connector/scripts/check-en-purity.mjs` 및 `check-en-purity.test.mjs`를 병합하고 `japanese`의 한글 혼입·`korean`의 가나 혼입·0건 파싱 방지로 확장했으며 `.github/workflows/windows.yml`에 `node --test` 단계를 추가했습니다.
+- **Tailscale Serve/Funnel 시간 초과 및 대여 매핑 회귀 테스트 보강**([#25](https://github.com/Aenvo/MuseLink/pull/25), 관련 [#24](https://github.com/Aenvo/MuseLink/issues/24), [@KammyAugust11](https://github.com/KammyAugust11) 기여): 대여 매핑의 HTTPS 사전 검사 생략, 빈 `CertDomains`, 나머지 시간 초과 문구 회귀 테스트를 고정했습니다.
+- **GitHub Actions Node.js 20 지원 중단 경고 제거**: 지원 중단 예정인 Node.js 20 대상 액션을 네이티브 Node.js 24 지원 메이저 버전으로 업그레이드했습니다.
+  - `.github/workflows/windows.yml`, `release.yml`, `signpath-test.yml`을 `actions/checkout@v6`, `actions/setup-node@v6`, `pnpm/action-setup@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`로 업데이트했습니다.
+
 ## [v0.5.2] - 2026-12-05
 
 ### 추가됨

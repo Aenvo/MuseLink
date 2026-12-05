@@ -4,6 +4,24 @@
 
 本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
+## [Unreleased]
+
+### 新增功能
+- **受控隔离的 Muse 排障诊断日志（`GET /agent/v1/logs`）与每令牌独立开关**：可在「连接」页为单个 Muse 令牌按需开启诊断日志读取（默认关闭），在严守 `~/.muse-bridge` 原始日志文件保护的前提下，让指定 Muse 仅查看自身脱敏后的访问审计与连接/索引/健康事件，大幅提升远程排障效率。
+  - `AgentTokenScopes` 新增 `logs: bool`（默认 `false`，兼容已有 `agent-tokens.json`），未开启返回 `403 logs_disabled`；审计日志严格按当前 `token_id` 过滤并剔除其他令牌、`/approval/*`、旧版 `/api/*` 与 `/internal/timed-grant`，同时剥离 `actor` 中的远程审批设备 ID 与昵称。
+  - `Audit` 新增结构化 `RuntimeLogCategory` 白名单（`tunnel` / `index` / `health` / `service`），默认未分类或内部管理事件一律不可见；对外返回进一步脱敏 URL、本地端口、宿主机绝对路径与令牌，默认限 30 条（上限 50 条）且整包硬截断 ≤ 32 KiB（附 `truncated` 标记）。
+- **由 Muse 发起、本机确认的受控通道切换与 Cloudflare 分步引导**：已认证的 Muse 现可通过 `GET /agent/v1/connection` 读取 `tailscale_cli_ready` / `cloudflare_configured` 可用性标记（不泄露域名或凭据），并通过 `POST /agent/v1/connection/switch-request` 请求切换 Serve / Funnel / Cloudflare；严禁 AI 静默切换，全部方向（含 Funnel → Serve）均在电脑端弹出专用本机确认窗，确认后延迟约 500ms 执行切换。
+  - `POST /agent/v1/connection/switch-request` 合法请求返回 `202 Accepted` 且不立即断开现有连接，并支持同令牌通过 `GET /agent/v1/connection/switch-request/{id}` 查询切换结果；本机确认弹窗清晰展示发起 Muse（含曾用名与备注）、当前→目标方式、暴露面变化与旧地址失效提示，且仅限本机桌面确认（不经远程 `/approval` 代点）。
+  - 目标为 Cloudflare 且本机尚未配置时，直接返回 `409 cloudflare_not_configured` 及结构化分步指引，引导用户在本机「连接」页使用命名隧道向导配置（绝不经 AI 传递凭据）；`DesktopState` 同步保留已填写过的 `saved_cloudflare` 命名隧道参数，避免切回 Tailscale 后丢失配置。
+
+### 工程与测试优化
+- **补齐 Agent 令牌存储直接单元测试**（[#31](https://github.com/Aenvo/MuseLink/pull/31)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：为 `core/agent_tokens.rs` 补充哈希存储、认证校验、旧令牌迁移幂等性与存储加载守卫（版本、32 令牌上限、重复 ID、文件大小上限）直接单测覆盖。
+- **新增前端多语词表纯度构建校验**（[#27](https://github.com/Aenvo/MuseLink/pull/27)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：在 `pnpm build` 前置检查 `messages.ts` 英文/日文/韩文词表是否存在跨语种字符错贴，并接入 CI 单测，避免翻译串表流入发布包。
+  - 合入 `muse-connector/scripts/check-en-purity.mjs` 与 `check-en-purity.test.mjs`，扩展校验 `japanese` 禁含韩文、`korean` 禁含假名及 0 条目解析防呆，并在 `.github/workflows/windows.yml` 运行 `node --test` 用例。
+- **补齐 Tailscale Serve/Funnel 超时与借用映射回归测试**（[#25](https://github.com/Aenvo/MuseLink/pull/25)，关联 [#24](https://github.com/Aenvo/MuseLink/issues/24)，感谢 [@KammyAugust11](https://github.com/KammyAugust11)）：固化借用映射跳过 HTTPS 预检、空白 `CertDomains` 与剩余超时提示等边界回归覆盖。
+- **清理 GitHub Actions Node.js 20 弃用警告**：将工作流中触发 Node.js 20 弃用告警的官方与 pnpm Actions 升级至原生 Node.js 24 版本。
+  - 同步更新 `.github/workflows/windows.yml`、`release.yml` 与 `signpath-test.yml` 至 `actions/checkout@v6`、`actions/setup-node@v6`、`pnpm/action-setup@v6`、`actions/upload-artifact@v7` 与 `actions/download-artifact@v8`。
+
 ## [v0.5.2] - 2026-12-05
 
 ### 新增功能
