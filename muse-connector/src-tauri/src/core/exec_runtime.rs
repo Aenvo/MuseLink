@@ -837,16 +837,36 @@ impl ExecRuntime {
         actor: ApprovalActor,
     ) -> Result<TimedGrantView, String> {
         if !cfg!(windows) || !self.is_enabled() {
-            return Err("请先开启本机命令执行能力".into());
+            return Err(crate::profile::msg(
+                "请先开启本机命令执行能力",
+                "Enable local command execution first",
+                "Enable local command execution first",
+                "Enable local command execution first",
+            ));
         }
         if !(MIN_TIMED_GRANT_SECS..=MAX_TIMED_GRANT_SECS).contains(&duration_sec) {
-            return Err("限时免审批时长须在 1 分钟至 24 小时之间".into());
+            return Err(crate::profile::msg(
+                "限时免审批时长须在 1 分钟至 24 小时之间",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+            ));
         }
         let Some(principal) = self.access.principal_by_id(token_id) else {
-            return Err("未找到已启用的指定 Muse 专用令牌".into());
+            return Err(crate::profile::msg(
+                "未找到已启用的指定 Muse 专用令牌",
+                "The specified enabled Muse token was not found",
+                "The specified enabled Muse token was not found",
+                "The specified enabled Muse token was not found",
+            ));
         };
         if !self.access.principal_can_exec(&principal) {
-            return Err("该 Muse 令牌当前未具备命令执行权限".into());
+            return Err(crate::profile::msg(
+                "该 Muse 令牌当前未具备命令执行权限",
+                "This Muse token does not currently have command execution permission",
+                "This Muse token does not currently have command execution permission",
+                "This Muse token does not currently have command execution permission",
+            ));
         }
         let now = Instant::now();
         let delta = Duration::from_secs(duration_sec);
@@ -1544,7 +1564,12 @@ impl ExecRuntime {
                         }
                         drop(state);
                         self.record_expired_audits(outcome.expired_approvals);
-                        return Err("当前运行中的命令数量已达上限，请稍后重试".into());
+                        return Err(crate::profile::msg(
+                            "当前运行中的命令数量已达上限，请稍后重试",
+                            "The number of running commands is at the limit; try again later",
+                            "The number of running commands is at the limit; try again later",
+                            "The number of running commands is at the limit; try again later",
+                        ));
                     }
                     if decision == ApprovalDecision::AllowSession && pending.view.allow_session {
                         state.recent_expired_sessions.retain(|(_, s)| {
