@@ -8,10 +8,16 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 18790;
 
+pub const DEFAULT_EXEC_CONCURRENCY_LIMIT: usize = 8;
+pub const MIN_EXEC_CONCURRENCY_LIMIT: usize = 1;
+pub const MAX_EXEC_CONCURRENCY_LIMIT: usize = 32;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BridgeConfig {
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_exec_concurrency_limit")]
+    pub exec_concurrency_limit: usize,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -20,6 +26,10 @@ pub struct BridgeConfig {
 
 fn default_port() -> u16 {
     DEFAULT_PORT
+}
+
+fn default_exec_concurrency_limit() -> usize {
+    DEFAULT_EXEC_CONCURRENCY_LIMIT
 }
 
 impl Default for BridgeConfig {
@@ -31,6 +41,7 @@ impl Default for BridgeConfig {
         }
         Self {
             port: DEFAULT_PORT,
+            exec_concurrency_limit: DEFAULT_EXEC_CONCURRENCY_LIMIT,
             read_only: true,
             roots,
         }
@@ -57,6 +68,15 @@ pub fn audit_path() -> PathBuf {
 }
 
 impl BridgeConfig {
+    /// The effective exec concurrency ceiling: the configured value clamped
+    /// into `MIN_EXEC_CONCURRENCY_LIMIT..=MAX_EXEC_CONCURRENCY_LIMIT`. There
+    /// is deliberately no 0/unbounded mode; clamping (rather than rejecting)
+    /// keeps a hand-edited config from failing to load over one bad number.
+    pub fn exec_concurrency_limit(&self) -> usize {
+        self.exec_concurrency_limit
+            .clamp(MIN_EXEC_CONCURRENCY_LIMIT, MAX_EXEC_CONCURRENCY_LIMIT)
+    }
+
     pub fn load() -> std::io::Result<Self> {
         Self::load_from(&config_path())
     }
@@ -143,6 +163,44 @@ fn expand_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_concurrency_limit_defaults_to_eight_and_clamps() {
+        let mut cfg = BridgeConfig::default();
+        assert_eq!(cfg.exec_concurrency_limit(), DEFAULT_EXEC_CONCURRENCY_LIMIT);
+        assert_eq!(cfg.exec_concurrency_limit(), 8);
+        cfg.exec_concurrency_limit = 1;
+        assert_eq!(cfg.exec_concurrency_limit(), 1);
+        cfg.exec_concurrency_limit = 32;
+        assert_eq!(cfg.exec_concurrency_limit(), 32);
+        cfg.exec_concurrency_limit = 0;
+        assert_eq!(cfg.exec_concurrency_limit(), 1);
+        cfg.exec_concurrency_limit = 33;
+        assert_eq!(cfg.exec_concurrency_limit(), 32);
+    }
+
+    #[test]
+    fn exec_concurrency_limit_loads_with_default_and_survives_out_of_range() {
+        let dir =
+            std::env::temp_dir().join(format!("muse-config-{}", crate::core::token::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({"roots":{"r":dir.clone()}}).to_string(),
+        )
+        .unwrap();
+        let cfg = BridgeConfig::load_from(&path).unwrap();
+        assert_eq!(cfg.exec_concurrency_limit(), 8);
+        std::fs::write(
+            &path,
+            serde_json::json!({"roots":{"r":dir},"exec_concurrency_limit":33}).to_string(),
+        )
+        .unwrap();
+        let cfg = BridgeConfig::load_from(&path).unwrap();
+        assert_eq!(cfg.exec_concurrency_limit, 33);
+        assert_eq!(cfg.exec_concurrency_limit(), 32);
+    }
     #[test]
     fn legacy_defaults_and_unknown_fields_survive_atomic_save() {
         let dir =

@@ -541,6 +541,7 @@ impl RuntimeProfile {
             std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
             let cfg = BridgeConfig {
                 port: 18795,
+                exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
                 read_only: true,
                 roots: [("development".into(), root)].into(),
             };

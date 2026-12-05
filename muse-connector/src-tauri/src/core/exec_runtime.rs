@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,12 +13,15 @@ use super::access::{ERR_NOT_AUTHORIZED, ERR_PROTECTED, Operation};
 use super::access_runtime::AccessRuntime;
 use super::agent_tokens::AgentPrincipal;
 use super::audit::{Audit, AuditEntry, now_iso};
+use super::config::{
+    DEFAULT_EXEC_CONCURRENCY_LIMIT, MAX_EXEC_CONCURRENCY_LIMIT, MIN_EXEC_CONCURRENCY_LIMIT,
+};
 use super::exec_policy::{
-    ExecMode, ExecRequest, RiskTier, ValidatedExec, evaluate, validate_request,
+    DEFAULT_WAIT_MS, ExecMode, ExecRequest, MAX_WAIT_MS, RiskTier, ValidatedExec, evaluate,
+    validate_request,
 };
 use super::token;
 
-const MAX_CONCURRENT_RUNNING: usize = 4;
 const MAX_RETAINED_JOBS: usize = 64;
 const MAX_RECENT_EXECS: usize = 30;
 const JOB_RETENTION: Duration = Duration::from_secs(15 * 60);
@@ -522,6 +525,7 @@ pub(crate) struct ExecRuntime {
     temp_root: PathBuf,
     enabled: RwLock<bool>,
     approval_ttl_secs: AtomicU64,
+    exec_concurrency_limit: AtomicUsize,
     state: Mutex<State>,
     audit: OnceLock<AuditHandle>,
     notifier: OnceLock<Arc<dyn Fn(ApprovalEvent) + Send + Sync>>,
@@ -596,6 +600,7 @@ impl ExecRuntime {
             temp_root: home.join("exec-tmp"),
             enabled: RwLock::new(initial_enabled),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
+            exec_concurrency_limit: AtomicUsize::new(DEFAULT_EXEC_CONCURRENCY_LIMIT),
             state: Mutex::new(State::default()),
             audit: OnceLock::new(),
             notifier: OnceLock::new(),
@@ -616,6 +621,17 @@ impl ExecRuntime {
 
     pub(crate) fn approval_ttl(&self) -> Duration {
         Duration::from_secs(self.approval_ttl_secs.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn set_exec_concurrency_limit(&self, limit: usize) {
+        self.exec_concurrency_limit.store(
+            limit.clamp(MIN_EXEC_CONCURRENCY_LIMIT, MAX_EXEC_CONCURRENCY_LIMIT),
+            Ordering::Release,
+        );
+    }
+
+    pub(crate) fn exec_concurrency_limit(&self) -> usize {
+        self.exec_concurrency_limit.load(Ordering::Acquire)
     }
 
     pub(crate) fn subscribe_events(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -1234,7 +1250,7 @@ impl ExecRuntime {
                 self.finish_prune(outcome);
                 state = self.state.lock().unwrap();
             }
-            if state.running_count() >= MAX_CONCURRENT_RUNNING {
+            if state.running_count() >= self.exec_concurrency_limit() {
                 return Err(ExecSubmitError::Busy);
             }
             match verdict.tier {
@@ -1434,7 +1450,6 @@ impl ExecRuntime {
                 updated_at: ts,
             });
         }
-        let wait_ms = validated.wait_ms;
         self.spawn_worker(
             job_id.clone(),
             principal.token_id.clone(),
@@ -1453,17 +1468,36 @@ impl ExecRuntime {
         self.bump_external_event();
 
         drop(guard);
-        // 短等待：快命令在 wait_ms 内完成可直接 200 返回结果，避免二次轮询
-        if wait_ms > 0 {
-            let (lock, cv) = &*done_signal;
-            if let Ok(guard) = lock.lock() {
-                let _ = cv.wait_timeout_while(guard, Duration::from_millis(wait_ms), |done| !*done);
-            }
-        }
 
         let view = self.get_job_for(&principal.token_id, &job_id).unwrap();
         let status_code = if view.status.is_terminal() { 200 } else { 202 };
         Ok((status_code, view))
+    }
+
+    /// Waits up to the request's effective `wait_ms` for a job to finish,
+    /// holding no caller-side permit while it waits. `agent_exec_submit`
+    /// calls this after its `file_jobs` blocking section returns, so a
+    /// waiting submit no longer queues `/read`, `/write`, and `/list`
+    /// behind the short-wait that used to run inside `submit`.
+    pub(crate) fn wait_for_job(&self, token_id: &str, job_id: &str, wait_ms: Option<u64>) {
+        let wait_ms = wait_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS);
+        if wait_ms == 0 {
+            return;
+        }
+        let signal = {
+            let state = self.state.lock().unwrap();
+            state
+                .jobs
+                .get(job_id)
+                .filter(|job| job.token_id == token_id)
+                .map(|job| job.done_signal.clone())
+        };
+        if let Some(signal) = signal {
+            let (lock, cv) = &*signal;
+            if let Ok(guard) = lock.lock() {
+                let _ = cv.wait_timeout_while(guard, Duration::from_millis(wait_ms), |done| !*done);
+            }
+        }
     }
 
     pub(crate) fn approval_risk(&self, approval_id: &str) -> Option<(RiskTier, bool)> {
@@ -1534,7 +1568,7 @@ impl ExecRuntime {
                     (Some((pending, None)), remaining, outcome.expired_approvals)
                 }
                 ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession => {
-                    if state.running_count() >= MAX_CONCURRENT_RUNNING {
+                    if state.running_count() >= self.exec_concurrency_limit() {
                         if let Some(job) = state.jobs.get_mut(&pending.view.job_id) {
                             job.status = ExecJobStatus::Failed;
                             job.error = Some("too many running commands".into());
