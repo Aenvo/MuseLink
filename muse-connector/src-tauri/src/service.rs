@@ -3714,6 +3714,30 @@ mod tests {
             submit_ping(&principal_b, "b"),
             Err(ExecSubmitError::Busy)
         ));
+        // Cancel the two running jobs and wait for them to terminate, so
+        // their processes no longer hold the fixture directory open.
+        controller
+            .exec
+            .cancel_job_for(&principal_a.token_id, &first.job_id);
+        controller
+            .exec
+            .cancel_job_for(&principal_b.token_id, &second.job_id);
+        for (token_id, job_id) in [
+            (&principal_a.token_id, &first.job_id),
+            (&principal_b.token_id, &second.job_id),
+        ] {
+            for _ in 0..40 {
+                if controller
+                    .exec
+                    .get_job_for(token_id, job_id)
+                    .map(|view| view.status.is_terminal())
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
     }
