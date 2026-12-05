@@ -2765,6 +2765,15 @@ mod tests {
         let mut profile = profile();
         profile.onboarding_qa = true;
         let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        // This test asserts the Chinese form of a localized error. Drive
+        // the language through the production path: save_language persists
+        // it and updates the shared cell, while open_inner re-seeds the
+        // cell from the loaded desktop state (whose default follows the
+        // system locale).
+        controller
+            .save_language(crate::profile::Language::Chinese)
+            .await
+            .unwrap();
         let inside = profile.home.join("files/inside");
         let restricted = inside.join("restricted");
         let outside = profile.home.join("outside");
