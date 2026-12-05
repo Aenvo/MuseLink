@@ -1,5 +1,8 @@
 //! 隧道适配器。开发 profile 不调用真实工具；只撤销本应用拥有的入口。
-use crate::profile::{ProviderKind, ProviderSettings, RuntimeProfile};
+use crate::profile::{
+    Language, ProviderKind, ProviderSettings, RuntimeProfile, current_language, msg, msg_for, msgf,
+    msgf_for,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(test)]
@@ -45,7 +48,12 @@ impl Default for TunnelStatus {
             url: None,
             enabled: false,
             last_check: String::new(),
-            note: "尚未探测".into(),
+            note: msg(
+                "尚未探测",
+                "Not probed yet",
+                "Not probed yet",
+                "Not probed yet",
+            ),
             api_port: 0,
             cloudflared_running: None,
             cloudflare_diagnostic: None,
@@ -73,7 +81,12 @@ impl TunnelObservation {
             configured: owned,
             online: owned,
             url: None,
-            note: "开发模拟连接，不创建公网入口".into(),
+            note: msg(
+                "开发模拟连接，不创建公网入口",
+                "Development simulated connection; no public entry is created",
+                "Development simulated connection; no public entry is created",
+                "Development simulated connection; no public entry is created",
+            ),
             exit_detail: None,
         }
     }
@@ -190,7 +203,12 @@ fn summarize_cli_error(stderr: &str, stdout: &str) -> String {
         .take(3)
         .collect();
     if lines.is_empty() {
-        "请检查工具登录与权限".to_string()
+        msg(
+            "请检查工具登录与权限",
+            "Check the tool sign-in and permissions",
+            "Check the tool sign-in and permissions",
+            "Check the tool sign-in and permissions",
+        )
     } else {
         lines.join(" / ").chars().take(400).collect()
     }
@@ -210,13 +228,25 @@ fn parse_tailscale_json(
             .take(120)
             .collect();
         let output = if preview.is_empty() {
-            "空输出".to_string()
+            msg("空输出", "empty output", "empty output", "empty output")
         } else {
             preview
         };
         match exe {
-            Some(path) => format!("{label}（工具：{}，输出：{}）", path.display(), output),
-            None => format!("{label}（输出：{}）", output),
+            Some(path) => msgf(
+                "{}（工具：{}，输出：{}）",
+                "{} (tool: {}, output: {})",
+                "{} (tool: {}, output: {})",
+                "{} (tool: {}, output: {})",
+                &[&label, &path.display(), &output],
+            ),
+            None => msgf(
+                "{}（输出：{}）",
+                "{} (output: {})",
+                "{} (output: {})",
+                "{} (output: {})",
+                &[&label, &output],
+            ),
         }
     })
 }
@@ -261,9 +291,21 @@ fn format_cli_timeout_error(args: &[&str], timeout: Duration) -> String {
     let subcommand = summarize_cli_subcommand(args);
     let secs = timeout.as_secs();
     if subcommand.is_empty() {
-        format!("命令超时（等待 {secs} 秒），子进程已取消")
+        crate::profile::msgf(
+            "命令超时（等待 {} 秒），子进程已取消",
+            "Command timed out (waited {} seconds); the child process was cancelled",
+            "Command timed out (waited {} seconds); the child process was cancelled",
+            "Command timed out (waited {} seconds); the child process was cancelled",
+            &[&secs],
+        )
     } else {
-        format!("命令超时（{subcommand}，等待 {secs} 秒），子进程已取消")
+        crate::profile::msgf(
+            "命令超时（{}，等待 {} 秒），子进程已取消",
+            "Command timed out ({}, waited {} seconds); the child process was cancelled",
+            "Command timed out ({}, waited {} seconds); the child process was cancelled",
+            "Command timed out ({}, waited {} seconds); the child process was cancelled",
+            &[&subcommand, &secs],
+        )
     }
 }
 
@@ -274,14 +316,27 @@ pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, Str
     let out = tokio::time::timeout(timeout, cmd.output())
         .await
         .map_err(|_| format_cli_timeout_error(args, timeout))?
-        .map_err(|e| format!("工具启动失败：{}", e.kind()))?;
+        .map_err(|e| {
+            msgf(
+                "工具启动失败：{}",
+                "Failed to start the tool: {}",
+                "Failed to start the tool: {}",
+                "Failed to start the tool: {}",
+                &[&e.kind()],
+            )
+        })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        return Err(format!(
-            "工具退出码 {:?}：{}",
-            out.status.code(),
-            summarize_cli_error(&stderr, &stdout)
+        return Err(msgf(
+            "工具退出码 {}：{}",
+            "Tool exit code {}: {}",
+            "Tool exit code {}: {}",
+            "Tool exit code {}: {}",
+            &[
+                &format!("{:?}", out.status.code()),
+                &summarize_cli_error(&stderr, &stdout),
+            ],
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -311,7 +366,7 @@ pub enum TunnelStopOutcome {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CloudflareDiagnostic {
-    pub(crate) message: &'static str,
+    pub(crate) message: String,
     time: String,
 }
 
@@ -321,6 +376,9 @@ struct CloudflareOutput {
     diagnostic: Option<CloudflareDiagnostic>,
     last_error_line: Option<String>,
     last_line: Option<String>,
+    /// Language snapshotted when the output reader started, so lines
+    /// classified later (after pipe awaits) speak one language.
+    language: Language,
 }
 
 fn sanitize_cloudflare_line(raw: &str) -> Option<String> {
@@ -375,13 +433,31 @@ impl CloudflareOutput {
             self.last_line = Some(clean);
         }
         let message = if line.contains("Unable to reach the origin service") {
-            "Cloudflare 无法连接本地服务"
+            msg_for(
+                self.language,
+                "Cloudflare 无法连接本地服务",
+                "Cloudflare cannot reach the local service",
+                "Cloudflare cannot reach the local service",
+                "Cloudflare cannot reach the local service",
+            )
         } else if line.contains("no such host") || line.contains("failed to resolve") {
-            "Cloudflare 域名解析失败"
+            msg_for(
+                self.language,
+                "Cloudflare 域名解析失败",
+                "Cloudflare domain resolution failed",
+                "Cloudflare domain resolution failed",
+                "Cloudflare domain resolution failed",
+            )
         } else if line.contains("Failed to serve tunnel connection")
             || line.contains("failed to dial to edge")
         {
-            "Cloudflare 边缘连接失败"
+            msg_for(
+                self.language,
+                "Cloudflare 边缘连接失败",
+                "Cloudflare edge connection failed",
+                "Cloudflare edge connection failed",
+                "Cloudflare edge connection failed",
+            )
         } else {
             return;
         };
@@ -417,6 +493,7 @@ async fn read_cloudflare_output(
     output: Arc<Mutex<CloudflareOutput>>,
 ) {
     use tokio::io::AsyncReadExt;
+    output.lock().unwrap().language = current_language();
     let mut buf = [0u8; 1024];
     let mut line = Vec::new();
     while let Ok(n) = pipe.read(&mut buf).await {
@@ -615,15 +692,26 @@ impl TunnelManager {
             })
             .map_err(|e| e.to_string())?,
         )
-        .map_err(|_| "不能保存隧道归属，已拒绝修改入口".into())
+        .map_err(|_| {
+            msg(
+                "不能保存隧道归属，已拒绝修改入口",
+                "Could not save the tunnel ownership record; changing the entry was refused",
+                "Could not save the tunnel ownership record; changing the entry was refused",
+                "Could not save the tunnel ownership record; changing the entry was refused",
+            )
+        })
     }
     async fn tailscale_cli(&self, args: &[&str]) -> Result<String, String> {
         #[cfg(test)]
         if let Some(cli) = &self.test_cli {
             return cli(args);
         }
-        let exe = discover_executable(&exe_file_name("tailscale"))
-            .ok_or("未检测到 Tailscale，请先安装并登录")?;
+        let exe = discover_executable(&exe_file_name("tailscale")).ok_or(msg(
+            "未检测到 Tailscale，请先安装并登录",
+            "Tailscale was not detected; install it and sign in first",
+            "Tailscale was not detected; install it and sign in first",
+            "Tailscale was not detected; install it and sign in first",
+        ))?;
         run_cli(&exe, args).await
     }
     async fn tailscale_exe_for_diagnostics(&self) -> Option<PathBuf> {
@@ -636,18 +724,43 @@ impl TunnelManager {
     async fn mapping_status(&self, mode: &str) -> Result<Value, String> {
         let exe = self.tailscale_exe_for_diagnostics().await;
         let raw = self.tailscale_cli(&[mode, "status", "--json"]).await?;
-        parse_tailscale_json(exe.as_deref(), &raw, "无法解析 Tailscale 配置，未改变入口")
+        parse_tailscale_json(
+            exe.as_deref(),
+            &raw,
+            msg(
+                "无法解析 Tailscale 配置，未改变入口",
+                "Could not parse the Tailscale configuration; the entry was not changed",
+                "Could not parse the Tailscale configuration; the entry was not changed",
+                "Could not parse the Tailscale configuration; the entry was not changed",
+            ),
+        )
     }
     async fn verify_tailscale_https_ready(&self) -> Result<(), String> {
         let exe = self.tailscale_exe_for_diagnostics().await;
         let raw = self.tailscale_cli(&["status", "--json"]).await?;
-        let node = parse_tailscale_json(exe.as_deref(), &raw, "节点状态解析失败")?;
+        let node = parse_tailscale_json(
+            exe.as_deref(),
+            &raw,
+            msg(
+                "节点状态解析失败",
+                "Failed to parse the node status",
+                "Failed to parse the node status",
+                "Failed to parse the node status",
+            ),
+        )?;
         check_tailscale_https_ready(&node)
     }
     fn forget_owner(&self) -> Result<(), String> {
         match std::fs::remove_file(self.owner_path()) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result.map_err(|_| "入口已停止，但归属记录清理失败".into()),
+            result => result.map_err(|_| {
+                msg(
+                    "入口已停止，但归属记录清理失败",
+                    "The entry was stopped, but cleaning up the ownership record failed",
+                    "The entry was stopped, but cleaning up the ownership record failed",
+                    "The entry was stopped, but cleaning up the ownership record failed",
+                )
+            }),
         }
     }
     pub async fn start(
@@ -692,7 +805,7 @@ impl TunnelManager {
                         .await?;
                     let after = self.mapping_status(mode).await?;
                     let mapping = matching_mapping(&after, port, https_port, funnel)?
-                        .ok_or("无法确认新建隧道映射，已保留现场配置")?;
+                        .ok_or(msg("无法确认新建隧道映射，已保留现场配置", "Could not confirm the new tunnel mapping; the existing configuration was kept", "Could not confirm the new tunnel mapping; the existing configuration was kept", "Could not confirm the new tunnel mapping; the existing configuration was kept"))?;
                     created_here = true;
                     self.usage = TunnelUse::Created(mapping.clone());
                     if let Err(error) = self.remember(settings, port, Some(mapping)) {
@@ -702,8 +815,12 @@ impl TunnelManager {
                 }
             }
             ProviderKind::CloudflareNamed => {
-                let exe = discover_executable(&exe_file_name("cloudflared"))
-                    .ok_or("未检测到 cloudflared，请先安装")?;
+                let exe = discover_executable(&exe_file_name("cloudflared")).ok_or(msg(
+                    "未检测到 cloudflared，请先安装",
+                    "cloudflared was not detected; install it first",
+                    "cloudflared was not detected; install it first",
+                    "cloudflared was not detected; install it first",
+                ))?;
                 self.start_cloudflared(&exe, settings, port)?;
                 // Give cloudflared a short window to publish its local readiness port
                 // and establish an initial edge connection before reporting status.
@@ -736,16 +853,27 @@ impl TunnelManager {
         ]);
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cloudflared 启动失败：{}", e.kind()))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            msgf(
+                "cloudflared 启动失败：{}",
+                "cloudflared failed to start: {}",
+                "cloudflared failed to start: {}",
+                "cloudflared failed to start: {}",
+                &[&e.kind()],
+            )
+        })?;
         #[cfg(windows)]
         {
             match crate::core::job::ChildJob::attach_tokio(&child) {
                 Ok(job) => self.child_job = Some(job),
                 Err(_) => {
                     let _ = child.start_kill();
-                    return Err("无法建立隧道子进程退出保护，已取消启动".into());
+                    return Err(msg(
+                        "无法建立隧道子进程退出保护，已取消启动",
+                        "Could not set up exit protection for the tunnel child process; start was cancelled",
+                        "Could not set up exit protection for the tunnel child process; start was cancelled",
+                        "Could not set up exit protection for the tunnel child process; start was cancelled",
+                    ));
                 }
             }
         }
@@ -805,7 +933,12 @@ impl TunnelManager {
                 .is_err()
             {
                 self.child = Some(child);
-                return Err("隧道子进程停止超时，文件服务将单独停止".into());
+                return Err(msg(
+                    "隧道子进程停止超时，文件服务将单独停止",
+                    "Stopping the tunnel child process timed out; the file service will stop separately",
+                    "Stopping the tunnel child process timed out; the file service will stop separately",
+                    "Stopping the tunnel child process timed out; the file service will stop separately",
+                ));
             }
         }
         #[cfg(windows)]
@@ -840,6 +973,7 @@ impl TunnelManager {
         Ok(outcome)
     }
     pub async fn observe(&mut self) -> Result<TunnelObservation, String> {
+        let lang = current_language();
         if self.profile.is_development() {
             return Ok(TunnelObservation::simulated(self.usage != TunnelUse::Idle));
         }
@@ -864,7 +998,15 @@ impl TunnelManager {
             ProviderKind::CloudflareNamed => {
                 let (running, exit_status) = match self.child.as_mut() {
                     Some(child) => {
-                        match child.try_wait().map_err(|_| "无法检查 cloudflared 进程")? {
+                        match child.try_wait().map_err(|_| {
+                            msg_for(
+                                lang,
+                                "无法检查 cloudflared 进程",
+                                "Could not check the cloudflared process",
+                                "Could not check the cloudflared process",
+                                "Could not check the cloudflared process",
+                            )
+                        })? {
                             None => (true, None),
                             Some(status) => (false, Some(status)),
                         }
@@ -899,11 +1041,29 @@ impl TunnelManager {
                     online: ready,
                     url,
                     note: if ready {
-                        "Cloudflare 边缘连接已就绪".into()
+                        msg_for(
+                            lang,
+                            "Cloudflare 边缘连接已就绪",
+                            "The Cloudflare edge connection is ready",
+                            "The Cloudflare edge connection is ready",
+                            "The Cloudflare edge connection is ready",
+                        )
                     } else if running {
-                        "cloudflared 正在运行，等待边缘连接就绪".into()
+                        msg_for(
+                            lang,
+                            "cloudflared 正在运行，等待边缘连接就绪",
+                            "cloudflared is running; waiting for the edge connection",
+                            "cloudflared is running; waiting for the edge connection",
+                            "cloudflared is running; waiting for the edge connection",
+                        )
                     } else {
-                        "隧道进程已退出".into()
+                        msg_for(
+                            lang,
+                            "隧道进程已退出",
+                            "The tunnel process has exited",
+                            "The tunnel process has exited",
+                            "The tunnel process has exited",
+                        )
                     },
                     exit_detail,
                 })
@@ -945,7 +1105,12 @@ fn check_tailscale_https_ready(node: &Value) -> Result<(), String> {
     if let Some(state) = node.get("BackendState").and_then(Value::as_str)
         && state != "Running"
     {
-        return Err("Tailscale 尚未登录或未运行，请先在 Tailscale 客户端完成登录后重试".into());
+        return Err(crate::profile::msg(
+            "Tailscale 尚未登录或未运行，请先在 Tailscale 客户端完成登录后重试",
+            "Tailscale is not signed in or not running; sign in in the Tailscale client first, then retry",
+            "Tailscale is not signed in or not running; sign in in the Tailscale client first, then retry",
+            "Tailscale is not signed in or not running; sign in in the Tailscale client first, then retry",
+        ));
     }
     let has_cert_domain = node
         .get("CertDomains")
@@ -957,7 +1122,12 @@ fn check_tailscale_https_ready(node: &Value) -> Result<(), String> {
         });
     if !has_cert_domain {
         return Err(
-            "Tailnet 尚未启用 HTTPS Certificates，无法为 Serve/Funnel 签发证书；请先在 Tailscale 管理控制台 DNS 页面开启 HTTPS Certificates 后重试"
+            crate::profile::msg(
+            "Tailnet 尚未启用 HTTPS Certificates，无法为 Serve/Funnel 签发证书；请先在 Tailscale 管理控制台 DNS 页面开启 HTTPS Certificates 后重试",
+            "HTTPS Certificates are not enabled for this tailnet, so no certificate can be issued for Serve/Funnel; enable HTTPS Certificates on the DNS page of the Tailscale admin console first, then retry",
+            "HTTPS Certificates are not enabled for this tailnet, so no certificate can be issued for Serve/Funnel; enable HTTPS Certificates on the DNS page of the Tailscale admin console first, then retry",
+            "HTTPS Certificates are not enabled for this tailnet, so no certificate can be issued for Serve/Funnel; enable HTTPS Certificates on the DNS page of the Tailscale admin console first, then retry",
+        )
                 .into(),
         );
     }
@@ -1002,16 +1172,30 @@ fn matching_mapping(
         ));
     }
     if funnel && has_serve_only_mapping(cfg, port, https_port) {
-        return Err(format!(
-            "检测到 HTTPS 端口 {https_port} 已配置 Tailscale Serve（仅内网），已拒绝自动开启公网 Funnel；如需仅 Tailnet 内网访问，请在连接页切换为 Tailscale Serve"
+        return Err(msgf(
+            "检测到 HTTPS 端口 {} 已配置 Tailscale Serve（仅内网），已拒绝自动开启公网 Funnel；如需仅 Tailnet 内网访问，请在连接页切换为 Tailscale Serve",
+            "HTTPS port {} is already configured with Tailscale Serve (tailnet only); automatically enabling public Funnel was refused. For tailnet-only access, switch to Tailscale Serve on the Connection page",
+            "HTTPS port {} is already configured with Tailscale Serve (tailnet only); automatically enabling public Funnel was refused. For tailnet-only access, switch to Tailscale Serve on the Connection page",
+            "HTTPS port {} is already configured with Tailscale Serve (tailnet only); automatically enabling public Funnel was refused. For tailnet-only access, switch to Tailscale Serve on the Connection page",
+            &[&https_port],
         ));
     }
     if !funnel && has_funnel_enabled_on_port(cfg, https_port) {
-        return Err(format!(
-            "HTTPS 端口 {https_port} 当前已开启公网 Tailscale Funnel，已拒绝按仅内网模式接管；请先关闭 Funnel 或切换至 Tailscale Funnel 模式"
+        return Err(msgf(
+            "HTTPS 端口 {} 当前已开启公网 Tailscale Funnel，已拒绝按仅内网模式接管；请先关闭 Funnel 或切换至 Tailscale Funnel 模式",
+            "HTTPS port {} currently has public Tailscale Funnel on; taking it over in tailnet-only mode was refused. Turn Funnel off first or switch to Tailscale Funnel mode",
+            "HTTPS port {} currently has public Tailscale Funnel on; taking it over in tailnet-only mode was refused. Turn Funnel off first or switch to Tailscale Funnel mode",
+            "HTTPS port {} currently has public Tailscale Funnel on; taking it over in tailnet-only mode was refused. Turn Funnel off first or switch to Tailscale Funnel mode",
+            &[&https_port],
         ));
     }
-    Err(format!("HTTPS 端口 {https_port} 路由结构未知，未改变转发"))
+    Err(msgf(
+        "HTTPS 端口 {} 路由结构未知，未改变转发",
+        "The routing structure of HTTPS port {} is unknown; forwarding was not changed",
+        "The routing structure of HTTPS port {} is unknown; forwarding was not changed",
+        "The routing structure of HTTPS port {} is unknown; forwarding was not changed",
+        &[&https_port],
+    ))
 }
 
 pub(crate) async fn observe_tailscale_target(
@@ -1044,12 +1228,35 @@ async fn observe_tailscale_mode(
     https_port: u16,
     require_funnel: bool,
 ) -> Result<TunnelObservation, String> {
-    let exe = discover_executable(&exe_file_name("tailscale")).ok_or("未安装 Tailscale")?;
+    let exe = discover_executable(&exe_file_name("tailscale")).ok_or(msg(
+        "未安装 Tailscale",
+        "Tailscale is not installed",
+        "Tailscale is not installed",
+        "Tailscale is not installed",
+    ))?;
     let subcommand = if require_funnel { "funnel" } else { "serve" };
     let raw = run_cli(&exe, &[subcommand, "status", "--json"]).await?;
-    let cfg = parse_tailscale_json(Some(&exe), &raw, "Tailscale 状态未知：配置解析失败")?;
+    let cfg = parse_tailscale_json(
+        Some(&exe),
+        &raw,
+        msg(
+            "Tailscale 状态未知：配置解析失败",
+            "Tailscale status unknown: configuration parsing failed",
+            "Tailscale status unknown: configuration parsing failed",
+            "Tailscale status unknown: configuration parsing failed",
+        ),
+    )?;
     let node_raw = run_cli(&exe, &["status", "--json"]).await?;
-    let node = parse_tailscale_json(Some(&exe), &node_raw, "节点状态解析失败")?;
+    let node = parse_tailscale_json(
+        Some(&exe),
+        &node_raw,
+        msg(
+            "节点状态解析失败",
+            "Failed to parse the node status",
+            "Failed to parse the node status",
+            "Failed to parse the node status",
+        ),
+    )?;
     let online = node["BackendState"] == "Running" && node["Self"]["Online"] == true;
     Ok(evaluate_tailscale_status(
         &cfg,
@@ -1081,15 +1288,34 @@ fn evaluate_tailscale_status(
             online,
             url,
             note: if !online {
-                "Tailscale 节点未在线".into()
+                msg(
+                    "Tailscale 节点未在线",
+                    "The Tailscale node is offline",
+                    "The Tailscale node is offline",
+                    "The Tailscale node is offline",
+                )
             } else if serve_only {
-                format!(
-                    "检测到 HTTPS 端口 {https_port} 已配置 Tailscale Serve（仅内网）；如需仅 Tailnet 访问，请在连接页切换为 Tailscale Serve"
+                msgf(
+                    "检测到 HTTPS 端口 {} 已配置 Tailscale Serve（仅内网）；如需仅 Tailnet 访问，请在连接页切换为 Tailscale Serve",
+                    "HTTPS port {} is already configured with Tailscale Serve (tailnet only). For tailnet-only access, switch to Tailscale Serve on the Connection page",
+                    "HTTPS port {} is already configured with Tailscale Serve (tailnet only). For tailnet-only access, switch to Tailscale Serve on the Connection page",
+                    "HTTPS port {} is already configured with Tailscale Serve (tailnet only). For tailnet-only access, switch to Tailscale Serve on the Connection page",
+                    &[&https_port],
                 )
             } else if !configured {
-                "隧道映射与当前 API 不一致".into()
+                msg(
+                    "隧道映射与当前 API 不一致",
+                    "The tunnel mapping does not match the current API",
+                    "The tunnel mapping does not match the current API",
+                    "The tunnel mapping does not match the current API",
+                )
             } else {
-                "隧道已配置；公网来源尚未验证".into()
+                msg(
+                    "隧道已配置；公网来源尚未验证",
+                    "The tunnel is configured; the public origin is not verified yet",
+                    "The tunnel is configured; the public origin is not verified yet",
+                    "The tunnel is configured; the public origin is not verified yet",
+                )
             },
             exit_detail: None,
         }
@@ -1107,13 +1333,34 @@ fn evaluate_tailscale_status(
             online,
             url,
             note: if !online {
-                "Tailscale 节点未在线".into()
+                msg(
+                    "Tailscale 节点未在线",
+                    "The Tailscale node is offline",
+                    "The Tailscale node is offline",
+                    "The Tailscale node is offline",
+                )
             } else if funnel_on {
-                format!("HTTPS 端口 {https_port} 当前已开启公网 Funnel，与仅 Tailnet 内网模式不符")
+                msgf(
+                    "HTTPS 端口 {} 当前已开启公网 Funnel，与仅 Tailnet 内网模式不符",
+                    "HTTPS port {} currently has public Tailscale Funnel on, which does not match tailnet-only mode",
+                    "HTTPS port {} currently has public Tailscale Funnel on, which does not match tailnet-only mode",
+                    "HTTPS port {} currently has public Tailscale Funnel on, which does not match tailnet-only mode",
+                    &[&https_port],
+                )
             } else if !configured {
-                "隧道映射与当前 API 不一致".into()
+                msg(
+                    "隧道映射与当前 API 不一致",
+                    "The tunnel mapping does not match the current API",
+                    "The tunnel mapping does not match the current API",
+                    "The tunnel mapping does not match the current API",
+                )
             } else {
-                "Tailnet 内网转发已配置（不暴露公网）；尚未验证连接".into()
+                msg(
+                    "Tailnet 内网转发已配置（不暴露公网）；尚未验证连接",
+                    "Tailnet forwarding is configured (not exposed to the public internet); the connection is not verified yet",
+                    "Tailnet forwarding is configured (not exposed to the public internet); the connection is not verified yet",
+                    "Tailnet forwarding is configured (not exposed to the public internet); the connection is not verified yet",
+                )
             },
             exit_detail: None,
         }
@@ -1161,12 +1408,22 @@ pub fn validate_provider(settings: &ProviderSettings) -> Result<(), String> {
     match settings.kind {
         ProviderKind::Tailscale => {
             if !matches!(settings.https_port, 443 | 8443 | 10000) {
-                return Err("Tailscale Funnel 仅支持 443、8443 或 10000 端口".into());
+                return Err(msg(
+                    "Tailscale Funnel 仅支持 443、8443 或 10000 端口",
+                    "Tailscale Funnel only supports ports 443, 8443, or 10000",
+                    "Tailscale Funnel only supports ports 443, 8443, or 10000",
+                    "Tailscale Funnel only supports ports 443, 8443, or 10000",
+                ));
             }
         }
         ProviderKind::TailscaleServe => {
             if settings.https_port == 0 {
-                return Err("请输入 1–65535 之间的有效 HTTPS 端口".into());
+                return Err(msg(
+                    "请输入 1–65535 之间的有效 HTTPS 端口",
+                    "Enter a valid HTTPS port between 1 and 65535",
+                    "Enter a valid HTTPS port between 1 and 65535",
+                    "Enter a valid HTTPS port between 1 and 65535",
+                ));
             }
         }
         ProviderKind::CloudflareNamed => {
@@ -1177,7 +1434,12 @@ pub fn validate_provider(settings: &ProviderSettings) -> Result<(), String> {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             {
-                return Err("请输入有效的隧道 ID 或名称".into());
+                return Err(msg(
+                    "请输入有效的隧道 ID 或名称",
+                    "Enter a valid tunnel ID or name",
+                    "Enter a valid tunnel ID or name",
+                    "Enter a valid tunnel ID or name",
+                ));
             }
             let hostname = &settings.hostname;
             if hostname.len() > 253
@@ -1190,7 +1452,12 @@ pub fn validate_provider(settings: &ProviderSettings) -> Result<(), String> {
                         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 })
             {
-                return Err("请输入不含协议、端口或路径的域名".into());
+                return Err(msg(
+                    "请输入不含协议、端口或路径的域名",
+                    "Enter a domain name without a scheme, port, or path",
+                    "Enter a domain name without a scheme, port, or path",
+                    "Enter a domain name without a scheme, port, or path",
+                ));
             }
         }
     }
@@ -1249,13 +1516,28 @@ fn ensure_exclusive_mapping_inner(
     depth: usize,
 ) -> Result<(), String> {
     if depth > 4 {
-        return Err("Tailscale 路由结构无效".into());
+        return Err(crate::profile::msg(
+            "Tailscale 路由结构无效",
+            "Invalid Tailscale routing structure",
+            "Invalid Tailscale routing structure",
+            "Invalid Tailscale routing structure",
+        ));
     }
     let object = cfg.as_object().ok_or_else(|| {
         if depth == 0 {
-            "Tailscale 返回了未知结构，未改变转发".to_string()
+            crate::profile::msg(
+                "Tailscale 返回了未知结构，未改变转发",
+                "Tailscale returned an unknown structure; forwarding was not changed",
+                "Tailscale returned an unknown structure; forwarding was not changed",
+                "Tailscale returned an unknown structure; forwarding was not changed",
+            )
         } else {
-            "Tailscale 路由结构无效".to_string()
+            crate::profile::msg(
+                "Tailscale 路由结构无效",
+                "Invalid Tailscale routing structure",
+                "Invalid Tailscale routing structure",
+                "Invalid Tailscale routing structure",
+            )
         }
     })?;
     if object
@@ -1264,9 +1546,12 @@ fn ensure_exclusive_mapping_inner(
     {
         let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        return Err(format!(
+        return Err(crate::profile::msgf(
             "Tailscale 配置结构未知（顶层键：{}），未改变转发",
-            keys.join(", ")
+            "Unknown Tailscale configuration structure (top-level keys: {}); forwarding was not changed",
+            "Unknown Tailscale configuration structure (top-level keys: {}); forwarding was not changed",
+            "Unknown Tailscale configuration structure (top-level keys: {}); forwarding was not changed",
+            &[&keys.join(", ")],
         ));
     }
     if ["Web", "TCP", "AllowFunnel", "Services", "Foreground"]
@@ -1277,13 +1562,23 @@ fn ensure_exclusive_mapping_inner(
                 .is_some_and(|v| !v.is_null() && !v.is_object())
         })
     {
-        return Err("Tailscale 路由结构无效".into());
+        return Err(crate::profile::msg(
+            "Tailscale 路由结构无效",
+            "Invalid Tailscale routing structure",
+            "Invalid Tailscale routing structure",
+            "Invalid Tailscale routing structure",
+        ));
     }
     if object
         .get("ETag")
         .is_some_and(|v| !v.is_null() && !v.is_string())
     {
-        return Err("Tailscale 路由结构无效".into());
+        return Err(crate::profile::msg(
+            "Tailscale 路由结构无效",
+            "Invalid Tailscale routing structure",
+            "Invalid Tailscale routing structure",
+            "Invalid Tailscale routing structure",
+        ));
     }
     if let Some(web) = cfg["Web"].as_object() {
         for (host, entry) in web {
@@ -1293,19 +1588,35 @@ fn ensure_exclusive_mapping_inner(
             if let Some(handlers) = entry["Handlers"].as_object() {
                 for (path, handler) in handlers {
                     if path != "/" || !proxy_matches_port(&handler["Proxy"], port) {
-                        return Err(format!(
-                            "HTTPS 端口 {https_port} 含其他应用的转发，已拒绝覆盖或撤销"
+                        return Err(msgf(
+                            "HTTPS 端口 {} 含其他应用的转发，已拒绝覆盖或撤销",
+                            "HTTPS port {} carries forwarding for another app; overwriting or revoking it was refused",
+                            "HTTPS port {} carries forwarding for another app; overwriting or revoking it was refused",
+                            "HTTPS port {} carries forwarding for another app; overwriting or revoking it was refused",
+                            &[&https_port],
                         ));
                     }
                 }
             } else {
-                return Err(format!("HTTPS 端口 {https_port} 路由结构未知，未改变转发"));
+                return Err(msgf(
+                    "HTTPS 端口 {} 路由结构未知，未改变转发",
+                    "The routing structure of HTTPS port {} is unknown; forwarding was not changed",
+                    "The routing structure of HTTPS port {} is unknown; forwarding was not changed",
+                    "The routing structure of HTTPS port {} is unknown; forwarding was not changed",
+                    &[&https_port],
+                ));
             }
         }
     }
     let tcp_port = https_port.to_string();
     if cfg["TCP"][&tcp_port].get("TCPForward").is_some() {
-        return Err(format!("HTTPS 端口 {https_port} 正被其他 TCP 转发使用"));
+        return Err(msgf(
+            "HTTPS 端口 {} 正被其他 TCP 转发使用",
+            "HTTPS port {} is in use by another TCP forwarding",
+            "HTTPS port {} is in use by another TCP forwarding",
+            "HTTPS port {} is in use by another TCP forwarding",
+            &[&https_port],
+        ));
     }
     if let Some(foreground) = object.get("Foreground").and_then(Value::as_object) {
         for sub_cfg in foreground.values() {
@@ -1546,6 +1857,7 @@ mod tests {
 
     #[tokio::test]
     async fn cloudflare_output_retains_only_loopback_port_and_classified_errors() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let output: Arc<Mutex<CloudflareOutput>> = Default::default();
         let log = b"Starting metrics server on 10.0.0.1:80/metrics\nStarting metrics server on 127.0.0.1:32123/metrics\nERR lookup private.test: no such host\n";
         read_cloudflare_output(&log[..], output.clone()).await;
@@ -1572,6 +1884,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn managed_cloudflared_requests_info_probes_port_and_preserves_crash_diagnostic() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         use std::os::unix::fs::PermissionsExt;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -1666,6 +1979,7 @@ exec /bin/sleep 15
     #[cfg(unix)]
     #[tokio::test]
     async fn live_child_without_edge_registration_is_degraded_and_exit_is_visible() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let profile = RuntimeProfile {
             kind: crate::profile::ProfileKind::Production,
             home: Default::default(),
@@ -1772,6 +2086,7 @@ exec /bin/sleep 15
 
     #[tokio::test]
     async fn tailscale_https_preflight_requires_running_backend_and_cert_domains() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         assert!(
             check_tailscale_https_ready(&json!({
                 "BackendState": "NeedsLogin",
@@ -1924,6 +2239,7 @@ exec /bin/sleep 15
 
     #[test]
     fn cli_timeout_messages_cover_status_tunnel_create_and_serve_off() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         // Branches of cli_timeout_for_args / summarize_cli_subcommand that
         // cli_timeouts_and_redacted_timeout_messages does not pin yet.
         assert_eq!(
@@ -1961,6 +2277,7 @@ exec /bin/sleep 15
 
     #[test]
     fn cli_error_summary_preserves_multiline_authorization_url_and_json_diagnostics() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let stderr = "Funnel is not enabled on your tailnet.\nTo enable, visit:\nhttps://login.tailscale.com/f/funnel?node=abc\nextra ignored line";
         let summary = summarize_cli_error(stderr, "");
         assert!(summary.contains("Funnel is not enabled"));
@@ -1986,6 +2303,7 @@ exec /bin/sleep 15
 
     #[tokio::test]
     async fn serve_config_handles_tailscale_1_106_plus_keys_and_redacts_unknown_error_details() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         // 1) 空配置仅含 ETag（Tailscale 1.106.4+ 常见输出）应安全放行
         let etag_only = json!({"ETag": "\"0-abc\""});
         assert!(ensure_exclusive_mapping(&etag_only, 18790, 443).is_ok());
