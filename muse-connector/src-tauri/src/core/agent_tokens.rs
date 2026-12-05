@@ -33,6 +33,8 @@ pub struct AgentTokenScopes {
     pub read: bool,
     pub write: bool,
     pub exec: bool,
+    #[serde(default)]
+    pub logs: bool,
 }
 
 impl Default for AgentTokenScopes {
@@ -42,6 +44,7 @@ impl Default for AgentTokenScopes {
             read: true,
             write: true,
             exec: true,
+            logs: false,
         }
     }
 }
@@ -56,7 +59,7 @@ impl AgentTokenScopes {
     }
 
     pub fn any_enabled(self) -> bool {
-        self.search || self.read || self.write || self.exec
+        self.search || self.read || self.write || self.exec || self.logs
     }
 }
 
@@ -128,6 +131,10 @@ impl AgentPrincipal {
         self.scopes.exec
     }
 
+    pub(crate) fn allows_logs(&self) -> bool {
+        self.scopes.logs
+    }
+
     pub(crate) fn allows_root(&self, alias: &str) -> bool {
         let Some(allowed) = self.roots.as_ref() else {
             return true;
@@ -197,6 +204,7 @@ pub struct AgentTokenView {
     pub effective_read: bool,
     pub effective_write: bool,
     pub effective_exec: bool,
+    pub effective_logs: bool,
     pub effective_roots: Vec<String>,
     pub has_effective_grant: bool,
     pub has_pending_secret: bool,

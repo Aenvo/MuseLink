@@ -159,6 +159,14 @@ fn resolve_exec_approval(
     state.resolve_exec_approval(&id, decision)
 }
 #[tauri::command]
+fn resolve_connection_switch(
+    id: String,
+    approve: bool,
+    state: tauri::State<'_, Services>,
+) -> Result<bool, String> {
+    state.inner().resolve_connection_switch(&id, approve)
+}
+#[tauri::command]
 fn revoke_exec_sessions(state: tauri::State<'_, Services>) {
     state.revoke_exec_sessions();
 }
@@ -1056,28 +1064,105 @@ pub fn run() {
             startup.prewarm_file_search();
             {
                 use crate::core::exec_runtime::ApprovalEvent;
+                use crate::core::tunnel_switch::SwitchPromptEvent;
                 let handle = app.handle().clone();
                 let events = startup.clone();
                 let auto_shown = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let approval_topmost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                startup.attach_approval_notifier(Arc::new(move |event| {
-                    let main_handle = handle.clone();
+                let has_local_prompt = |svc: &ServiceController| -> bool {
+                    svc.has_pending_connection_switch()
+                        || (svc.should_popup_local_desktop() && svc.pending_approval_count() > 0)
+                };
+                {
+                    let handle = handle.clone();
                     let events = events.clone();
                     let auto_shown = auto_shown.clone();
                     let approval_topmost = approval_topmost.clone();
-                    let _ = handle.run_on_main_thread(move || {
-                        let visible = main_handle
-                            .get_webview_window("main")
-                            .and_then(|w| w.is_visible().ok())
-                            .unwrap_or(false);
-                        match event {
-                            ApprovalEvent::Requested => {
-                                if events.should_popup_local_desktop() {
+                    startup.attach_approval_notifier(Arc::new(move |event| {
+                        let main_handle = handle.clone();
+                        let events = events.clone();
+                        let auto_shown = auto_shown.clone();
+                        let approval_topmost = approval_topmost.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            let visible = main_handle
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            match event {
+                                ApprovalEvent::Requested => {
+                                    if events.should_popup_local_desktop() {
+                                        if !visible {
+                                            auto_shown.store(true, Ordering::Release);
+                                        }
+                                        if let Ok(window) = tray::open_main(&main_handle) {
+                                            // Windows 后台窗口调用 SetForegroundWindow 会被系统拦截，临时置顶才能立即弹出到当前视口上方
+                                            let _ = window.set_always_on_top(true);
+                                            approval_topmost.store(true, Ordering::Release);
+                                            let _ = window.request_user_attention(Some(
+                                                tauri::UserAttentionType::Critical,
+                                            ));
+                                            let _ = window.set_focus();
+                                            let _ =
+                                                window.emit("bridge-snapshot", events.snapshot());
+                                        }
+                                    } else if let Some(window) =
+                                        main_handle.get_webview_window("main")
+                                        && visible
+                                    {
+                                        let _ = window.emit("bridge-snapshot", events.snapshot());
+                                    }
+                                    tray::refresh(&main_handle);
+                                }
+                                ApprovalEvent::Drained => {
+                                    if let Some(window) = main_handle.get_webview_window("main") {
+                                        let _ = window.emit("bridge-snapshot", events.snapshot());
+                                        if !has_local_prompt(&events) {
+                                            if approval_topmost.swap(false, Ordering::AcqRel) {
+                                                let _ = window.set_always_on_top(false);
+                                                let _ = window.request_user_attention(None);
+                                            }
+                                            if auto_shown.swap(false, Ordering::AcqRel)
+                                                && window.hide().is_ok()
+                                            {
+                                                let _ = window.emit("desktop-visibility", false);
+                                            }
+                                        }
+                                    }
+                                    tray::refresh(&main_handle);
+                                }
+                                ApprovalEvent::Updated => {
+                                    if let Some(window) = main_handle.get_webview_window("main")
+                                        && visible
+                                    {
+                                        let _ = window.emit("bridge-snapshot", events.snapshot());
+                                    }
+                                    tray::refresh(&main_handle);
+                                }
+                            }
+                        });
+                    }));
+                }
+                {
+                    let handle = handle.clone();
+                    let events = events.clone();
+                    let auto_shown = auto_shown.clone();
+                    let approval_topmost = approval_topmost.clone();
+                    startup.attach_switch_notifier(Arc::new(move |event| {
+                        let main_handle = handle.clone();
+                        let events = events.clone();
+                        let auto_shown = auto_shown.clone();
+                        let approval_topmost = approval_topmost.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            let visible = main_handle
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            match event {
+                                SwitchPromptEvent::Requested => {
                                     if !visible {
                                         auto_shown.store(true, Ordering::Release);
                                     }
                                     if let Ok(window) = tray::open_main(&main_handle) {
-                                        // Windows 后台窗口调用 SetForegroundWindow 会被系统拦截，临时置顶才能立即弹出到当前视口上方
                                         let _ = window.set_always_on_top(true);
                                         approval_topmost.store(true, Ordering::Release);
                                         let _ = window.request_user_attention(Some(
@@ -1086,39 +1171,37 @@ pub fn run() {
                                         let _ = window.set_focus();
                                         let _ = window.emit("bridge-snapshot", events.snapshot());
                                     }
-                                } else if let Some(window) = main_handle.get_webview_window("main")
-                                    && visible
-                                {
-                                    let _ = window.emit("bridge-snapshot", events.snapshot());
+                                    tray::refresh(&main_handle);
                                 }
-                                tray::refresh(&main_handle);
-                            }
-                            ApprovalEvent::Drained => {
-                                if let Some(window) = main_handle.get_webview_window("main") {
-                                    let _ = window.emit("bridge-snapshot", events.snapshot());
-                                    if approval_topmost.swap(false, Ordering::AcqRel) {
-                                        let _ = window.set_always_on_top(false);
-                                        let _ = window.request_user_attention(None);
+                                SwitchPromptEvent::Drained => {
+                                    if let Some(window) = main_handle.get_webview_window("main") {
+                                        let _ = window.emit("bridge-snapshot", events.snapshot());
+                                        if !has_local_prompt(&events) {
+                                            if approval_topmost.swap(false, Ordering::AcqRel) {
+                                                let _ = window.set_always_on_top(false);
+                                                let _ = window.request_user_attention(None);
+                                            }
+                                            if auto_shown.swap(false, Ordering::AcqRel)
+                                                && window.hide().is_ok()
+                                            {
+                                                let _ = window.emit("desktop-visibility", false);
+                                            }
+                                        }
                                     }
-                                    if auto_shown.swap(false, Ordering::AcqRel)
-                                        && window.hide().is_ok()
+                                    tray::refresh(&main_handle);
+                                }
+                                SwitchPromptEvent::Updated => {
+                                    if let Some(window) = main_handle.get_webview_window("main")
+                                        && visible
                                     {
-                                        let _ = window.emit("desktop-visibility", false);
+                                        let _ = window.emit("bridge-snapshot", events.snapshot());
                                     }
+                                    tray::refresh(&main_handle);
                                 }
-                                tray::refresh(&main_handle);
                             }
-                            ApprovalEvent::Updated => {
-                                if let Some(window) = main_handle.get_webview_window("main")
-                                    && visible
-                                {
-                                    let _ = window.emit("bridge-snapshot", events.snapshot());
-                                }
-                                tray::refresh(&main_handle);
-                            }
-                        }
-                    });
-                }));
+                        });
+                    }));
+                }
             }
             Ok(())
         })
@@ -1142,6 +1225,7 @@ pub fn run() {
             set_exec_enabled,
             set_legacy_api_enabled,
             resolve_exec_approval,
+            resolve_connection_switch,
             revoke_exec_sessions,
             set_remote_approval_config,
             create_remote_pairing_code,

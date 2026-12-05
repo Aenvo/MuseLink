@@ -2,9 +2,11 @@
 use crate::core::{
     access::{AccessPolicy, GrantScope, ScopeMode},
     access_runtime::{AccessRuntime, HealthProbeGuard, IndexStatus},
-    agent_tokens::{AgentTokenDraft, AgentTokenUpdate, AgentTokenView, IssuedAgentToken},
+    agent_tokens::{
+        AgentPrincipal, AgentTokenDraft, AgentTokenUpdate, AgentTokenView, IssuedAgentToken,
+    },
     api::{self, ApiOptions, ApiState, BridgePaths},
-    audit::{Audit, AuditEntry, now_iso},
+    audit::{Audit, AuditEntry, RuntimeLogCategory, now_iso},
     config::BridgeConfig,
     exec_runtime::{
         ApprovalActor, ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime,
@@ -15,10 +17,14 @@ use crate::core::{
     },
     search::{SearchRequest, SearchResponse},
     token,
+    tunnel_switch::{
+        ConnectionSwitchRuntime, ConnectionSwitchView, ResolvedSwitch, SWITCH_APPLY_DELAY_MS,
+        SwitchAccepted, SwitchPromptEvent, SwitchRequestInput, SwitchStatusView, SwitchSubmitError,
+    },
 };
 use crate::profile::{
     DesktopState, DeviceNameUpdate, Language, ProviderKind, ProviderSettings, RuntimeProfile,
-    valid_device_name,
+    SavedCloudflareSettings, valid_device_name,
 };
 use crate::tunnel::{
     Health, TunnelManager, TunnelObservation, TunnelStatus, observe_tailscale_target,
@@ -72,6 +78,7 @@ pub struct Snapshot {
     pub legacy_api_enabled: bool,
     pub legacy_api_can_enable: bool,
     pub pending_approvals: Vec<ApprovalView>,
+    pub pending_connection_switch: Option<ConnectionSwitchView>,
     pub exec_sessions: Vec<SessionGrantView>,
     pub timed_grants: Vec<TimedGrantView>,
     pub recent_execs: Vec<RecentExecView>,
@@ -116,6 +123,7 @@ pub struct ServiceController {
     access: Arc<AccessRuntime>,
     exec: Arc<ExecRuntime>,
     remote_approval: Arc<RemoteApprovalRuntime>,
+    connection_switch: Arc<ConnectionSwitchRuntime>,
     access_update: Mutex<()>,
     desktop: RwLock<DesktopState>,
     runtime: Mutex<Runtime>,
@@ -212,6 +220,15 @@ impl ServiceController {
         api.set_legacy_api_enabled(desktop.legacy_api_enabled);
         desktop.exec_enabled &= cfg!(windows);
         desktop.remote_approval_enabled &= cfg!(windows);
+        if desktop.provider.kind == ProviderKind::CloudflareNamed
+            && desktop.saved_cloudflare.is_none()
+            && crate::tunnel::validate_provider(&desktop.provider).is_ok()
+        {
+            desktop.saved_cloudflare = Some(SavedCloudflareSettings {
+                tunnel_id: desktop.provider.tunnel_id.clone(),
+                hostname: desktop.provider.hostname.clone(),
+            });
+        }
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
@@ -223,6 +240,7 @@ impl ServiceController {
         exec.set_remote_approval_ttl(remote_approval.is_enabled());
         api.attach_remote_approval(remote_approval.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
+        api.attach_runtime_logs(logs.clone());
         if let Some(err) = remote_approval_err {
             logs.runtime_entry("warning", &err);
         }
@@ -251,6 +269,7 @@ impl ServiceController {
             access,
             exec,
             remote_approval,
+            connection_switch: ConnectionSwitchRuntime::new(),
             access_update: Mutex::new(()),
             desktop: RwLock::new(desktop),
             runtime: Mutex::new(Runtime {
@@ -336,6 +355,7 @@ impl ServiceController {
             legacy_api_enabled,
             legacy_api_can_enable,
             pending_approvals: self.exec.pending_approvals(),
+            pending_connection_switch: self.connection_switch.pending_view(),
             exec_sessions: self.exec.active_sessions(),
             timed_grants: self.exec.active_timed_grants(),
             recent_execs: self.exec.recent_executions(),
@@ -432,6 +452,7 @@ impl ServiceController {
         .map_err(|_| "更新 Muse 专用令牌未完成".to_string())??;
         if !enabled {
             self.exec.abort_token(id, "Muse 专用令牌已停用");
+            self.connection_switch.abort_token(id, "token disabled");
         } else {
             self.exec.reconcile_access();
         }
@@ -467,6 +488,7 @@ impl ServiceController {
         .await
         .map_err(|_| "轮换 Muse 专用令牌未完成".to_string())??;
         self.exec.abort_token(id, "Muse 专用令牌已轮换");
+        self.connection_switch.abort_token(id, "token rotated");
         self.reset_agent_public_result();
         self.status.send_modify(|_| {});
         Ok(issued)
@@ -490,6 +512,7 @@ impl ServiceController {
             return Ok(());
         }
         self.exec.abort_token(id, "Muse 专用令牌已撤销");
+        self.connection_switch.abort_token(id, "token revoked");
         self.after_tokens_cleared_if_empty().await?;
         self.status.send_modify(|_| {});
         Ok(())
@@ -507,6 +530,7 @@ impl ServiceController {
         .await
         .map_err(|_| "撤销 Muse 专用令牌未完成".to_string())??;
         self.exec.abort_all("Muse 专用令牌已全部撤销");
+        self.connection_switch.abort_pending("tokens revoked");
         self.after_tokens_cleared_if_empty().await?;
         self.status.send_modify(|_| {});
         Ok(())
@@ -713,9 +737,20 @@ impl ServiceController {
     }
     pub async fn clear_search_index(&self) -> Result<(), String> {
         let access = self.access.clone();
-        tokio::task::spawn_blocking(move || access.clear_index())
+        let res = tokio::task::spawn_blocking(move || access.clear_index())
             .await
-            .map_err(|_| "清理索引任务中断".to_string())?
+            .map_err(|_| "清理索引任务中断".to_string())?;
+        match &res {
+            Ok(()) => self
+                .logs
+                .runtime_event(RuntimeLogCategory::Index, "info", "搜索索引已清除"),
+            Err(err) => self.logs.runtime_event(
+                RuntimeLogCategory::Index,
+                "warning",
+                &format!("搜索索引清除失败：{err}"),
+            ),
+        }
+        res
     }
 
     pub fn index_folder_path(&self) -> std::path::PathBuf {
@@ -727,10 +762,54 @@ impl ServiceController {
         }
     }
 
+    fn effective_cloudflare_settings(
+        &self,
+        desktop: &DesktopState,
+    ) -> Option<SavedCloudflareSettings> {
+        let candidate = if desktop.provider.kind == ProviderKind::CloudflareNamed {
+            Some(SavedCloudflareSettings {
+                tunnel_id: desktop.provider.tunnel_id.trim().to_owned(),
+                hostname: desktop.provider.hostname.trim().to_owned(),
+            })
+        } else {
+            desktop
+                .saved_cloudflare
+                .as_ref()
+                .map(|cf| SavedCloudflareSettings {
+                    tunnel_id: cf.tunnel_id.trim().to_owned(),
+                    hostname: cf.hostname.trim().to_owned(),
+                })
+        }?;
+        let probe = ProviderSettings {
+            kind: ProviderKind::CloudflareNamed,
+            tunnel_id: candidate.tunnel_id.clone(),
+            hostname: candidate.hostname.clone(),
+            https_port: 443,
+        };
+        crate::tunnel::validate_provider(&probe).ok()?;
+        Some(candidate)
+    }
+
+    fn connection_cli_readiness(&self, desktop: &DesktopState) -> (bool, bool, bool) {
+        let tools = self.tool_status();
+        let simulated = self.profile.is_development();
+        let tailscale_cli_ready = simulated || tools["tailscale"].as_bool().unwrap_or(false);
+        let cloudflared_cli_ready = simulated || tools["cloudflared"].as_bool().unwrap_or(false);
+        let cloudflare_configured =
+            cloudflared_cli_ready && self.effective_cloudflare_settings(desktop).is_some();
+        (
+            tailscale_cli_ready,
+            cloudflared_cli_ready,
+            cloudflare_configured,
+        )
+    }
+
     pub(crate) fn agent_connection_posture(&self) -> Value {
         let desktop = self.desktop_state();
         let status = self.status();
         let remote = self.remote_approval.snapshot();
+        let (tailscale_cli_ready, cloudflared_cli_ready, cloudflare_configured) =
+            self.connection_cli_readiness(&desktop);
         let (provider, exposure, tailnet_only, https_port) = match desktop.provider.kind {
             ProviderKind::Tailscale => (
                 "tailscale_funnel",
@@ -754,12 +833,157 @@ impl ServiceController {
             "https_port": https_port,
             "tunnel_enabled": desktop.desired_enabled && status.funnel_up,
             "desired_enabled": desktop.desired_enabled,
+            "tailscale_cli_ready": tailscale_cli_ready,
+            "cloudflared_cli_ready": cloudflared_cli_ready,
+            "cloudflare_configured": cloudflare_configured,
+            "pending_switch": self.connection_switch.pending_posture_summary(),
             "remote_approval": {
                 "enabled": remote.enabled,
                 "mode": remote.mode,
                 "pin_configured": remote.has_pin,
             }
         })
+    }
+
+    pub(crate) fn submit_connection_switch(
+        &self,
+        principal: &AgentPrincipal,
+        input: SwitchRequestInput,
+    ) -> Result<SwitchAccepted, SwitchSubmitError> {
+        let desktop = self.desktop_state();
+        let (tailscale_cli_ready, cloudflared_cli_ready, _) =
+            self.connection_cli_readiness(&desktop);
+        let saved_cf = self.effective_cloudflare_settings(&desktop);
+        let accepted = self.connection_switch.submit(
+            principal,
+            input,
+            &desktop.provider,
+            saved_cf.as_ref(),
+            tailscale_cli_ready,
+            cloudflared_cli_ready,
+        )?;
+        self.status.send_modify(|_| {});
+        Ok(accepted)
+    }
+
+    pub(crate) fn get_connection_switch_status(
+        &self,
+        token_id: &str,
+        id: &str,
+    ) -> Option<SwitchStatusView> {
+        self.connection_switch.get_status_for(token_id, id)
+    }
+
+    pub fn resolve_connection_switch(
+        self: &Arc<Self>,
+        id: &str,
+        approve: bool,
+    ) -> Result<bool, String> {
+        let Some(resolved) = self.connection_switch.begin_resolve(id, approve) else {
+            self.status.send_modify(|_| {});
+            return Ok(false);
+        };
+        match resolved {
+            ResolvedSwitch::Denied(view) => {
+                self.api.audit().record(&AuditEntry {
+                    ts: now_iso(),
+                    client: "desktop".into(),
+                    method: "POST".into(),
+                    endpoint: Some("/agent/v1/connection/switch-request".into()),
+                    authed: true,
+                    root: None,
+                    path: Some(format!(
+                        "denied: {} -> {}",
+                        view.from_provider, view.to_provider
+                    )),
+                    code: 403,
+                    bytes: None,
+                    search_backend: None,
+                    search_ms: None,
+                    token_id: Some(view.token_id),
+                    token_name: Some(crate::core::agent_tokens::format_token_label(
+                        view.muse_name.as_deref(),
+                        &view.token_note,
+                        &view.token_hint,
+                    )),
+                    actor: Some("desktop:local".into()),
+                });
+                self.logs.runtime_event(
+                    RuntimeLogCategory::Tunnel,
+                    "info",
+                    &format!(
+                        "本机已拒绝通道切换请求（{} → {}）",
+                        view.from_provider, view.to_provider
+                    ),
+                );
+                self.status.send_modify(|_| {});
+            }
+            ResolvedSwitch::Approved { view, target } => {
+                let req_id = view.id.clone();
+                let from_provider = view.from_provider;
+                let to_provider = view.to_provider;
+                let token_id = view.token_id.clone();
+                let token_label = crate::core::agent_tokens::format_token_label(
+                    view.muse_name.as_deref(),
+                    &view.token_note,
+                    &view.token_hint,
+                );
+                self.api.audit().record(&AuditEntry {
+                    ts: now_iso(),
+                    client: "desktop".into(),
+                    method: "POST".into(),
+                    endpoint: Some("/agent/v1/connection/switch-request".into()),
+                    authed: true,
+                    root: None,
+                    path: Some(format!("approved: {from_provider} -> {to_provider}")),
+                    code: 200,
+                    bytes: None,
+                    search_backend: None,
+                    search_ms: None,
+                    token_id: Some(token_id),
+                    token_name: Some(token_label),
+                    actor: Some("desktop:local".into()),
+                });
+                self.logs.runtime_event(
+                    RuntimeLogCategory::Tunnel,
+                    "info",
+                    &format!("本机已确认通道切换（{from_provider} → {to_provider}），即将应用"),
+                );
+                self.status.send_modify(|_| {});
+
+                let controller = Arc::clone(self);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(SWITCH_APPLY_DELAY_MS)).await;
+                    let result = controller.set_provider(target).await;
+                    match &result {
+                        Ok(()) => controller.logs.runtime_event(
+                            RuntimeLogCategory::Tunnel,
+                            "info",
+                            &format!("受控通道切换已完成（{from_provider} → {to_provider}）"),
+                        ),
+                        Err(err) => controller.logs.runtime_event(
+                            RuntimeLogCategory::Tunnel,
+                            "warning",
+                            &format!("受控通道切换失败（{from_provider} → {to_provider}）：{err}"),
+                        ),
+                    }
+                    controller.connection_switch.finish_apply(&req_id, result);
+                    controller.status.send_modify(|_| {});
+                });
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn attach_switch_notifier(
+        &self,
+        notifier: Arc<dyn Fn(SwitchPromptEvent) + Send + Sync>,
+    ) {
+        self.connection_switch.attach_notifier(notifier);
+    }
+
+    pub(crate) fn has_pending_connection_switch(&self) -> bool {
+        self.connection_switch.has_pending()
     }
 
     pub async fn clear_logs(&self) -> Result<(), String> {
@@ -777,9 +1001,19 @@ impl ServiceController {
 
     pub async fn rebuild_search_index(&self) -> Result<(), String> {
         let access = self.access.clone();
-        tokio::task::spawn_blocking(move || access.resume_index())
+        let res = tokio::task::spawn_blocking(move || access.resume_index())
             .await
-            .map_err(|_| "重新建库任务中断".to_string())??;
+            .map_err(|_| "重新建库任务中断".to_string())?;
+        if let Err(err) = &res {
+            self.logs.runtime_event(
+                RuntimeLogCategory::Index,
+                "warning",
+                &format!("搜索索引重建失败：{err}"),
+            );
+            return Err(err.clone());
+        }
+        self.logs
+            .runtime_event(RuntimeLogCategory::Index, "info", "已启动搜索索引重建");
         self.prewarm_file_search();
         Ok(())
     }
@@ -862,7 +1096,8 @@ impl ServiceController {
             *previous = next;
         });
         if let Some(note) = log_note {
-            self.logs.runtime_entry("info", &note);
+            self.logs
+                .runtime_event(RuntimeLogCategory::Tunnel, "info", &note);
         }
     }
     pub fn spawn_supervisor(self: &Arc<Self>) {
@@ -921,7 +1156,8 @@ impl ServiceController {
                 if runtime.tunnel.is_owned()
                     && let Err(error) = self.stop_locked(&mut runtime).await
                 {
-                    self.logs.runtime_entry("error", &error);
+                    self.logs
+                        .runtime_event(RuntimeLogCategory::Tunnel, "error", &error);
                 }
                 return;
             }
@@ -981,7 +1217,8 @@ impl ServiceController {
     fn record_retry(&self, runtime: &mut Runtime, result: Result<(), String>) {
         if let Err(error) = result {
             runtime.retries = runtime.retries.saturating_add(1);
-            self.logs.runtime_entry("error", &error);
+            self.logs
+                .runtime_event(RuntimeLogCategory::Tunnel, "error", &error);
         }
     }
     async fn start_locked(&self, runtime: &mut Runtime) -> Result<(), String> {
@@ -992,8 +1229,11 @@ impl ServiceController {
         if runtime.api_task.as_ref().is_some_and(|t| t.is_finished()) {
             runtime.api_task.take();
             runtime.shutdown.take();
-            self.logs
-                .runtime_entry("warning", "内置 API 任务已退出，正在恢复");
+            self.logs.runtime_event(
+                RuntimeLogCategory::Service,
+                "warning",
+                "内置 API 任务已退出，正在恢复",
+            );
         }
         if runtime.api_task.is_none() {
             let config = self.api.config_snapshot();
@@ -1066,9 +1306,11 @@ impl ServiceController {
             && let Ok(observation) = &observed
             && !observation.configured
         {
-            self.logs.runtime_entry("warning", &observation.note);
+            self.logs
+                .runtime_event(RuntimeLogCategory::Tunnel, "warning", &observation.note);
             if let Some(diagnostic) = &observation.cloudflare_diagnostic {
-                self.logs.runtime_entry("warning", diagnostic.message);
+                self.logs
+                    .runtime_event(RuntimeLogCategory::Tunnel, "warning", diagnostic.message);
             }
         }
         let observed = match observed {
@@ -1277,6 +1519,12 @@ impl ServiceController {
             self.stop_locked(&mut runtime).await?;
         }
         if let Err(e) = self.update_desktop(|state| {
+            if provider.kind == ProviderKind::CloudflareNamed {
+                state.saved_cloudflare = Some(SavedCloudflareSettings {
+                    tunnel_id: provider.tunnel_id.clone(),
+                    hostname: provider.hostname.clone(),
+                });
+            }
             state.provider = provider;
             Ok(true)
         }) {
@@ -1711,6 +1959,8 @@ impl ServiceController {
         if let Some(label) = changed {
             self.exec
                 .abort_token(token_id, "Muse 专用令牌已被远程审批台紧急停用");
+            self.connection_switch
+                .abort_token(token_id, "token disabled");
             self.logs.runtime_entry(
                 "warning",
                 &format!("远程审批台（{actor}）已紧急停用 Muse 令牌：{label}"),
@@ -1723,6 +1973,8 @@ impl ServiceController {
     }
 
     pub async fn shutdown(&self) {
+        self.connection_switch
+            .abort_pending("service shutting down");
         {
             let mut runtime = self.runtime.lock().await;
             let _ = self.stop_locked(&mut runtime).await;
@@ -1741,6 +1993,7 @@ impl ServiceController {
         tauri::async_runtime::spawn_blocking(move || access.prewarm_search());
     }
     pub async fn suspend_for_update(&self) -> Result<(), String> {
+        self.connection_switch.abort_pending("suspended for update");
         {
             let mut runtime = self.runtime.lock().await;
             self.maintenance.store(true, Ordering::Relaxed);
@@ -1800,7 +2053,17 @@ impl ServiceController {
         self.record_public_result(expected, |status| {
             status.agent_probe_at = Some(now_iso());
             status.agent_public_verified = Some(success);
-        })
+        })?;
+        self.logs.runtime_event(
+            RuntimeLogCategory::Health,
+            if success { "info" } else { "warning" },
+            if success {
+                "入口健康检查已通过"
+            } else {
+                "入口健康检查未通过"
+            },
+        );
+        Ok(())
     }
 
     fn record_public_result(
@@ -3772,6 +4035,7 @@ mod tests {
                     read: true,
                     write: true,
                     exec: false,
+                    logs: false,
                 },
                 roots: None,
             })
@@ -3960,6 +4224,7 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
+                    logs: false,
                 },
                 roots: None,
             })
@@ -4317,6 +4582,7 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
+                    logs: false,
                 },
                 roots: None,
             })
@@ -4515,6 +4781,7 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
+                    logs: false,
                 },
                 roots: None,
             })
@@ -4528,6 +4795,7 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
+                    logs: false,
                 },
                 roots: None,
             })
@@ -4972,6 +5240,285 @@ mod tests {
                 .status(),
             404
         );
+
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_connection_switch_request_requires_local_confirmation_and_guides_cloudflare() {
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                read: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        let tok_a = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "primary-muse".into(),
+                scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
+                roots: None,
+            })
+            .await
+            .unwrap();
+        let tok_b = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "other-muse".into(),
+                scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // 1. Posture reports readiness flags without leaking any secrets
+        let posture: Value = client
+            .get(format!("{origin}/agent/v1/connection"))
+            .bearer_auth(&tok_a.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(posture["provider"], "tailscale_funnel");
+        assert_eq!(posture["tailscale_cli_ready"], true);
+        assert_eq!(posture["cloudflare_configured"], false);
+        assert!(posture["pending_switch"].is_null());
+
+        // 2. Unconfigured Cloudflare switch request returns 409 guidance and does NOT pop confirmation
+        let cf_resp = client
+            .post(format!("{origin}/agent/v1/connection/switch-request"))
+            .bearer_auth(&tok_a.secret)
+            .json(&json!({
+                "provider": "cloudflare_named",
+                "reason": "Want to switch to Cloudflare custom domain"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cf_resp.status(), 409);
+        let cf_body: Value = cf_resp.json().await.unwrap();
+        assert_eq!(cf_body["error"], "cloudflare_not_configured");
+        assert_eq!(cf_body["manual_setup_required"], true);
+        assert!(cf_body["steps"].as_array().is_some_and(|s| !s.is_empty()));
+        assert!(controller.snapshot().pending_connection_switch.is_none());
+
+        // 3. Even lowering exposure (Funnel -> Serve) requires local confirmation and returns 202
+        let resp = client
+            .post(format!("{origin}/agent/v1/connection/switch-request"))
+            .bearer_auth(&tok_a.secret)
+            .json(&json!({
+                "provider": "tailscale_serve",
+                "reason": "Reduce exposure to Tailnet only"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 202);
+        let accepted: Value = resp.json().await.unwrap();
+        let req_id = accepted["request_id"].as_str().unwrap().to_owned();
+        assert_eq!(accepted["status"], "awaiting_confirmation");
+        assert_eq!(accepted["exposure_change"], "narrow_to_tailnet");
+        assert_eq!(accepted["address_will_change"], false);
+        // Provider has NOT switched silently
+        assert_eq!(
+            controller.desktop_state().provider.kind,
+            ProviderKind::Tailscale
+        );
+        let pending = controller.snapshot().pending_connection_switch.unwrap();
+        assert_eq!(pending.id, req_id);
+        assert_eq!(pending.to_provider, "tailscale_serve");
+
+        // 4. Duplicate request returns 409; other token cannot inspect request status
+        assert_eq!(
+            client
+                .post(format!("{origin}/agent/v1/connection/switch-request"))
+                .bearer_auth(&tok_b.secret)
+                .json(&json!({
+                    "provider": "tailscale_serve",
+                    "reason": "Another switch"
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
+        assert_eq!(
+            client
+                .get(format!(
+                    "{origin}/agent/v1/connection/switch-request/{req_id}"
+                ))
+                .bearer_auth(&tok_b.secret)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+
+        // 5. Local deny keeps current provider intact
+        assert_eq!(
+            controller
+                .resolve_connection_switch(&req_id, false)
+                .unwrap(),
+            true
+        );
+        assert!(controller.snapshot().pending_connection_switch.is_none());
+        assert_eq!(
+            controller.desktop_state().provider.kind,
+            ProviderKind::Tailscale
+        );
+        let status_body: Value = client
+            .get(format!(
+                "{origin}/agent/v1/connection/switch-request/{req_id}"
+            ))
+            .bearer_auth(&tok_a.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status_body["status"], "denied");
+
+        // 6. Approved switch to Tailscale Serve :8443 waits ~500ms then applies
+        let resp2 = client
+            .post(format!("{origin}/agent/v1/connection/switch-request"))
+            .bearer_auth(&tok_a.secret)
+            .json(&json!({
+                "provider": "tailscale_serve",
+                "https_port": 8443,
+                "reason": "Switch to Tailnet Serve on 8443"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), 202);
+        let accepted2: Value = resp2.json().await.unwrap();
+        let req2_id = accepted2["request_id"].as_str().unwrap().to_owned();
+        assert_eq!(accepted2["address_will_change"], true);
+        assert_eq!(
+            controller
+                .resolve_connection_switch(&req2_id, true)
+                .unwrap(),
+            true
+        );
+        // Immediately after approval (< 500ms), status is applying and old provider still active
+        let mid_status = controller
+            .get_connection_switch_status(&tok_a.token.id, &req2_id)
+            .unwrap();
+        assert_eq!(
+            mid_status.status,
+            crate::core::tunnel_switch::SwitchRequestStatus::Applying
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let st = controller
+                    .get_connection_switch_status(&tok_a.token.id, &req2_id)
+                    .unwrap();
+                if st.status == crate::core::tunnel_switch::SwitchRequestStatus::Completed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let after_provider = controller.desktop_state().provider;
+        assert_eq!(after_provider.kind, ProviderKind::TailscaleServe);
+        assert_eq!(after_provider.https_port, 8443);
+
+        // 7. Configuring Cloudflare once and switching back to Serve preserves saved_cloudflare
+        controller
+            .set_provider(ProviderSettings {
+                kind: ProviderKind::CloudflareNamed,
+                tunnel_id: "cf_saved_tunnel_01".into(),
+                hostname: "muse-secret.example.com".into(),
+                https_port: 443,
+            })
+            .await
+            .unwrap();
+        controller
+            .set_provider(ProviderSettings {
+                kind: ProviderKind::TailscaleServe,
+                tunnel_id: String::new(),
+                hostname: String::new(),
+                https_port: 443,
+            })
+            .await
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
+        let posture2: Value = client
+            .get(format!("{origin}/agent/v1/connection"))
+            .bearer_auth(&tok_a.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(posture2["cloudflare_configured"], true);
+        assert!(!posture2.to_string().contains("cf_saved_tunnel_01"));
+        assert!(!posture2.to_string().contains("muse-secret.example.com"));
+
+        // Now switch-request to cloudflare_named succeeds with 202 and completes on approval
+        let resp3 = client
+            .post(format!("{origin}/agent/v1/connection/switch-request"))
+            .bearer_auth(&tok_a.secret)
+            .json(&json!({
+                "provider": "cloudflare_named",
+                "reason": "Switch back to configured Cloudflare tunnel"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp3.status(), 202);
+        let accepted3: Value = resp3.json().await.unwrap();
+        let req3_id = accepted3["request_id"].as_str().unwrap().to_owned();
+        assert_eq!(accepted3["exposure_change"], "expand_to_public");
+        assert_eq!(accepted3["address_will_change"], true);
+        assert_eq!(
+            controller
+                .resolve_connection_switch(&req3_id, true)
+                .unwrap(),
+            true
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let st = controller
+                    .get_connection_switch_status(&tok_a.token.id, &req3_id)
+                    .unwrap();
+                if st.status == crate::core::tunnel_switch::SwitchRequestStatus::Completed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let final_provider = controller.desktop_state().provider;
+        assert_eq!(final_provider.kind, ProviderKind::CloudflareNamed);
+        assert_eq!(final_provider.tunnel_id, "cf_saved_tunnel_01");
+        assert_eq!(final_provider.hostname, "muse-secret.example.com");
 
         controller.shutdown().await;
         drop(controller);

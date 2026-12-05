@@ -113,6 +113,15 @@ fn refresh_inner(app: &AppHandle) {
                 Language::Korean => format!("승인 대기 명령: {pending}건"),
             });
         }
+        if state.has_pending_connection_switch() {
+            tooltip.push('\n');
+            tooltip.push_str(language.text(
+                "待确认连接方式切换：1 条",
+                "Pending connection switch confirmation",
+                "接続方式の切り替え確認待ち：1 件",
+                "연결 방식 전환 확인 대기: 1건",
+            ));
+        }
         let (grant_count, has_full) = state.active_timed_grant_summary();
         if grant_count > 0 {
             tooltip.push('\n');

@@ -387,6 +387,7 @@ impl AccessRuntime {
             && write_roots
                 .iter()
                 .any(|(alias, path)| read_roots.get(alias) == Some(path));
+        let effective_logs = record.enabled && principal.allows_logs();
         let mut union = BTreeSet::new();
         for alias in search_roots
             .keys()
@@ -395,7 +396,8 @@ impl AccessRuntime {
         {
             union.insert(alias.clone());
         }
-        let has_effective_grant = effective_search || effective_read || effective_write;
+        let has_effective_grant =
+            effective_search || effective_read || effective_write || effective_logs;
         let has_pending_secret = self
             .pending_secrets
             .lock()
@@ -420,6 +422,7 @@ impl AccessRuntime {
             effective_read,
             effective_write,
             effective_exec,
+            effective_logs,
             effective_roots: union.into_iter().collect(),
             has_effective_grant,
             has_pending_secret,
@@ -431,6 +434,9 @@ impl AccessRuntime {
         policy: &AccessPolicy,
         record: &AgentTokenRecord,
     ) -> bool {
+        if record.scopes.logs {
+            return true;
+        }
         let principal = AgentPrincipal::from_record(record);
         [Operation::Search, Operation::Read, Operation::Write]
             .into_iter()
@@ -3071,6 +3077,7 @@ mod tests {
                         read: true,
                         write: false,
                         exec: false,
+                        logs: false,
                     },
                     roots: Some(BTreeSet::from(["workspace/frontend".into()])),
                 },

@@ -37,6 +37,13 @@ pub fn default_tailscale_https_port() -> u16 {
     443
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SavedCloudflareSettings {
+    pub tunnel_id: String,
+    pub hostname: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ProviderSettings {
@@ -304,6 +311,8 @@ pub struct DesktopState {
     pub schema_version: u32,
     pub desired_enabled: bool,
     pub provider: ProviderSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_cloudflare: Option<SavedCloudflareSettings>,
     pub start_minimized: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -327,6 +336,7 @@ impl Default for DesktopState {
             schema_version: 1,
             desired_enabled: false,
             provider: ProviderSettings::default(),
+            saved_cloudflare: None,
             start_minimized: false,
             close_to_tray: true,
             update_notifications_enabled: true,

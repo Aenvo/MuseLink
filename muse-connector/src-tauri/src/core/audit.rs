@@ -1,6 +1,7 @@
 //! 有界日志缓冲、序号和文件轮转。UI 订阅事件，重连按序号补齐。
 use chrono::{SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,54 @@ use std::sync::{Mutex, RwLock};
 use tokio::sync::broadcast;
 
 const LOG_CACHE_LIMIT: usize = 1000;
+pub(crate) const DEFAULT_AGENT_LOGS_LIMIT: usize = 30;
+pub(crate) const MAX_AGENT_LOGS_LIMIT: usize = 50;
+pub(crate) const MAX_AGENT_LOGS_BYTES: usize = 32 * 1024;
+const MAX_DIAGNOSTIC_PATH_CHARS: usize = 240;
+const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 320;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeLogCategory {
+    Tunnel,
+    Index,
+    Health,
+    Service,
+    Internal,
+}
+
+impl RuntimeLogCategory {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Tunnel => "tunnel",
+            Self::Index => "index",
+            Self::Health => "health",
+            Self::Service => "service",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub(crate) fn is_agent_visible(raw: &str) -> bool {
+        matches!(raw, "tunnel" | "index" | "health" | "service")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentLogKind {
+    All,
+    Audit,
+    Runtime,
+}
+
+impl AgentLogKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Audit => "audit",
+            Self::Runtime => "runtime",
+        }
+    }
+}
 
 fn history_tail(mut file: std::fs::File) -> io::Result<Vec<u8>> {
     const CHUNK: u64 = 16 * 1024;
@@ -149,6 +198,17 @@ impl Audit {
     pub fn runtime_entry(&self, level: &str, message: &str) {
         self.append(
             serde_json::json!({"ts":now_iso(),"level":level,"message":message}).to_string(),
+        );
+    }
+    pub fn runtime_event(&self, category: RuntimeLogCategory, level: &str, message: &str) {
+        self.append(
+            serde_json::json!({
+                "ts": now_iso(),
+                "level": level,
+                "category": category.as_str(),
+                "message": message,
+            })
+            .to_string(),
         );
     }
     fn append(&self, line: String) {
@@ -346,6 +406,378 @@ fn suffix(path: &Path, n: u32) -> PathBuf {
 }
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_owned(), false);
+    }
+    let keep = max_chars.saturating_sub(1);
+    let end = text
+        .char_indices()
+        .nth(keep)
+        .map_or(text.len(), |(idx, _)| idx);
+    let mut out = String::with_capacity(end + 3);
+    out.push_str(&text[..end]);
+    out.push('…');
+    (out, true)
+}
+
+fn is_url_terminator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | ')'
+                | ']'
+                | '}'
+                | '>'
+                | ','
+                | ';'
+                | '，'
+                | '。'
+                | '；'
+                | '）'
+                | '】'
+                | '」'
+        )
+}
+
+fn redact_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest
+        .find("https://")
+        .into_iter()
+        .chain(rest.find("http://"))
+        .min()
+    {
+        out.push_str(&rest[..pos]);
+        out.push_str("[url]");
+        let after = &rest[pos..];
+        let end = after.find(is_url_terminator).unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_local_endpoints(text: &str) -> String {
+    let mut current = text.to_owned();
+    for prefix in ["127.0.0.1:", "localhost:", "[::1]:"] {
+        let mut out = String::with_capacity(current.len());
+        let mut rest = current.as_str();
+        while let Some(pos) = rest.find(prefix) {
+            out.push_str(&rest[..pos]);
+            let after_prefix = &rest[pos + prefix.len()..];
+            let digits = after_prefix
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digits > 0 {
+                out.push_str("[local]");
+                rest = &after_prefix[digits..];
+            } else {
+                out.push_str(prefix);
+                rest = after_prefix;
+            }
+        }
+        out.push_str(rest);
+        current = out;
+    }
+    current
+}
+
+fn is_path_hard_stop(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | ')'
+            | ']'
+            | '}'
+            | ','
+            | ';'
+            | '\r'
+            | '\n'
+            | '，'
+            | '。'
+            | '；'
+            | '）'
+            | '】'
+            | '」'
+    )
+}
+
+fn scan_host_path_end(tail: &str) -> usize {
+    let mut pos = tail
+        .find(|c: char| c.is_whitespace() || is_path_hard_stop(c))
+        .unwrap_or(tail.len());
+    while pos < tail.len() {
+        let rest = &tail[pos..];
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        if first != ' ' {
+            break;
+        }
+        let after_space = &rest[1..];
+        let next_end = after_space
+            .find(|c: char| c.is_whitespace() || is_path_hard_stop(c))
+            .unwrap_or(after_space.len());
+        let next_chunk = &after_space[..next_end];
+        if !next_chunk.is_empty() && (next_chunk.contains('\\') || next_chunk.contains('/')) {
+            pos += 1 + next_end;
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
+fn redact_host_paths(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Mask Windows absolute paths like `C:\...` or `\\?\...`
+        let is_win_drive = i + 2 < bytes.len()
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
+        let is_win_verbatim = text[i..].starts_with(r"\\?\");
+        if is_win_drive || is_win_verbatim {
+            out.push_str("[path]");
+            i += scan_host_path_end(&text[i..]);
+            continue;
+        }
+        // Mask Unix sensitive/system host paths without touching `/agent/v1/...`
+        let unix_prefix = [
+            "/Users/",
+            "/home/",
+            "/Applications/",
+            "/opt/",
+            "/usr/",
+            "/var/",
+            "/etc/",
+            "/private/",
+        ]
+        .iter()
+        .find(|p| text[i..].starts_with(*p) && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()));
+        if unix_prefix.is_some() {
+            out.push_str("[path]");
+            i += scan_host_path_end(&text[i..]);
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+pub(crate) fn sanitize_diagnostic_text(
+    raw: &str,
+    mask_paths: bool,
+    max_chars: usize,
+) -> (String, bool) {
+    let step1 = redact_agent_tokens(raw);
+    let step2 = redact_urls(&step1);
+    let step3 = redact_local_endpoints(&step2);
+    let step4 = if mask_paths {
+        redact_host_paths(&step3)
+    } else {
+        step3
+    };
+    truncate_chars(&step4, max_chars)
+}
+
+fn sanitize_actor_kind(raw: &str) -> Option<&'static str> {
+    if raw.starts_with("desktop:") {
+        Some("desktop")
+    } else if raw.starts_with("remote_web:") {
+        Some("remote_web")
+    } else if raw.starts_with("timed_grant:") {
+        Some("timed_grant")
+    } else if raw == "expired" {
+        Some("expired")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn query_agent_logs(
+    audit: &Audit,
+    runtime: Option<&Audit>,
+    token_id: &str,
+    kind: AgentLogKind,
+    limit: usize,
+    errors_only: bool,
+) -> Value {
+    let effective_limit = limit.clamp(1, MAX_AGENT_LOGS_LIMIT);
+    let mut candidates: Vec<(String, u8, u64, Value, bool)> = Vec::new();
+
+    if matches!(kind, AgentLogKind::All | AgentLogKind::Audit) {
+        let batch = audit.recent(None, LOG_CACHE_LIMIT);
+        for rec in batch.entries {
+            let Ok(obj) = serde_json::from_str::<Value>(&rec.text) else {
+                continue;
+            };
+            if obj.get("token_id").and_then(Value::as_str) != Some(token_id) {
+                continue;
+            }
+            let Some(endpoint) = obj.get("endpoint").and_then(Value::as_str) else {
+                continue;
+            };
+            if !(endpoint.starts_with("/agent/v1/") || endpoint == "/internal/approval-expired") {
+                continue;
+            }
+            let code = obj.get("code").and_then(Value::as_u64).unwrap_or(0) as u16;
+            if errors_only && code < 400 {
+                continue;
+            }
+            let ts = obj
+                .get("ts")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let method = obj
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut item = json!({
+                "kind": "audit",
+                "ts": ts,
+                "method": method,
+                "endpoint": endpoint,
+                "code": code,
+            });
+            let mut field_truncated = false;
+            if let Some(root) = obj
+                .get("root")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                item["root"] = json!(root);
+            }
+            if let Some(path) = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let redacted = audit.redact_text(path);
+                let (clean, was_trunc) =
+                    sanitize_diagnostic_text(&redacted, false, MAX_DIAGNOSTIC_PATH_CHARS);
+                field_truncated |= was_trunc;
+                item["path"] = json!(clean);
+            }
+            if let Some(bytes) = obj.get("bytes").and_then(Value::as_u64) {
+                item["bytes"] = json!(bytes);
+            }
+            if let Some(backend) = obj.get("search_backend").and_then(Value::as_str) {
+                item["search_backend"] = json!(backend);
+            }
+            if let Some(ms) = obj.get("search_ms").and_then(Value::as_u64) {
+                item["search_ms"] = json!(ms);
+            }
+            if let Some(actor) = obj.get("actor").and_then(Value::as_str)
+                && let Some(actor_kind) = sanitize_actor_kind(actor)
+            {
+                item["actor_kind"] = json!(actor_kind);
+            }
+            candidates.push((ts, 0, rec.seq, item, field_truncated));
+        }
+    }
+
+    if matches!(kind, AgentLogKind::All | AgentLogKind::Runtime)
+        && let Some(runtime_log) = runtime
+    {
+        let batch = runtime_log.recent(None, LOG_CACHE_LIMIT);
+        for rec in batch.entries {
+            let Ok(obj) = serde_json::from_str::<Value>(&rec.text) else {
+                continue;
+            };
+            let Some(category) = obj.get("category").and_then(Value::as_str) else {
+                continue;
+            };
+            if !RuntimeLogCategory::is_agent_visible(category) {
+                continue;
+            }
+            let level = obj.get("level").and_then(Value::as_str).unwrap_or("info");
+            if errors_only && !matches!(level, "error" | "warning") {
+                continue;
+            }
+            let Some(message) = obj.get("message").and_then(Value::as_str) else {
+                continue;
+            };
+            let ts = obj
+                .get("ts")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let redacted = runtime_log.redact_text(&audit.redact_text(message));
+            let (clean, field_truncated) =
+                sanitize_diagnostic_text(&redacted, true, MAX_DIAGNOSTIC_MESSAGE_CHARS);
+            let item = json!({
+                "kind": "runtime",
+                "ts": ts,
+                "category": category,
+                "level": level,
+                "message": clean,
+            });
+            candidates.push((ts, 1, rec.seq, item, field_truncated));
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let total_matched = candidates.len();
+    let envelope = json!({
+        "version": "1",
+        "kind": kind.as_str(),
+        "errors_only": errors_only,
+        "limit": effective_limit,
+        "max_limit": MAX_AGENT_LOGS_LIMIT,
+        "max_bytes": MAX_AGENT_LOGS_BYTES,
+        "truncated": true,
+        "entries": [],
+    });
+    let envelope_overhead = serde_json::to_vec(&envelope).map_or(256, |b| b.len()) + 32;
+    let mut used_bytes = envelope_overhead;
+    let mut selected: Vec<Value> = Vec::new();
+    let mut any_field_truncated = false;
+    let mut dropped_for_budget = false;
+
+    for (_, _, _, item, field_trunc) in candidates.into_iter().rev() {
+        if selected.len() >= effective_limit {
+            break;
+        }
+        let item_bytes = serde_json::to_vec(&item).map_or(0, |b| b.len()) + 1;
+        if used_bytes + item_bytes > MAX_AGENT_LOGS_BYTES {
+            dropped_for_budget = true;
+            break;
+        }
+        used_bytes += item_bytes;
+        any_field_truncated |= field_trunc;
+        selected.push(item);
+    }
+
+    selected.reverse();
+    let truncated = selected.len() < total_matched || dropped_for_budget || any_field_truncated;
+    json!({
+        "version": "1",
+        "kind": kind.as_str(),
+        "errors_only": errors_only,
+        "limit": effective_limit,
+        "max_limit": MAX_AGENT_LOGS_LIMIT,
+        "max_bytes": MAX_AGENT_LOGS_BYTES,
+        "truncated": truncated,
+        "entries": selected,
+    })
 }
 
 #[cfg(test)]

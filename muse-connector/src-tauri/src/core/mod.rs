@@ -23,3 +23,4 @@ pub mod search;
 mod spotlight;
 pub mod storage;
 pub mod token;
+pub(crate) mod tunnel_switch;

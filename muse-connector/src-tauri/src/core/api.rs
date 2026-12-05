@@ -34,7 +34,10 @@ use tokio::sync::{Semaphore, broadcast};
 use super::access::{ERR_NOT_AUTHORIZED, ERR_PROTECTED, ERR_REPARSE, Operation};
 use super::access_runtime::{AccessRuntime, AgentSearchError};
 use super::agent_tokens::{AgentPrincipal, IdentityUpdateError};
-use super::audit::{Audit, AuditEntry, now_iso};
+use super::audit::{
+    AgentLogKind, Audit, AuditEntry, DEFAULT_AGENT_LOGS_LIMIT, MAX_AGENT_LOGS_LIMIT, now_iso,
+    query_agent_logs,
+};
 use super::config::BridgeConfig;
 use super::exec_policy::ExecRequest;
 use super::exec_runtime::{ExecJobStatus, ExecRuntime, ExecSubmitError, MAX_STATUS_WAIT_MS};
@@ -44,6 +47,9 @@ use super::remote_approval::RemoteApprovalRuntime;
 use super::remote_approval_api;
 use super::search::{SearchError, SearchRequest};
 use super::token;
+use super::tunnel_switch::{
+    SwitchRequestInput, SwitchSubmitError, cloudflare_setup_guidance, tailscale_setup_guidance,
+};
 
 pub const VERSION: &str = "0.3"; // 协议版本，与 Python 版对齐
 pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
@@ -206,6 +212,7 @@ struct Inner {
     access: std::sync::OnceLock<Arc<AccessRuntime>>,
     exec: std::sync::OnceLock<Arc<ExecRuntime>>,
     remote_approval: std::sync::OnceLock<Arc<RemoteApprovalRuntime>>,
+    runtime_logs: std::sync::OnceLock<Arc<Audit>>,
     device_names: std::sync::OnceLock<std::sync::Weak<crate::service::ServiceController>>,
 }
 
@@ -243,6 +250,7 @@ impl ApiState {
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
                     remote_approval: std::sync::OnceLock::new(),
+                    runtime_logs: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -280,6 +288,7 @@ impl ApiState {
                     access: std::sync::OnceLock::new(),
                     exec: std::sync::OnceLock::new(),
                     remote_approval: std::sync::OnceLock::new(),
+                    runtime_logs: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -332,6 +341,16 @@ impl ApiState {
     }
     pub(crate) fn attach_remote_approval(&self, remote: Arc<RemoteApprovalRuntime>) {
         let _ = self.inner.remote_approval.set(remote);
+    }
+    pub(crate) fn attach_runtime_logs(&self, logs: Arc<Audit>) {
+        let _ = self.inner.runtime_logs.set(logs);
+    }
+    pub(crate) fn runtime_logs(&self) -> Option<Arc<Audit>> {
+        self.inner
+            .runtime_logs
+            .get()
+            .cloned()
+            .or_else(|| self.controller().map(|c| c.logs.clone()))
     }
     pub(crate) fn attach_device_names(
         &self,
@@ -746,6 +765,15 @@ pub fn router(state: ApiState) -> Router {
     let agent = Router::new()
         .route("/health", get(agent_health))
         .route("/connection", get(agent_connection))
+        .route(
+            "/connection/switch-request",
+            post(agent_connection_switch_request),
+        )
+        .route(
+            "/connection/switch-request/{id}",
+            get(agent_connection_switch_status),
+        )
+        .route("/logs", get(agent_logs))
         .route("/roots", get(agent_roots))
         .route("/locations/desktop", get(agent_desktop))
         .route("/search", post(agent_search))
@@ -964,6 +992,273 @@ async fn agent_connection(State(state): State<ApiState>, request: Request) -> Re
     .await
 }
 
+fn parse_bool_query_flag(q: &HashMap<String, String>, key: &str) -> Result<bool, String> {
+    match q.get(key).map(String::as_str) {
+        None => Ok(false),
+        Some("1" | "true" | "TRUE" | "True") => Ok(true),
+        Some("0" | "false" | "FALSE" | "False") => Ok(false),
+        _ => Err(format!("{key} must be 1, true, 0, or false")),
+    }
+}
+
+async fn agent_logs(State(state): State<ApiState>, request: Request) -> Response {
+    let runtime_logs = state.runtime_logs();
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let Some(principal) = state.agent_principal(auth_header(&parts)) else {
+            return unauthorized_response(&state, &parts);
+        };
+        if !principal.allows_logs() {
+            return respond(
+                &state,
+                &parts,
+                403,
+                json!({
+                    "error": "logs_disabled",
+                    "message": "diagnostic logs are disabled for this token",
+                }),
+                true,
+                None,
+                None,
+                None,
+            );
+        }
+        let q = query_map(parts.uri.query());
+        let kind = match q.get("kind").map(String::as_str) {
+            None | Some("all") => AgentLogKind::All,
+            Some("audit") => AgentLogKind::Audit,
+            Some("runtime") => AgentLogKind::Runtime,
+            _ => {
+                return respond(
+                    &state,
+                    &parts,
+                    400,
+                    json!({"error": "kind must be all, audit, or runtime"}),
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            }
+        };
+        let limit = match q.get("limit") {
+            None => DEFAULT_AGENT_LOGS_LIMIT,
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(n) if n >= 1 => n.min(MAX_AGENT_LOGS_LIMIT),
+                _ => {
+                    return respond(
+                        &state,
+                        &parts,
+                        400,
+                        json!({"error": "limit must be a positive integer"}),
+                        true,
+                        None,
+                        None,
+                        None,
+                    );
+                }
+            },
+        };
+        let errors_only = match parse_bool_query_flag(&q, "errors_only") {
+            Ok(v) => v,
+            Err(msg) => {
+                return respond(
+                    &state,
+                    &parts,
+                    400,
+                    json!({"error": msg}),
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            }
+        };
+        let payload = query_agent_logs(
+            state.audit(),
+            runtime_logs.as_deref(),
+            &principal.token_id,
+            kind,
+            limit,
+            errors_only,
+        );
+        respond(&state, &parts, 200, payload, true, None, None, None)
+    })
+    .await
+}
+
+async fn agent_connection_switch_request(
+    State(state): State<ApiState>,
+    request: Request,
+) -> Response {
+    let controller = state.controller();
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, 4 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Ok(input) = serde_json::from_value::<SwitchRequestInput>(body) else {
+        return post_failure(&state, &parts, 400, "invalid switch request", true).await;
+    };
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        let Some(principal) = state.agent_principal(auth_header(&parts)) else {
+            return unauthorized_response(&state, &parts);
+        };
+        let Some(ctrl) = controller else {
+            return respond(
+                &state,
+                &parts,
+                503,
+                json!({"error": "connection state unavailable"}),
+                true,
+                None,
+                None,
+                None,
+            );
+        };
+        match ctrl.submit_connection_switch(&principal, input) {
+            Ok(accepted) => {
+                let summary = format!(
+                    "awaiting_confirmation ({}): {} -> {}",
+                    accepted.request_id, accepted.from_provider, accepted.to_provider
+                );
+                respond(
+                    &state,
+                    &parts,
+                    202,
+                    accepted,
+                    true,
+                    None,
+                    Some(&summary),
+                    None,
+                )
+            }
+            Err(SwitchSubmitError::Invalid(message)) => respond(
+                &state,
+                &parts,
+                400,
+                json!({"error": message}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(SwitchSubmitError::AlreadyActive) => respond(
+                &state,
+                &parts,
+                409,
+                json!({
+                    "error": "already_using_target_provider",
+                    "message": "connection is already configured with the requested provider and port",
+                }),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(SwitchSubmitError::TailscaleNotReady) => respond(
+                &state,
+                &parts,
+                409,
+                tailscale_setup_guidance(),
+                true,
+                None,
+                Some("tailscale_not_ready"),
+                None,
+            ),
+            Err(SwitchSubmitError::CloudflareNotConfigured {
+                cloudflared_cli_ready,
+            }) => respond(
+                &state,
+                &parts,
+                409,
+                cloudflare_setup_guidance(cloudflared_cli_ready),
+                true,
+                None,
+                Some("cloudflare_not_configured"),
+                None,
+            ),
+            Err(SwitchSubmitError::PendingExists { retry_after_sec }) => respond(
+                &state,
+                &parts,
+                409,
+                json!({
+                    "error": "switch_request_pending",
+                    "retry_after_sec": retry_after_sec,
+                    "message": "another connection switch request is already awaiting confirmation or being applied",
+                }),
+                true,
+                None,
+                Some("switch_request_pending"),
+                None,
+            ),
+            Err(SwitchSubmitError::RateLimited) => respond(
+                &state,
+                &parts,
+                429,
+                json!({
+                    "error": "rate_limited",
+                    "message": "too many connection switch requests; retry later",
+                }),
+                true,
+                None,
+                Some("rate_limited"),
+                None,
+            ),
+        }
+    })
+    .await
+}
+
+async fn agent_connection_switch_status(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let controller = state.controller();
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let Some(principal) = state.agent_principal(auth_header(&parts)) else {
+            return unauthorized_response(&state, &parts);
+        };
+        let Some(ctrl) = controller else {
+            return respond(
+                &state,
+                &parts,
+                503,
+                json!({"error": "connection state unavailable"}),
+                true,
+                None,
+                None,
+                None,
+            );
+        };
+        match ctrl.get_connection_switch_status(&principal.token_id, &id) {
+            Some(view) => respond(&state, &parts, 200, view, true, None, Some(&id), None),
+            None => respond(
+                &state,
+                &parts,
+                404,
+                json!({"error": "switch request not found"}),
+                true,
+                None,
+                Some(&id),
+                None,
+            ),
+        }
+    })
+    .await
+}
+
 async fn agent_roots(State(state): State<ApiState>, request: Request) -> Response {
     let exec = state.inner.exec.get().cloned();
     agent_metadata(state, request, move |access, principal| {
@@ -976,6 +1271,7 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
         };
         Some(json!({
             "exec": exec.as_ref().is_some_and(|e| e.available_for(principal)),
+            "logs": principal.allows_logs(),
             "version": "1",
             "roots": {
                 "search": aliases(Operation::Search),
@@ -4412,6 +4708,7 @@ mod tests {
                         read: true,
                         write: false,
                         exec: false,
+                        logs: false,
                     },
                     roots: Some(["work".into()].into()),
                 },
@@ -4783,6 +5080,313 @@ mod tests {
             .0,
             401
         );
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn agent_logs_enforces_scope_isolation_sanitization_and_caps() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use super::super::access_runtime::AccessRuntime;
+        use super::super::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use super::super::audit::{MAX_AGENT_LOGS_BYTES, RuntimeLogCategory};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-logs-test-{}", token::generate()));
+        let work_dir = home.join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("hello.txt"), "hi").unwrap();
+
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), work_dir.clone())].into(),
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Off,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+        e.state.attach_access(access.clone());
+
+        let runtime_logs = Arc::new(Audit::runtime(home.join("server.log")));
+        e.state.attach_runtime_logs(runtime_logs.clone());
+
+        // Default token has logs=false
+        let tok_default = access
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "default-no-logs".into(),
+                    scopes: AgentTokenScopes::default(),
+                    roots: None,
+                },
+                false,
+                |s| {
+                    e.state.audit().protect_secret(s);
+                    runtime_logs.protect_secret(s);
+                },
+            )
+            .unwrap();
+        assert!(!tok_default.token.scopes.logs);
+        assert!(!tok_default.token.effective_logs);
+
+        // Token A: logs=true
+        let tok_a = access
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "diag-a".into(),
+                    scopes: AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: false,
+                        exec: false,
+                        logs: true,
+                    },
+                    roots: None,
+                },
+                false,
+                |s| {
+                    e.state.audit().protect_secret(s);
+                    runtime_logs.protect_secret(s);
+                },
+            )
+            .unwrap();
+        assert!(tok_a.token.effective_logs);
+
+        // 1. Unauthenticated and health probe are rejected (401)
+        assert_eq!(call(&e.app, "GET", "/agent/v1/logs", None, "").await.0, 401);
+        let (probe_secret, _probe_guard) = access.begin_health_probe();
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/logs", Some(&probe_secret), "")
+                .await
+                .0,
+            401
+        );
+
+        // 2. Token without logs scope gets 403 logs_disabled; /roots advertises logs=false
+        let (code, body, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/logs",
+            Some(&tok_default.secret),
+            "",
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"], "logs_disabled");
+        let (_, roots_default, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/roots",
+            Some(&tok_default.secret),
+            "",
+        )
+        .await;
+        assert_eq!(roots_default["logs"], false);
+        let (_, roots_a, _) = call(&e.app, "GET", "/agent/v1/roots", Some(&tok_a.secret), "").await;
+        assert_eq!(roots_a["logs"], true);
+
+        // 3. Generate mixed audit records: tok_default, tok_a, /approval/*, /internal/timed-grant, /agent/v1/exec
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/read?root=work&path=hello.txt",
+                Some(&tok_default.secret),
+                ""
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/read?root=work&path=missing.txt",
+                Some(&tok_a.secret),
+                ""
+            )
+            .await
+            .0,
+            404
+        );
+        // Synthetic /approval/* record (must NEVER appear)
+        e.state.audit().record(&AuditEntry {
+            ts: now_iso(),
+            client: "remote_approval".into(),
+            method: "POST".into(),
+            endpoint: Some("/approval/api/approvals/decide".into()),
+            authed: true,
+            root: None,
+            path: Some("apr_secret_123:AllowOnce".into()),
+            code: 200,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(tok_a.token.id.clone()),
+            token_name: Some("diag-a".into()),
+            actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+        });
+        // Synthetic /internal/timed-grant record (must NEVER appear)
+        e.state.audit().record(&AuditEntry {
+            ts: now_iso(),
+            client: "remote_web".into(),
+            method: "POST".into(),
+            endpoint: Some("/internal/timed-grant".into()),
+            authed: true,
+            root: None,
+            path: Some("timed_grant_enabled (full)".into()),
+            code: 200,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(tok_a.token.id.clone()),
+            token_name: Some("diag-a".into()),
+            actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+        });
+        // Synthetic exec record for tok_a with remote_web actor (actor device id/label must be stripped!)
+        e.state.audit().record(&AuditEntry {
+            ts: now_iso(),
+            client: "remote_web".into(),
+            method: "POST".into(),
+            endpoint: Some("/agent/v1/exec".into()),
+            authed: true,
+            root: Some("work".into()),
+            path: Some("proj :: [approved_once] cargo test -> Completed".into()),
+            code: 200,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(tok_a.token.id.clone()),
+            token_name: Some("diag-a".into()),
+            actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+        });
+
+        // 4. Runtime logs: untagged admin/device entries vs whitelisted diagnostic categories
+        runtime_logs.runtime_entry("info", "已更新远程审批设备信息（dev_secret_phone）");
+        runtime_logs.runtime_event(
+            RuntimeLogCategory::Internal,
+            "warning",
+            "内部令牌操作：default-no-logs",
+        );
+        runtime_logs.runtime_event(
+            RuntimeLogCategory::Tunnel,
+            "warning",
+            &format!(
+                "隧道探测失败：https://my-host.ts.net:8443 转发 127.0.0.1:18790 工具 C:\\Program Files\\Tailscale\\tailscale.exe 令牌 {}",
+                tok_default.secret
+            ),
+        );
+        runtime_logs.runtime_event(RuntimeLogCategory::Index, "info", "搜索索引已清除");
+
+        // 5. Query combined logs as tok_a
+        let (code, body, _) = call(&e.app, "GET", "/agent/v1/logs", Some(&tok_a.secret), "").await;
+        assert_eq!(code, 200);
+        let dumped = body.to_string();
+        assert!(!dumped.contains("hello.txt"), "leaked other token audit");
+        assert!(!dumped.contains("apr_secret_123"), "leaked /approval audit");
+        assert!(
+            !dumped.contains("timed_grant_enabled"),
+            "leaked timed-grant"
+        );
+        assert!(!dumped.contains("dev_999"), "leaked remote device id");
+        assert!(
+            !dumped.contains("PrivatePhone"),
+            "leaked remote device label"
+        );
+        assert!(
+            !dumped.contains("dev_secret_phone"),
+            "leaked untagged runtime"
+        );
+        assert!(
+            !dumped.contains("default-no-logs"),
+            "leaked internal category"
+        );
+        assert!(!dumped.contains("my-host.ts.net"), "leaked private URL");
+        assert!(!dumped.contains("127.0.0.1:18790"), "leaked local port");
+        assert!(!dumped.contains("Program Files"), "leaked host path");
+        assert!(!dumped.contains(&tok_default.secret), "leaked secret token");
+        assert!(dumped.contains("missing.txt"));
+        assert!(dumped.contains("[url]"));
+        assert!(dumped.contains("[local]"));
+        assert!(dumped.contains("[path]"));
+        assert!(dumped.contains("\"actor_kind\":\"remote_web\""));
+        assert!(dumped.contains("搜索索引已清除"));
+
+        // 6. Query filters: errors_only, kind, invalid params
+        let (code, err_only, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/logs?kind=all&errors_only=1",
+            Some(&tok_a.secret),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        let entries = err_only["entries"].as_array().unwrap();
+        assert!(entries.iter().all(|item| {
+            if item["kind"] == "audit" {
+                item["code"].as_u64().unwrap_or(0) >= 400
+            } else {
+                matches!(item["level"].as_str(), Some("warning" | "error"))
+            }
+        }));
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/logs?kind=bogus",
+                Some(&tok_a.secret),
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/logs?limit=0",
+                Some(&tok_a.secret),
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+
+        // 7. Limit capping (max 50) & 32 KiB byte cap with truncated=true
+        let big_msg = "X".repeat(600);
+        for idx in 0..80 {
+            runtime_logs.runtime_event(
+                RuntimeLogCategory::Health,
+                "warning",
+                &format!("burst-{idx}-{big_msg}"),
+            );
+        }
+        let (code, capped, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/logs?kind=runtime&limit=999",
+            Some(&tok_a.secret),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(capped["limit"], 50);
+        assert_eq!(capped["truncated"], true);
+        assert!(capped["entries"].as_array().unwrap().len() <= 50);
+        assert!(serde_json::to_vec(&capped).unwrap().len() <= MAX_AGENT_LOGS_BYTES);
 
         let _ = std::fs::remove_dir_all(home);
     }
