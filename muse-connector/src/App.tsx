@@ -13,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/status-badge";
 import { ConfirmAction, Notice, type Confirmation } from "@/components/feedback";
 import ApprovalDialog from "@/components/approval-dialog";
+import ConnectionSwitchDialog from "@/components/connection-switch-dialog";
 import ChangelogDialog from "@/components/changelog-dialog";
 import UpdateNotice from "@/components/update-notice";
 import { useBridge, type BridgeModel, type TunnelStatus } from "@/lib/use-bridge";
@@ -370,6 +371,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
       else document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
     }} />
     <ApprovalDialog bridge={bridge} />
+    <ConnectionSwitchDialog bridge={bridge} />
   </main><Toaster theme="dark" richColors={false} containerAriaLabel={t("通知")}
     position={guideVisible ? "top-left" : "bottom-right"}
     toastOptions={{ className: guideVisible ? "setup-guide-toast" : undefined, closeButtonAriaLabel: t("关闭") }} closeButton /></TooltipProvider>;

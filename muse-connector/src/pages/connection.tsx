@@ -309,7 +309,14 @@ export default function Connection({
                 const nextPort = nextKind === "tailscale" && !isPresetPort(currentPort) ? 443 : currentPort;
                 setCustomPortMode(nextKind === "tailscale_serve" && !isPresetPort(nextPort));
                 setCustomPortText(String(nextPort));
-                return { ...v, kind: nextKind, https_port: nextPort };
+                const savedCf = s.desktop.saved_cloudflare;
+                const tunnel_id = nextKind === "cloudflare_named"
+                  ? (v.tunnel_id.trim() || savedCf?.tunnel_id || "")
+                  : v.tunnel_id;
+                const hostname = nextKind === "cloudflare_named"
+                  ? (v.hostname.trim() || savedCf?.hostname || "")
+                  : v.hostname;
+                return { ...v, kind: nextKind, tunnel_id, hostname, https_port: nextPort };
               });
               setRouted(false);
             }}>
