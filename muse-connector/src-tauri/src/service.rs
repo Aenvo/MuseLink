@@ -1771,15 +1771,15 @@ impl ServiceController {
         self.exec.set_enabled(enabled);
         self.logs.runtime_entry(
             "info",
-            if enabled {
-                &msg(
+            &if enabled {
+                msg(
                     "命令执行能力已开启（默认运行于写受限沙箱）",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
                 )
             } else {
-                &msg(
+                msg(
                     "命令执行能力已关闭，待审批项与运行中任务已中止",
                     "Command execution is off; pending approvals and running jobs were aborted",
                     "Command execution is off; pending approvals and running jobs were aborted",
@@ -1998,10 +1998,10 @@ impl ServiceController {
         self.exec.set_remote_approval_ttl(enabled);
         self.logs.runtime_entry(
             "info",
-            if enabled {
-                &msg("已开启跨设备远程审批控制台（独立于 Muse 令牌）", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)")
+            &if enabled {
+                msg("已开启跨设备远程审批控制台（独立于 Muse 令牌）", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)")
             } else {
-                &msg("已关闭跨设备远程审批控制台，/approval 入口已停用", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled")
+                msg("已关闭跨设备远程审批控制台，/approval 入口已停用", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled")
             },
         );
         self.status.send_modify(|_| {});
