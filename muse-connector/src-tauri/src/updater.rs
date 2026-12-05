@@ -713,7 +713,7 @@ async fn check_static_manifest_from_endpoint(
                 "Found a new version v{}",
                 "Found a new version v{}",
                 "Found a new version v{}",
-                &[&version],
+                &[&remote_version],
             ),
         );
         Ok(UpdateCheckResult {
