@@ -30,7 +30,7 @@ fn get_snapshot(
         state.invalidate_tool_status();
     }
     let mut result = serde_json::to_value(state.snapshot()).unwrap();
-    result["autostart"] = if state.profile.is_development() {
+    result["autostart"] = if state.profile.is_development() || state.profile.is_preprod() {
         Value::Null
     } else {
         app.autolaunch()
@@ -43,7 +43,7 @@ fn get_snapshot(
     result["update_configured"] = json!(updater::is_configured());
     result["in_app_update_supported"] = json!(install_kind.can_install_in_app());
     result["auto_update_check_enabled"] =
-        json!(!state.profile.is_development() || updater::debug_auto_check_enabled());
+        json!(state.profile.auto_update_check_eligible() || updater::debug_auto_check_enabled());
     result["install_kind"] = json!(install_kind.as_str());
     result
 }
@@ -68,7 +68,12 @@ fn get_logs(
     match kind.as_str() {
         "audit" => Ok(state.api.audit().recent(after, 1000)),
         "runtime" => Ok(state.logs.recent(after, 1000)),
-        _ => Err("未知日志类型".into()),
+        _ => Err(profile::msg(
+            "未知日志类型",
+            "Unknown log type",
+            "Unknown log type",
+            "Unknown log type",
+        )),
     }
 }
 #[tauri::command]
@@ -99,7 +104,14 @@ async fn list_local_disks(state: tauri::State<'_, Services>) -> Result<Vec<Strin
     let controller = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || controller.local_disk_aliases())
         .await
-        .map_err(|_| "无法读取本机磁盘列表".into())
+        .map_err(|_| {
+            profile::msg(
+                "无法读取本机磁盘列表",
+                "Could not read the local disk list",
+                "Could not read the local disk list",
+                "Could not read the local disk list",
+            )
+        })
 }
 #[tauri::command]
 async fn clear_search_index(state: tauri::State<'_, Services>) -> Result<(), String> {
@@ -231,19 +243,46 @@ fn revoke_all_timed_auto_approve(abort_running: bool, state: tauri::State<'_, Se
     state.revoke_all_timed_auto_approve(abort_running)
 }
 #[tauri::command]
+fn grant_turbo(
+    token_id: String,
+    state: tauri::State<'_, Services>,
+) -> Result<core::exec_runtime::TurboGrantView, String> {
+    state.grant_turbo(&token_id)
+}
+#[tauri::command]
+fn revoke_turbo(token_id: String, abort_running: bool, state: tauri::State<'_, Services>) -> bool {
+    state.revoke_turbo(&token_id, abort_running)
+}
+#[tauri::command]
+fn revoke_all_turbo(abort_running: bool, state: tauri::State<'_, Services>) -> usize {
+    state.revoke_all_turbo(abort_running)
+}
+#[tauri::command]
 fn open_legacy_token(
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<(), String> {
     app.opener()
         .reveal_item_in_dir(state.legacy_token_path()?)
-        .map_err(|_| "无法找到旧版文件令牌".into())
+        .map_err(|_| {
+            profile::msg(
+                "无法找到旧版文件令牌",
+                "Could not find the legacy file token",
+                "Could not find the legacy file token",
+                "Could not find the legacy file token",
+            )
+        })
 }
 #[tauri::command]
 fn copy_secret_text(window: tauri::WebviewWindow, secret: String) -> Result<(), String> {
     let trimmed = secret.trim();
     if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
-        return Err("无效的密钥内容".into());
+        return Err(profile::msg(
+            "无效的密钥内容",
+            "Invalid secret content",
+            "Invalid secret content",
+            "Invalid secret content",
+        ));
     }
     copy_secret_to_window(&window, trimmed)
 }
@@ -255,19 +294,26 @@ fn copy_pending_agent_token(
 ) -> Result<(), String> {
     let secret = state
         .pending_agent_token_secret(&id)
-        .ok_or("该令牌明文已清除（Muse 已首次连入或软件已重启）；如需重新获取，请轮换此令牌")?;
+        .ok_or_else(|| profile::msg("该令牌明文已清除（Muse 已首次连入或软件已重启）；如需重新获取，请轮换此令牌", "The token plaintext was cleared (Muse connected for the first time or the app restarted); rotate this token to get it again", "The token plaintext was cleared (Muse connected for the first time or the app restarted); rotate this token to get it again", "The token plaintext was cleared (Muse connected for the first time or the app restarted); rotate this token to get it again"))?;
     copy_secret_to_window(&window, &secret)
 }
 fn copy_secret_to_window(window: &tauri::WebviewWindow, secret: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let owner = window.hwnd().map_err(|_| "无法读取连接器窗口")?;
-        clipboard::copy_secret(owner.0, secret).map_err(str::to_owned)
+        let owner = window.hwnd().map_err(|_| {
+            profile::msg(
+                "无法读取连接器窗口",
+                "Could not read the connector window",
+                "Could not read the connector window",
+                "Could not read the connector window",
+            )
+        })?;
+        clipboard::copy_secret(owner.0, secret)
     }
     #[cfg(not(windows))]
     {
         let _ = window;
-        clipboard::copy_secret(secret).map_err(str::to_owned)
+        clipboard::copy_secret(secret)
     }
 }
 #[tauri::command]
@@ -277,7 +323,14 @@ async fn list_authorized_roots(
     let svc = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || svc.list_authorized_roots())
         .await
-        .map_err(|_| "读取已授权目录列表未完成".to_string())
+        .map_err(|_| {
+            profile::msg(
+                "读取已授权目录列表未完成",
+                "Reading the authorized folder list did not complete",
+                "Reading the authorized folder list did not complete",
+                "Reading the authorized folder list did not complete",
+            )
+        })
 }
 #[tauri::command]
 async fn list_authorized_subfolders(
@@ -290,7 +343,14 @@ async fn list_authorized_subfolders(
         svc.list_authorized_subfolders(&alias, relative.as_deref())
     })
     .await
-    .map_err(|_| "读取子目录列表未完成".to_string())?
+    .map_err(|_| {
+        profile::msg(
+            "读取子目录列表未完成",
+            "Reading the subfolder list did not complete",
+            "Reading the subfolder list did not complete",
+            "Reading the subfolder list did not complete",
+        )
+    })?
 }
 #[tauri::command]
 fn open_authorized_folder(
@@ -317,9 +377,14 @@ fn open_authorized_folder(
             raw.into_owned()
         }
     };
-    app.opener()
-        .open_path(display, None::<&str>)
-        .map_err(|_| "无法在文件管理器中打开该目录".into())
+    app.opener().open_path(display, None::<&str>).map_err(|_| {
+        profile::msg(
+            "无法在文件管理器中打开该目录",
+            "Could not open this folder in the file manager",
+            "Could not open this folder in the file manager",
+            "Could not open this folder in the file manager",
+        )
+    })
 }
 #[tauri::command]
 async fn search_local_files(
@@ -367,7 +432,12 @@ fn confirm_device_name(id: String, state: tauri::State<'_, Services>) -> Result<
     if state.confirm_device_name(&id)? {
         Ok(())
     } else {
-        Err("这次改名已被更新，请查看当前设备名称。".into())
+        Err(profile::msg(
+            "这次改名已被更新，请查看当前设备名称。",
+            "This rename was superseded; check the current device name.",
+            "This rename was superseded; check the current device name.",
+            "This rename was superseded; check the current device name.",
+        ))
     }
 }
 #[tauri::command]
@@ -389,19 +459,35 @@ fn set_autostart(
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<bool, String> {
-    state.profile.require_production()?;
+    state.profile.require_production_only()?;
     if enable {
         app.autolaunch().enable()
     } else {
         app.autolaunch().disable()
     }
-    .map_err(|_| "登录自启设置失败".to_string())?;
-    let actual = app
-        .autolaunch()
-        .is_enabled()
-        .map_err(|_| "无法核实自启状态")?;
+    .map_err(|_| {
+        profile::msg(
+            "登录自启设置失败",
+            "Setting launch-at-login failed",
+            "Setting launch-at-login failed",
+            "Setting launch-at-login failed",
+        )
+    })?;
+    let actual = app.autolaunch().is_enabled().map_err(|_| {
+        profile::msg(
+            "无法核实自启状态",
+            "Could not verify the autostart state",
+            "Could not verify the autostart state",
+            "Could not verify the autostart state",
+        )
+    })?;
     if actual != enable {
-        return Err("系统自启状态与请求不一致".into());
+        return Err(profile::msg(
+            "系统自启状态与请求不一致",
+            "The system autostart state does not match the request",
+            "The system autostart state does not match the request",
+            "The system autostart state does not match the request",
+        ));
     }
     Ok(actual)
 }
@@ -426,9 +512,14 @@ async fn pick_directory(
         dialog
             .blocking_pick_folder()
             .map(|p| {
-                let selected = p
-                    .into_path()
-                    .map_err(|_| "无法转换选择的目录".to_string())?;
+                let selected = p.into_path().map_err(|_| {
+                    profile::msg(
+                        "无法转换选择的目录",
+                        "Could not convert the selected folder",
+                        "Could not convert the selected folder",
+                        "Could not convert the selected folder",
+                    )
+                })?;
                 // Preserve existing spelling when re-selecting the same directory object;
                 // leave inaccessible/reparse selections intact so policy validation reports the exact reason.
                 let path = match core::handle::directory_id(&selected) {
@@ -446,7 +537,14 @@ async fn pick_directory(
             .transpose()
     })
     .await
-    .map_err(|_| "目录选择器未能完成".to_string())?
+    .map_err(|_| {
+        profile::msg(
+            "目录选择器未能完成",
+            "The folder picker did not complete",
+            "The folder picker did not complete",
+            "The folder picker did not complete",
+        )
+    })?
 }
 #[tauri::command]
 fn open_local_folder(
@@ -455,7 +553,14 @@ fn open_local_folder(
 ) -> Result<(), String> {
     app.opener()
         .open_path(state.profile.home.to_string_lossy(), None::<&str>)
-        .map_err(|_| "无法打开本机配置文件夹".into())
+        .map_err(|_| {
+            profile::msg(
+                "无法打开本机配置文件夹",
+                "Could not open the local configuration folder",
+                "Could not open the local configuration folder",
+                "Could not open the local configuration folder",
+            )
+        })
 }
 #[tauri::command]
 fn open_index_folder(
@@ -465,7 +570,14 @@ fn open_index_folder(
     let path = state.index_folder_path();
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|_| "无法打开索引目录".into())
+        .map_err(|_| {
+            profile::msg(
+                "无法打开索引目录",
+                "Could not open the index directory",
+                "Could not open the index directory",
+                "Could not open the index directory",
+            )
+        })
 }
 #[tauri::command]
 async fn clear_logs(
@@ -488,13 +600,25 @@ fn open_logs_folder(
         state.profile.home.join("audit.log")
     };
     if preferred.is_file() {
-        app.opener()
-            .reveal_item_in_dir(&preferred)
-            .map_err(|_| "无法定位日志文件".into())
+        app.opener().reveal_item_in_dir(&preferred).map_err(|_| {
+            profile::msg(
+                "无法定位日志文件",
+                "Could not locate the log file",
+                "Could not locate the log file",
+                "Could not locate the log file",
+            )
+        })
     } else {
         app.opener()
             .open_path(state.profile.home.to_string_lossy(), None::<&str>)
-            .map_err(|_| "无法打开日志目录".into())
+            .map_err(|_| {
+                profile::msg(
+                    "无法打开日志目录",
+                    "Could not open the log directory",
+                    "Could not open the log directory",
+                    "Could not open the log directory",
+                )
+            })
     }
 }
 #[tauri::command]
@@ -507,12 +631,24 @@ async fn export_logs(
 ) -> Result<Option<String>, String> {
     const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
     if content.len() > MAX_EXPORT_BYTES {
-        return Err("导出内容过大，请缩小筛选范围后重试".into());
+        return Err(profile::msg(
+            "导出内容过大，请缩小筛选范围后重试",
+            "The export is too large; narrow the filter and try again",
+            "The export is too large; narrow the filter and try again",
+            "The export is too large; narrow the filter and try again",
+        ));
     }
     let (ext, filter_name) = match format.as_str() {
         "jsonl" => ("jsonl", "JSON Lines (*.jsonl)"),
         "csv" => ("csv", "CSV (*.csv)"),
-        _ => return Err("不支持的导出格式".into()),
+        _ => {
+            return Err(profile::msg(
+                "不支持的导出格式",
+                "Unsupported export format",
+                "Unsupported export format",
+                "Unsupported export format",
+            ));
+        }
     };
     let clean_name: String = default_name
         .chars()
@@ -549,25 +685,50 @@ async fn export_logs(
         let Some(target) = picked else {
             return Ok(None);
         };
-        let mut path = target
-            .into_path()
-            .map_err(|_| "无法解析导出文件路径".to_string())?;
+        let mut path = target.into_path().map_err(|_| {
+            profile::msg(
+                "无法解析导出文件路径",
+                "Could not parse the export file path",
+                "Could not parse the export file path",
+                "Could not parse the export file path",
+            )
+        })?;
         if path.extension().is_none() {
             path.set_extension(ext);
         }
-        std::fs::write(&path, redacted.as_bytes())
-            .map_err(|_| "写入导出文件失败，请检查目标目录权限".to_string())?;
+        std::fs::write(&path, redacted.as_bytes()).map_err(|_| {
+            profile::msg(
+                "写入导出文件失败，请检查目标目录权限",
+                "Writing the export file failed; check the target folder permissions",
+                "Writing the export file failed; check the target folder permissions",
+                "Writing the export file failed; check the target folder permissions",
+            )
+        })?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
-    .map_err(|_| "导出日志任务未完成".to_string())?
+    .map_err(|_| {
+        profile::msg(
+            "导出日志任务未完成",
+            "The log export task did not complete",
+            "The log export task did not complete",
+            "The log export task did not complete",
+        )
+    })?
 }
 #[tauri::command]
 async fn check_legacy(state: tauri::State<'_, Services>) -> Result<legacy::LegacyState, String> {
     let profile = state.profile.clone();
     tauri::async_runtime::spawn_blocking(move || legacy::check_legacy(&profile))
         .await
-        .map_err(|_| "旧系统检测未完成".to_string())?
+        .map_err(|_| {
+            profile::msg(
+                "旧系统检测未完成",
+                "The legacy system check did not complete",
+                "The legacy system check did not complete",
+                "The legacy system check did not complete",
+            )
+        })?
 }
 async fn prior_funnel() -> Option<Value> {
     let exe = tunnel::discover_executable("tailscale.exe")?;
@@ -580,7 +741,7 @@ async fn prior_funnel() -> Option<Value> {
 }
 #[tauri::command]
 async fn takeover_legacy(state: tauri::State<'_, Services>) -> Result<(), String> {
-    state.profile.require_production()?;
+    state.profile.require_production_only()?;
     state.toggle(false).await?;
     let previous_legacy = state.desktop_state().legacy_api_enabled;
     if !previous_legacy {
@@ -591,7 +752,14 @@ async fn takeover_legacy(state: tauri::State<'_, Services>) -> Result<(), String
     if let Err(error) =
         tauri::async_runtime::spawn_blocking(move || legacy::takeover(&profile, old))
             .await
-            .map_err(|_| "旧系统接管任务中断".to_string())
+            .map_err(|_| {
+                profile::msg(
+                    "旧系统接管任务中断",
+                    "The legacy takeover task was interrupted",
+                    "The legacy takeover task was interrupted",
+                    "The legacy takeover task was interrupted",
+                )
+            })
             .and_then(|res| res)
     {
         if !previous_legacy {
@@ -621,29 +789,46 @@ async fn takeover_legacy(state: tauri::State<'_, Services>) -> Result<(), String
                 let _ = legacy::mark_restored(&state.profile);
             }
         }
-        return Err(format!(
-            "内置服务接管失败：{error}；已尝试按快照恢复，请核对旧系统状态"
+        return Err(profile::msgf(
+            "内置服务接管失败：{}；已尝试按快照恢复，请核对旧系统状态",
+            "The built-in service takeover failed: {}; restoring from the snapshot was attempted - check the legacy system state",
+            "The built-in service takeover failed: {}; restoring from the snapshot was attempted - check the legacy system state",
+            "The built-in service takeover failed: {}; restoring from the snapshot was attempted - check the legacy system state",
+            &[&error],
         ));
     }
     legacy::mark_active(&state.profile)?;
-    state
-        .logs
-        .runtime_entry("info", "旧系统已接管，等待 Muse 实际读写验收");
+    state.logs.runtime_entry(
+        "info",
+        &profile::msg(
+            "旧系统已接管，等待 Muse 实际读写验收",
+            "The legacy system was taken over; waiting for Muse read/write acceptance",
+            "The legacy system was taken over; waiting for Muse read/write acceptance",
+            "The legacy system was taken over; waiting for Muse read/write acceptance",
+        ),
+    );
     Ok(())
 }
 #[tauri::command]
 async fn restore_legacy(state: tauri::State<'_, Services>) -> Result<(), String> {
-    state.profile.require_production()?;
+    state.profile.require_production_only()?;
     state.toggle(false).await?;
     let profile = state.profile.clone();
     let record = tauri::async_runtime::spawn_blocking(move || legacy::restore(&profile))
         .await
-        .map_err(|_| "旧系统恢复任务中断".to_string())??;
+        .map_err(|_| {
+            profile::msg(
+                "旧系统恢复任务中断",
+                "The legacy restore task was interrupted",
+                "The legacy restore task was interrupted",
+                "The legacy restore task was interrupted",
+            )
+        })??;
     legacy::restore_funnel(&record).await?;
     legacy::mark_restored(&state.profile)?;
     state.logs.runtime_entry(
         "info",
-        "旧系统已按原 Enabled/Running 状态恢复，桌面服务保持暂停",
+        &profile::msg("旧系统已按原 Enabled/Running 状态恢复，桌面服务保持暂停", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused", "The legacy system was restored to its original Enabled/Running state; the desktop service stays paused"),
     );
     Ok(())
 }
@@ -679,22 +864,41 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
             if cfg!(windows) {
                 "https://www.voidtools.com/support/everything/installing_everything/"
             } else if cfg!(target_os = "macos") {
-                return Err(
-                    "Everything 仅支持 Windows；macOS 使用系统自带的 Spotlight 搜索，无需安装"
-                        .into(),
-                );
+                return Err(profile::msg(
+                    "Everything 仅支持 Windows；macOS 使用系统自带的 Spotlight 搜索，无需安装",
+                    "Everything is Windows-only; macOS uses the built-in Spotlight search and needs no installation",
+                    "Everything is Windows-only; macOS uses the built-in Spotlight search and needs no installation",
+                    "Everything is Windows-only; macOS uses the built-in Spotlight search and needs no installation",
+                ));
             } else {
-                return Err("Everything 仅支持 Windows".into());
+                return Err(profile::msg(
+                    "Everything 仅支持 Windows",
+                    "Everything is Windows-only",
+                    "Everything is Windows-only",
+                    "Everything is Windows-only",
+                ));
             }
         }
         "macos_full_disk_access" if cfg!(target_os = "macos") => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
         }
-        _ => return Err("未知帮助入口".into()),
+        _ => {
+            return Err(profile::msg(
+                "未知帮助入口",
+                "Unknown help entry",
+                "Unknown help entry",
+                "Unknown help entry",
+            ));
+        }
     };
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|_| "无法打开帮助页面".into())
+    app.opener().open_url(url, None::<&str>).map_err(|_| {
+        profile::msg(
+            "无法打开帮助页面",
+            "Could not open the help page",
+            "Could not open the help page",
+            "Could not open the help page",
+        )
+    })
 }
 #[tauri::command]
 async fn cloudflare_action(
@@ -704,7 +908,14 @@ async fn cloudflare_action(
     state: tauri::State<'_, Services>,
 ) -> Result<Value, String> {
     state.profile.require_production()?;
-    let exe = tunnel::discover_executable("cloudflared.exe").ok_or("请先安装 cloudflared")?;
+    let exe = tunnel::discover_executable("cloudflared.exe").ok_or_else(|| {
+        profile::msg(
+            "请先安装 cloudflared",
+            "Install cloudflared first",
+            "Install cloudflared first",
+            "Install cloudflared first",
+        )
+    })?;
     match action.as_str() {
         "login" => {
             let mut cmd = tunnel::command(&exe);
@@ -713,38 +924,94 @@ async fn cloudflare_action(
                 .stderr(std::process::Stdio::null());
             let result = tokio::time::timeout(Duration::from_secs(180), cmd.status())
                 .await
-                .map_err(|_| "授权等待超时，请在浏览器完成后重试")?
-                .map_err(|_| "无法启动浏览器授权")?;
+                .map_err(|_| {
+                    profile::msg(
+                        "授权等待超时，请在浏览器完成后重试",
+                        "Waiting for authorization timed out; finish in the browser and try again",
+                        "Waiting for authorization timed out; finish in the browser and try again",
+                        "Waiting for authorization timed out; finish in the browser and try again",
+                    )
+                })?
+                .map_err(|_| {
+                    profile::msg(
+                        "无法启动浏览器授权",
+                        "Could not start the browser authorization",
+                        "Could not start the browser authorization",
+                        "Could not start the browser authorization",
+                    )
+                })?;
             if !result.success() {
-                return Err("Cloudflare 登录未完成，请检查浏览器授权和域名账户".into());
+                return Err(profile::msg(
+                    "Cloudflare 登录未完成，请检查浏览器授权和域名账户",
+                    "The Cloudflare sign-in did not complete; check the browser authorization and the domain account",
+                    "The Cloudflare sign-in did not complete; check the browser authorization and the domain account",
+                    "The Cloudflare sign-in did not complete; check the browser authorization and the domain account",
+                ));
             }
-            Ok(json!({"message":"授权已完成，请刷新隧道列表"}))
+            Ok(
+                json!({"message":profile::msg("授权已完成，请刷新隧道列表", "Authorization is complete; refresh the tunnel list", "Authorization is complete; refresh the tunnel list", "Authorization is complete; refresh the tunnel list")}),
+            )
         }
         "list" => {
             let raw = tunnel::run_cli(&exe, &["tunnel", "list", "--output", "json"]).await?;
-            let tunnels: Vec<Value> = serde_json::from_str(&raw).map_err(|_| "隧道列表解析失败")?;
+            let tunnels: Vec<Value> = serde_json::from_str(&raw).map_err(|_| {
+                profile::msg(
+                    "隧道列表解析失败",
+                    "Failed to parse the tunnel list",
+                    "Failed to parse the tunnel list",
+                    "Failed to parse the tunnel list",
+                )
+            })?;
             Ok(
                 json!({"tunnels":tunnels.iter().map(|v|json!({"id":v["id"],"name":v["name"]})).collect::<Vec<_>>() }),
             )
         }
         "create" => {
-            let name = name.ok_or("请输入新隧道名称")?;
+            let name = name.ok_or_else(|| {
+                profile::msg(
+                    "请输入新隧道名称",
+                    "Enter a name for the new tunnel",
+                    "Enter a name for the new tunnel",
+                    "Enter a name for the new tunnel",
+                )
+            })?;
             if name.is_empty()
                 || name.len() > 64
                 || !name
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             {
-                return Err("隧道名称仅使用英文字母、数字、短横线和下划线".into());
+                return Err(profile::msg(
+                    "隧道名称仅使用英文字母、数字、短横线和下划线",
+                    "Tunnel names may only use letters, digits, hyphens, and underscores",
+                    "Tunnel names may only use letters, digits, hyphens, and underscores",
+                    "Tunnel names may only use letters, digits, hyphens, and underscores",
+                ));
             }
             tunnel::run_cli(&exe, &["tunnel", "create", &name]).await?;
-            Ok(json!({"message":"隧道已创建，请刷新列表选择；凭证仅由 cloudflared 保存于本机"}))
+            Ok(
+                json!({"message":profile::msg("隧道已创建，请刷新列表选择；凭证仅由 cloudflared 保存于本机", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only", "The tunnel was created; refresh the list to select it. Credentials are kept on this device by cloudflared only")}),
+            )
         }
         "route" => {
             let settings = ProviderSettings {
                 kind: profile::ProviderKind::CloudflareNamed,
-                tunnel_id: name.ok_or("请选择隧道")?,
-                hostname: hostname.ok_or("请输入主机名")?,
+                tunnel_id: name.ok_or_else(|| {
+                    profile::msg(
+                        "请选择隧道",
+                        "Select a tunnel",
+                        "Select a tunnel",
+                        "Select a tunnel",
+                    )
+                })?,
+                hostname: hostname.ok_or_else(|| {
+                    profile::msg(
+                        "请输入主机名",
+                        "Enter a hostname",
+                        "Enter a hostname",
+                        "Enter a hostname",
+                    )
+                })?,
                 ..ProviderSettings::default()
             };
             tunnel::validate_provider(&settings)?;
@@ -759,9 +1026,16 @@ async fn cloudflare_action(
                 ],
             )
             .await?;
-            Ok(json!({"message":"主机名绑定完成，可以保存并测试连接"}))
+            Ok(
+                json!({"message":profile::msg("主机名绑定完成，可以保存并测试连接", "The hostname was bound; you can save and test the connection", "The hostname was bound; you can save and test the connection", "The hostname was bound; you can save and test the connection")}),
+            )
         }
-        _ => Err("未知连接向导操作".into()),
+        _ => Err(profile::msg(
+            "未知连接向导操作",
+            "Unknown connection wizard action",
+            "Unknown connection wizard action",
+            "Unknown connection wizard action",
+        )),
     }
 }
 #[tauri::command]
@@ -772,20 +1046,40 @@ async fn test_public_connection(
     state.profile.require_production()?;
     let status = state.status();
     if !status.api_up || !status.funnel_up {
-        return Err("请先开启并配置连接".into());
+        return Err(profile::msg(
+            "请先开启并配置连接",
+            "Turn on and configure the connection first",
+            "Turn on and configure the connection first",
+            "Turn on and configure the connection first",
+        ));
     }
     let tailnet_only = state.desktop_state().provider.kind == profile::ProviderKind::TailscaleServe;
-    let url = status.url.as_ref().ok_or(if tailnet_only {
-        "尚未取得 Tailnet 地址"
-    } else {
-        "尚未取得公网地址"
+    let pick2 = |tailnet_zh: &'static str,
+                 tailnet_en: &'static str,
+                 public_zh: &'static str,
+                 public_en: &'static str|
+     -> String {
+        if tailnet_only {
+            profile::msg(tailnet_zh, tailnet_en, tailnet_en, tailnet_en)
+        } else {
+            profile::msg(public_zh, public_en, public_en, public_en)
+        }
+    };
+    let url = status.url.as_ref().ok_or_else(|| {
+        pick2(
+            "尚未取得 Tailnet 地址",
+            "No tailnet address yet",
+            "尚未取得公网地址",
+            "No public address yet",
+        )
     })?;
     let parsed = reqwest::Url::parse(&url).map_err(|_| {
-        if tailnet_only {
-            "Tailnet 地址无效"
-        } else {
-            "公网地址无效"
-        }
+        pick2(
+            "Tailnet 地址无效",
+            "The tailnet address is invalid",
+            "公网地址无效",
+            "The public address is invalid",
+        )
     })?;
     if parsed.scheme() != "https"
         || parsed.username() != ""
@@ -794,14 +1088,24 @@ async fn test_public_connection(
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        return Err("连接测试只允许经过 TLS 的已配置入口".into());
+        return Err(profile::msg(
+            "连接测试只允许经过 TLS 的已配置入口",
+            "Connection tests may only use the configured TLS entry",
+            "Connection tests may only use the configured TLS entry",
+            "Connection tests may only use the configured TLS entry",
+        ));
     }
     let client = public_http_client()?;
     let agent_context = if agent.unwrap_or(false) {
         Some(state.agent_probe_context().await?)
     } else {
         if !state.legacy_api_ready() {
-            return Err("请先生成 Muse 专用令牌，或在「设置 → 兼容性」开启旧版 /api 接口".into());
+            return Err(profile::msg(
+                "请先生成 Muse 专用令牌，或在「设置 → 兼容性」开启旧版 /api 接口",
+                "Generate a Muse token first, or enable the legacy /api interface in Settings \u{2192} Compatibility",
+                "Generate a Muse token first, or enable the legacy /api interface in Settings \u{2192} Compatibility",
+                "Generate a Muse token first, or enable the legacy /api interface in Settings \u{2192} Compatibility",
+            ));
         }
         None
     };
@@ -810,11 +1114,12 @@ async fn test_public_connection(
         None => ("/api/health?compact=1", state.api.token()),
     };
     let endpoint = parsed.join(route).map_err(|_| {
-        if tailnet_only {
-            "Tailnet 地址无效"
-        } else {
-            "公网地址无效"
-        }
+        pick2(
+            "Tailnet 地址无效",
+            "The tailnet address is invalid",
+            "公网地址无效",
+            "The public address is invalid",
+        )
     })?;
     let result = async {
         let mut response = client
@@ -823,42 +1128,47 @@ async fn test_public_connection(
             .send()
             .await
             .map_err(|_| {
-                if tailnet_only {
-                    "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书"
-                } else {
-                    "公网请求失败，请检查网络、DNS 和证书"
-                }
+                pick2(
+                    "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书",
+                    "The tailnet request failed; check the Tailscale sign-in, DNS, and certificate",
+                    "公网请求失败，请检查网络、DNS 和证书",
+                    "The public request failed; check the network, DNS, and certificate",
+                )
             })?;
         if response.status() != reqwest::StatusCode::OK {
-            return Err(if tailnet_only {
-                "Tailnet 入口没有返回成功健康响应"
-            } else {
-                "公网入口没有返回成功健康响应"
-            });
+            return Err(pick2(
+                "Tailnet 入口没有返回成功健康响应",
+                "The tailnet entry did not return a successful health response",
+                "公网入口没有返回成功健康响应",
+                "The public entry did not return a successful health response",
+            ));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| {
-            if tailnet_only {
-                "Tailnet 响应读取失败"
-            } else {
-                "公网响应读取失败"
-            }
+            pick2(
+                "Tailnet 响应读取失败",
+                "Reading the tailnet response failed",
+                "公网响应读取失败",
+                "Reading the public response failed",
+            )
         })? {
             if bytes.len() + chunk.len() > 65536 {
-                return Err(if tailnet_only {
-                    "Tailnet 响应超出健康接口限制"
-                } else {
-                    "公网响应超出健康接口限制"
-                });
+                return Err(pick2(
+                    "Tailnet 响应超出健康接口限制",
+                    "The tailnet response exceeds the health endpoint limit",
+                    "公网响应超出健康接口限制",
+                    "The public response exceeds the health endpoint limit",
+                ));
             }
             bytes.extend_from_slice(&chunk);
         }
         let body: Value = serde_json::from_slice(&bytes).map_err(|_| {
-            if tailnet_only {
-                "Tailnet 响应不是文件服务 JSON"
-            } else {
-                "公网响应不是文件服务 JSON"
-            }
+            pick2(
+                "Tailnet 响应不是文件服务 JSON",
+                "The tailnet response is not file-service JSON",
+                "公网响应不是文件服务 JSON",
+                "The public response is not file-service JSON",
+            )
         })?;
         let matches_protocol = if agent_context.is_some() {
             core::api::matches_agent_health(&body)
@@ -866,11 +1176,12 @@ async fn test_public_connection(
             body["ok"] == true && body["version"] == "0.3"
         };
         if !matches_protocol {
-            return Err(if tailnet_only {
-                "Tailnet 响应与文件协议不匹配"
-            } else {
-                "公网响应与文件协议不匹配"
-            });
+            return Err(pick2(
+                "Tailnet 响应与文件协议不匹配",
+                "The tailnet response does not match the file protocol",
+                "公网响应与文件协议不匹配",
+                "The public response does not match the file protocol",
+            ));
         }
         Ok(())
     }
@@ -883,37 +1194,25 @@ async fn test_public_connection(
         return result
             .map(|()| {
                 json!({
-                    "message": if tailnet_only {
-                        "Muse 专用令牌的 Tailnet 验证通过"
-                    } else {
-                        "Muse 专用令牌的公网验证通过"
-                    }
+                    "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification")
                 })
             })
-            .map_err(str::to_owned);
+            ;
     }
     match result {
         Ok(()) => {
             state.mark_public_result(
                 &status,
                 true,
-                if tailnet_only {
-                    "Tailnet 健康接口已验证；仍需 Muse 来源端读写验收"
-                } else {
-                    "公网健康接口已验证；仍需 Muse 来源端读写验收"
-                },
+                &pick2("Tailnet 健康接口已验证；仍需 Muse 来源端读写验收", "The tailnet health endpoint is verified; Muse-side read/write acceptance is still required", "公网健康接口已验证；仍需 Muse 来源端读写验收", "The public health endpoint is verified; Muse-side read/write acceptance is still required"),
             )?;
             Ok(json!({
-                "message": if tailnet_only {
-                    "Tailnet 健康接口验证通过，尚未代替 Muse 读写验收"
-                } else {
-                    "公网健康接口验证通过，尚未代替 Muse 读写验收"
-                }
+                "message": pick2("Tailnet 健康接口验证通过，尚未代替 Muse 读写验收", "The tailnet health endpoint passed verification; this does not replace Muse read/write acceptance", "公网健康接口验证通过，尚未代替 Muse 读写验收", "The public health endpoint passed verification; this does not replace Muse read/write acceptance")
             }))
         }
         Err(e) => {
-            state.mark_public_result(&status, false, e)?;
-            Err(e.into())
+            state.mark_public_result(&status, false, &e)?;
+            Err(e)
         }
     }
 }
@@ -925,7 +1224,14 @@ fn public_http_client() -> Result<reqwest::Client, String> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|_| "无法初始化 TLS 客户端".into())
+        .map_err(|_| {
+            profile::msg(
+                "无法初始化 TLS 客户端",
+                "Could not initialize the TLS client",
+                "Could not initialize the TLS client",
+                "Could not initialize the TLS client",
+            )
+        })
 }
 #[cfg(test)]
 mod updater_tests {
@@ -946,6 +1252,9 @@ pub fn run() {
         }
     };
     let mut context = tauri::generate_context!();
+    if profile.is_preprod() {
+        context.config_mut().identifier.push_str(".preprod");
+    }
     if profile.is_development() {
         let suffix = if profile.onboarding_qa {
             ".onboarding-qa"
@@ -1154,6 +1463,9 @@ pub fn run() {
             grant_timed_auto_approve,
             revoke_timed_auto_approve,
             revoke_all_timed_auto_approve,
+            grant_turbo,
+            revoke_turbo,
+            revoke_all_turbo,
             open_legacy_token,
             copy_secret_text,
             copy_pending_agent_token,
@@ -1188,7 +1500,12 @@ pub fn run() {
             updater::fetch_remote_changelog
         ])
         .build(context)
-        .expect("桌面应用初始化失败");
+        .expect(&profile::msg(
+            "桌面应用初始化失败",
+            "Desktop app initialization failed",
+            "Desktop app initialization failed",
+            "Desktop app initialization failed",
+        ));
     application.run(move |app, event| {
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if !controller.exiting.swap(true, Ordering::SeqCst) {

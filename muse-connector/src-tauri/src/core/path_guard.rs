@@ -44,7 +44,7 @@ pub(crate) fn resolve(
     }
     #[cfg(windows)]
     if b.first() == Some(&b'\\') || (b.len() >= 2 && b[1] == b':') {
-        return Err(ERR_ABSOLUTE); // 盘符（含 UNC 的 \\.\ 与 \\server\ 形式由首字符反斜杠覆盖）
+        return Err(ERR_ABSOLUTE); // drive-letter and UNC forms are covered by the leading-backslash check (i18n-allow: comment only)
     }
     if rel.contains('\0') {
         return Err(ERR_INVALID);

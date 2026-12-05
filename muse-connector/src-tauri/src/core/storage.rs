@@ -10,9 +10,14 @@ pub(crate) fn atomic_write_with(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("文件缺少父目录"))?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::other(crate::profile::msg(
+            "文件缺少父目录",
+            "The file has no parent directory",
+            "The file has no parent directory",
+            "The file has no parent directory",
+        ))
+    })?;
     std::fs::create_dir_all(parent)?;
     let mut nonce = [0u8; 16];
     getrandom::getrandom(&mut nonce).map_err(|e| io::Error::other(e.to_string()))?;

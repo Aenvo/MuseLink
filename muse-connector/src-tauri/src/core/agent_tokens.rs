@@ -60,6 +60,26 @@ impl AgentTokenScopes {
     }
 }
 
+/// CONV-P08 (D-T02), final model (Bos, 2026-12-04): per-token command
+/// execution mode, settable only from the local desktop GUI
+/// (AgentTokenUpdate via the Tauri command) - never through the agent
+/// API. The mode is the SANDBOX axis only: Sandboxed jobs always run
+/// sandboxed, FullAccess jobs always run unsandboxed. It never
+/// approves anything; approval is the separate Turbo axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecMode {
+    #[default]
+    Sandboxed,
+    FullAccess,
+}
+
+impl ExecMode {
+    pub(crate) fn is_full_access(self) -> bool {
+        matches!(self, Self::FullAccess)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentTokenRecord {
@@ -76,6 +96,8 @@ pub struct AgentTokenRecord {
     pub token_hint: String,
     pub enabled: bool,
     pub scopes: AgentTokenScopes,
+    #[serde(default)]
+    pub exec_mode: ExecMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roots: Option<BTreeSet<String>>,
     pub created_at: String,
@@ -104,6 +126,7 @@ pub(crate) struct AgentPrincipal {
     pub note: String,
     pub token_hint: String,
     pub scopes: AgentTokenScopes,
+    pub exec_mode: ExecMode,
     pub roots: Option<BTreeSet<String>>,
 }
 
@@ -116,6 +139,7 @@ impl AgentPrincipal {
             note: record.note.clone(),
             token_hint: record.token_hint.clone(),
             scopes: record.scopes,
+            exec_mode: record.exec_mode,
             roots: record.roots.clone(),
         }
     }
@@ -166,6 +190,8 @@ pub struct AgentTokenDraft {
     #[serde(default)]
     pub scopes: AgentTokenScopes,
     #[serde(default)]
+    pub exec_mode: ExecMode,
+    #[serde(default)]
     pub roots: Option<BTreeSet<String>>,
 }
 
@@ -176,6 +202,8 @@ pub struct AgentTokenUpdate {
     pub note: String,
     pub enabled: bool,
     pub scopes: AgentTokenScopes,
+    #[serde(default)]
+    pub exec_mode: ExecMode,
     #[serde(default)]
     pub roots: Option<BTreeSet<String>>,
 }
@@ -190,6 +218,7 @@ pub struct AgentTokenView {
     pub token_hint: String,
     pub enabled: bool,
     pub scopes: AgentTokenScopes,
+    pub exec_mode: ExecMode,
     pub roots: Option<Vec<String>>,
     pub created_at: String,
     pub last_used_at: Option<String>,
@@ -215,9 +244,9 @@ pub struct ClientIdentityResult {
     pub changed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IdentityUpdateError {
-    Invalid(&'static str),
+    Invalid(String),
     RateLimited,
     NotFound,
     SaveFailed,
@@ -316,31 +345,51 @@ fn is_bidi_or_invisible_spoof(c: char) -> bool {
     )
 }
 
-pub(crate) fn sanitize_note(raw: &str) -> Result<String, &'static str> {
+pub(crate) fn sanitize_note(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.chars().count() > MAX_NOTE_CHARS {
-        return Err("备注长度不能超过 48 个字符");
+        return Err(crate::profile::msg(
+            "备注长度不能超过 48 个字符",
+            "The note cannot exceed 48 characters",
+            "The note cannot exceed 48 characters",
+            "The note cannot exceed 48 characters",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
     {
-        return Err("备注包含不允许的控制字符");
+        return Err(crate::profile::msg(
+            "备注包含不允许的控制字符",
+            "The note contains disallowed control characters",
+            "The note contains disallowed control characters",
+            "The note contains disallowed control characters",
+        ));
     }
     Ok(trimmed.to_owned())
 }
 
-pub(crate) fn sanitize_muse_name(raw: &str) -> Result<String, &'static str> {
+pub(crate) fn sanitize_muse_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let count = trimmed.chars().count();
     if count == 0 || count > MAX_MUSE_NAME_CHARS {
-        return Err("Muse 名称长度须为 1 至 32 个字符");
+        return Err(crate::profile::msg(
+            "Muse 名称长度须为 1 至 32 个字符",
+            "The Muse name must be 1 to 32 characters",
+            "The Muse name must be 1 to 32 characters",
+            "The Muse name must be 1 to 32 characters",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
     {
-        return Err("Muse 名称包含不允许的控制字符");
+        return Err(crate::profile::msg(
+            "Muse 名称包含不允许的控制字符",
+            "The Muse name contains disallowed control characters",
+            "The Muse name contains disallowed control characters",
+            "The Muse name contains disallowed control characters",
+        ));
     }
     Ok(trimmed.to_owned())
 }
@@ -354,12 +403,17 @@ pub(crate) fn split_root_scope(entry: &str) -> (&str, Option<&str>) {
 
 pub(crate) fn sanitize_roots(
     roots: Option<BTreeSet<String>>,
-) -> Result<Option<BTreeSet<String>>, &'static str> {
+) -> Result<Option<BTreeSet<String>>, String> {
     let Some(roots) = roots else {
         return Ok(None);
     };
     if roots.is_empty() {
-        return Err("请至少选择一个授权目录，或设为跟随全局授权");
+        return Err(crate::profile::msg(
+            "请至少选择一个授权目录，或设为跟随全局授权",
+            "Select at least one authorized folder, or set it to follow the global authorization",
+            "Select at least one authorized folder, or set it to follow the global authorization",
+            "Select at least one authorized folder, or set it to follow the global authorization",
+        ));
     }
     let mut normalized = Vec::new();
     for raw in roots {
@@ -371,17 +425,32 @@ pub(crate) fn sanitize_roots(
                 .chars()
                 .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
         {
-            return Err("目录范围无效");
+            return Err(crate::profile::msg(
+                "目录范围无效",
+                "The folder scope is invalid",
+                "The folder scope is invalid",
+                "The folder scope is invalid",
+            ));
         }
         let mut segments = Vec::new();
         for seg in trimmed.split('/') {
             if seg.is_empty() || seg == "." || seg == ".." {
-                return Err("目录范围无效");
+                return Err(crate::profile::msg(
+                    "目录范围无效",
+                    "The folder scope is invalid",
+                    "The folder scope is invalid",
+                    "The folder scope is invalid",
+                ));
             }
             segments.push(seg);
         }
         if segments[0].len() > 64 {
-            return Err("目录别名无效");
+            return Err(crate::profile::msg(
+                "目录别名无效",
+                "The folder alias is invalid",
+                "The folder alias is invalid",
+                "The folder alias is invalid",
+            ));
         }
         normalized.push(segments.join("/"));
     }
@@ -402,9 +471,14 @@ pub(crate) fn sanitize_roots(
     Ok(Some(cleaned))
 }
 
-pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32], &'static str> {
+pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32], String> {
     if record.id.trim().is_empty() || record.id.len() > 64 {
-        return Err("无效的令牌 ID");
+        return Err(crate::profile::msg(
+            "无效的令牌 ID",
+            "Invalid token ID",
+            "Invalid token ID",
+            "Invalid token ID",
+        ));
     }
     if let Some(name) = record.muse_name.as_deref() {
         sanitize_muse_name(name)?;
@@ -414,7 +488,14 @@ pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32
     }
     sanitize_note(&record.note)?;
     sanitize_roots(record.roots.clone())?;
-    decode_hex_digest(&record.token_hash).ok_or("无效的令牌哈希")
+    decode_hex_digest(&record.token_hash).ok_or_else(|| {
+        crate::profile::msg(
+            "无效的令牌哈希",
+            "Invalid token hash",
+            "Invalid token hash",
+            "Invalid token hash",
+        )
+    })
 }
 
 pub(crate) fn load_store(path: &Path) -> io::Result<Vec<LoadedAgentToken>> {
@@ -494,10 +575,40 @@ pub(crate) fn migrate_legacy_record(legacy_secret: &str) -> LoadedAgentToken {
             token_hint: token_hint(legacy_secret),
             enabled: true,
             scopes: AgentTokenScopes::default(),
+            exec_mode: ExecMode::Sandboxed,
             roots: None,
             created_at: now_iso(),
             last_used_at: None,
         },
         digest,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_record_without_exec_mode_defaults_to_sandboxed() {
+        // CONV-P08: stores written before exec_mode existed must load
+        // with the historical behavior - Sandboxed - never FullAccess.
+        let legacy = r#"{
+            "id": "tok_legacy",
+            "note": "",
+            "token_hash": "x",
+            "token_hint": "hint",
+            "enabled": true,
+            "scopes": {"search": true, "read": true, "write": true, "exec": true},
+            "created_at": "2026-01-01T00:00:00Z"
+        }"#;
+        let record: AgentTokenRecord = serde_json::from_str(legacy).unwrap();
+        assert_eq!(record.exec_mode, ExecMode::Sandboxed);
+        assert!(!record.exec_mode.is_full_access());
+        let full = legacy.replace(
+            "\"created_at\"",
+            "\"exec_mode\": \"full_access\", \"created_at\"",
+        );
+        let record: AgentTokenRecord = serde_json::from_str(&full).unwrap();
+        assert_eq!(record.exec_mode, ExecMode::FullAccess);
     }
 }

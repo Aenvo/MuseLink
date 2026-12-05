@@ -55,6 +55,7 @@ type EditorState = {
   note: string;
   enabled: boolean;
   scopes: AgentTokenScopes;
+  execMode: "sandboxed" | "full_access";
   rootMode: "global" | "selected";
   selectedRoots: string[];
 };
@@ -356,6 +357,7 @@ export default function AgentConnection({
       note: "",
       enabled: true,
       scopes: ensured,
+      execMode: "sandboxed",
       rootMode: "global",
       selectedRoots: [],
     });
@@ -369,6 +371,7 @@ export default function AgentConnection({
       note: token.note,
       enabled: token.enabled,
       scopes: { ...token.scopes },
+      execMode: token.exec_mode ?? "sandboxed",
       rootMode: token.roots ? "selected" : "global",
       selectedRoots: token.roots ? [...token.roots] : [],
     });
@@ -463,7 +466,7 @@ export default function AgentConnection({
       const result = await bridge.run<IssuedAgentToken>(
         t("正在创建 Muse 专用令牌"),
         "create_agent_token",
-        { draft: { note: editor.note.trim(), scopes: effectiveSubmittedScopes, roots } },
+        { draft: { note: editor.note.trim(), scopes: effectiveSubmittedScopes, exec_mode: editor.execMode, roots } },
         t("Muse 专用令牌已创建"),
         false,
       );
@@ -486,6 +489,7 @@ export default function AgentConnection({
           note: editor.note.trim(),
           enabled: editor.enabled,
           scopes: effectiveSubmittedScopes,
+          exec_mode: editor.execMode,
           roots,
         },
       },
@@ -509,11 +513,46 @@ export default function AgentConnection({
           note: token.note,
           enabled: nextEnabled,
           scopes: token.scopes,
+          // Carry the stored mode explicitly: AgentTokenUpdate.exec_mode
+          // defaults to Sandboxed when omitted, so leaving it out here
+          // silently downgraded Full access tokens on every enable toggle.
+          exec_mode: token.exec_mode,
           roots: token.roots,
         },
       },
       nextEnabled ? t("已启用该 Muse 令牌") : t("已停用该 Muse 令牌"),
     );
+  };
+
+  const applyTokenMode = async (token: AgentTokenView, next: "sandboxed" | "full_access") =>
+    (await bridge.run<AgentTokenView>(
+      t("正在保存令牌配置"),
+      "update_agent_token",
+      {
+        id: token.id,
+        update: {
+          note: token.note,
+          enabled: token.enabled,
+          scopes: token.scopes,
+          exec_mode: next,
+          roots: token.roots,
+        },
+      },
+      t("令牌配置已保存"),
+    )).ok;
+
+  const changeTokenMode = (token: AgentTokenView, next: "sandboxed" | "full_access") => {
+    if (next === token.exec_mode) return;
+    if (next === "full_access") {
+      confirm({
+        title: t("将「{0}」切换为完全访问？", formatTokenLabel(token)),
+        description: t("该令牌的命令将不经沙箱直接运行。是否弹出审批由 Turbo 决定：未开启 Turbo 时仍会先弹出审批。模式会保存到本机，重启后仍然有效。请仅给完全可信的 Muse 使用。"),
+        action: t("切换为完全访问"),
+        execute: () => applyTokenMode(token, next),
+      });
+      return;
+    }
+    void applyTokenMode(token, next);
   };
 
   const requestRotate = (token: AgentTokenView) => {
@@ -742,6 +781,14 @@ export default function AgentConnection({
                             {token.note ? (
                               <Badge variant="secondary">{token.note}</Badge>
                             ) : null}
+                            {token.exec_mode === "full_access" ? (
+                              <Badge variant="destructive">{t("完全访问 · 无沙箱")}</Badge>
+                            ) : (
+                              <Badge variant="secondary">{t("沙箱模式")}</Badge>
+                            )}
+                            {snapshot.turbo_grants.some((g) => g.token_id === token.id) ? (
+                              <Badge variant="outline" className="border-status-error text-status-error">{t("Turbo 开启中")}</Badge>
+                            ) : null}
                             <code className="font-mono text-caption text-muted-foreground">{token.token_hint}</code>
                             {!token.enabled ? (
                               <Badge variant="outline">{t("已停用")}</Badge>
@@ -805,6 +852,24 @@ export default function AgentConnection({
                             <Copy data-icon="inline-start" />
                             {t("复制令牌")}
                           </Button>
+                        ) : null}
+                        {token.scopes.exec ? (
+                          <Select
+                            value={token.exec_mode}
+                            onValueChange={(value) => changeTokenMode(token, value as "sandboxed" | "full_access")}
+                          >
+                            <SelectTrigger
+                              size="sm"
+                              className="w-[168px]"
+                              aria-label={t("「{0}」的命令执行模式", formatTokenLabel(token))}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent><SelectGroup>
+                              <SelectItem value="sandboxed">{t("沙箱（写受限）")}</SelectItem>
+                              <SelectItem value="full_access">{t("完全访问（无沙箱）")}</SelectItem>
+                            </SelectGroup></SelectContent>
+                          </Select>
                         ) : null}
                         <Button size="sm" variant="ghost" disabled={busy} onClick={() => openEditDialog(token)}>
                           {t("编辑")}
@@ -899,6 +964,25 @@ export default function AgentConnection({
                 <FieldDescription>
                   {t("仅保存在本机且 AI 无法修改，用于列表、日志和审批弹窗中快速辨认。")}
                 </FieldDescription>
+              </Field>
+
+              <Field className="gap-2">
+                <FieldLabel htmlFor="token-exec-mode">{t("命令执行模式")}</FieldLabel>
+                <Select
+                  value={editor.execMode}
+                  onValueChange={(value) => setEditor(prev => prev ? { ...prev, execMode: value as "sandboxed" | "full_access" } : null)}
+                >
+                  <SelectTrigger id="token-exec-mode" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectGroup>
+                    <SelectItem value="sandboxed">{t("沙箱（写受限）")}</SelectItem>
+                    <SelectItem value="full_access">{t("完全访问（无沙箱）")}</SelectItem>
+                  </SelectGroup></SelectContent>
+                </Select>
+                {editor.execMode === "full_access" ? (
+                  <FieldDescription className="text-status-warning">
+                    {t("该令牌的命令将不经沙箱直接运行。是否弹出审批由 Turbo 决定：未开启 Turbo 时仍会先弹出审批。请仅给完全可信的 Muse 使用。")}
+                  </FieldDescription>
+                ) : null}
               </Field>
 
               <div className="flex flex-col gap-2">

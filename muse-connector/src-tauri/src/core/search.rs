@@ -86,11 +86,36 @@ pub enum SearchError {
 impl fmt::Display for SearchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::Invalid => "搜索参数无效",
-            Self::Cancelled => "搜索已取消",
-            Self::Busy => "搜索正在处理，请稍后重试",
-            Self::CursorExpired => "搜索结果已更新，请重新查询",
-            Self::IndexCleared => "本机索引已清除，请在文件权限中重新建立索引",
+            Self::Invalid => &crate::profile::msg(
+                "搜索参数无效",
+                "Invalid search parameters",
+                "Invalid search parameters",
+                "Invalid search parameters",
+            ),
+            Self::Cancelled => &crate::profile::msg(
+                "搜索已取消",
+                "The search was cancelled",
+                "The search was cancelled",
+                "The search was cancelled",
+            ),
+            Self::Busy => &crate::profile::msg(
+                "搜索正在处理，请稍后重试",
+                "A search is in progress; try again later",
+                "A search is in progress; try again later",
+                "A search is in progress; try again later",
+            ),
+            Self::CursorExpired => &crate::profile::msg(
+                "搜索结果已更新，请重新查询",
+                "The search results changed; run the query again",
+                "The search results changed; run the query again",
+                "The search results changed; run the query again",
+            ),
+            Self::IndexCleared => &crate::profile::msg(
+                "本机索引已清除，请在文件权限中重新建立索引",
+                "The local index was cleared; rebuild it in File Permissions",
+                "The local index was cleared; rebuild it in File Permissions",
+                "The local index was cleared; rebuild it in File Permissions",
+            ),
         };
         formatter.write_str(message)
     }

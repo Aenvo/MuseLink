@@ -18,7 +18,33 @@ use super::exec_policy::{
 };
 use super::token;
 
-const MAX_CONCURRENT_RUNNING: usize = 4;
+/// Default ceiling for concurrently running exec jobs across all tokens.
+///
+/// Upstream shipped this as a hard-coded 4 (a90aa08, sized for a single
+/// desktop user); a fleet of agent sessions sharing one connector hits
+/// that ceiling in normal parallel work and gets HTTP 429 "too many
+/// commands running". The fork therefore reads the ceiling from the
+/// MUSE_CONNECTOR_MAX_CONCURRENT_EXEC environment variable (the
+/// codebase's config-env prefix, as in updater.rs): a positive integer
+/// overrides the ceiling, 0 means no ceiling, and an unset or
+/// unparseable value falls back to this default — 16x the upstream
+/// ceiling, aligned with MAX_RETAINED_JOBS, comfortably above a
+/// fleet's realistic parallel load, still an emergency brake
+/// against runaway loops. Per-job resource limits (SpawnConfig
+/// process/memory caps) are a separate guard and are unaffected.
+const DEFAULT_MAX_CONCURRENT_RUNNING: usize = 64;
+const MAX_CONCURRENT_RUNNING_ENV: &str = "MUSE_CONNECTOR_MAX_CONCURRENT_EXEC";
+
+fn max_concurrent_running() -> usize {
+    match std::env::var(MAX_CONCURRENT_RUNNING_ENV) {
+        Ok(raw) => match raw.trim().parse::<usize>() {
+            Ok(0) => usize::MAX,
+            Ok(value) => value,
+            Err(_) => DEFAULT_MAX_CONCURRENT_RUNNING,
+        },
+        Err(_) => DEFAULT_MAX_CONCURRENT_RUNNING,
+    }
+}
 const MAX_RETAINED_JOBS: usize = 64;
 const MAX_RECENT_EXECS: usize = 30;
 const JOB_RETENTION: Duration = Duration::from_secs(15 * 60);
@@ -96,6 +122,9 @@ pub enum ApprovalActor {
         tier: TimedGrantTier,
         grant_id: String,
     },
+    Turbo {
+        grant_id: String,
+    },
 }
 
 impl ApprovalActor {
@@ -114,6 +143,7 @@ impl ApprovalActor {
             Self::TimedGrant { tier, grant_id } => {
                 format!("timed_grant:{}:{grant_id}", tier.as_str())
             }
+            Self::Turbo { grant_id } => format!("turbo:{grant_id}"),
         }
     }
 
@@ -122,6 +152,7 @@ impl ApprovalActor {
             Self::LocalDesktop => "desktop",
             Self::RemoteWeb { .. } => "remote_web",
             Self::TimedGrant { .. } => "timed_grant",
+            Self::Turbo { .. } => "turbo",
         }
     }
 }
@@ -196,6 +227,17 @@ pub struct TimedGrantView {
     pub created_at: String,
     pub expires_at_ms: u64,
     pub granted_by: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TurboGrantView {
+    pub grant_id: String,
+    pub token_id: String,
+    pub token_label: String,
+    pub created_at: String,
+    pub started_at_ms: u64,
+    pub granted_by: String,
+    pub jobs_approved: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -327,6 +369,17 @@ struct TimedGrantEntry {
     granted_by: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TurboGrantEntry {
+    grant_id: String,
+    token_id: String,
+    token_label: String,
+    created_at: String,
+    started_at_ms: u64,
+    granted_by: String,
+    jobs_approved: u64,
+}
+
 struct ExpiredApprovalAudit {
     approval_id: String,
     job_id: String,
@@ -344,6 +397,43 @@ struct PruneOutcome {
     expired_approvals: Vec<ExpiredApprovalAudit>,
 }
 
+/// CONV-P08 (D-T01): persisted Turbo grants. The file is the grant's
+/// durable truth; the in-memory map is its active cache. Only grant /
+/// revoke / token-revocation rewrite the file - abort_all (connection
+/// pause, exec disable) clears the cache only, and set_enabled(true)
+/// reloads, so a grant survives pauses and app restarts until it is
+/// explicitly revoked.
+#[derive(Serialize, Deserialize)]
+struct TurboGrantStore {
+    version: u32,
+    grants: Vec<TurboGrantEntry>,
+}
+
+const TURBO_STORE_VERSION: u32 = 1;
+const TURBO_STORE_FILE: &str = "exec-turbo-grants.json";
+
+fn load_turbo_grants(path: &Path, access: &AccessRuntime) -> HashMap<String, TurboGrantEntry> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return HashMap::new();
+    };
+    let Ok(store) = serde_json::from_slice::<TurboGrantStore>(&bytes) else {
+        return HashMap::new();
+    };
+    if store.version != TURBO_STORE_VERSION {
+        return HashMap::new();
+    }
+    store
+        .grants
+        .into_iter()
+        .filter(|g| {
+            access
+                .principal_by_id(&g.token_id)
+                .is_some_and(|p| access.principal_can_exec(&p))
+        })
+        .map(|g| (g.token_id.clone(), g))
+        .collect()
+}
+
 #[derive(Default)]
 struct State {
     jobs: HashMap<String, JobRecord>,
@@ -351,6 +441,7 @@ struct State {
     sessions: HashMap<(String, PathBuf), SessionEntry>,
     recent_expired_sessions: VecDeque<(Instant, SessionGrantView)>,
     timed_grants: HashMap<String, TimedGrantEntry>,
+    turbo_grants: HashMap<String, TurboGrantEntry>,
     recent_execs: VecDeque<RecentExecView>,
 }
 
@@ -520,6 +611,7 @@ fn bump_state(tx: &tokio::sync::watch::Sender<u64>) {
 pub(crate) struct ExecRuntime {
     access: Arc<AccessRuntime>,
     temp_root: PathBuf,
+    turbo_store_path: PathBuf,
     enabled: RwLock<bool>,
     approval_ttl_secs: AtomicU64,
     state: Mutex<State>,
@@ -591,16 +683,57 @@ fn authorized_workspace_for(
 impl ExecRuntime {
     pub(crate) fn new(home: &Path, initial_enabled: bool, access: Arc<AccessRuntime>) -> Arc<Self> {
         let (events_tx, _) = tokio::sync::watch::channel(0u64);
+        let turbo_store_path = home.join(TURBO_STORE_FILE);
+        let turbo_grants = load_turbo_grants(&turbo_store_path, &access);
         Arc::new(Self {
             access,
             temp_root: home.join("exec-tmp"),
+            turbo_store_path,
             enabled: RwLock::new(initial_enabled),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                turbo_grants,
+                ..State::default()
+            }),
             audit: OnceLock::new(),
             notifier: OnceLock::new(),
             events_tx,
         })
+    }
+
+    /// Best-effort durable write of the current Turbo grants. The
+    /// in-memory map stays the live truth for this process; the file is
+    /// what a restart or a connection resume reads back.
+    fn persist_turbo_grants(&self) {
+        let grants: Vec<TurboGrantEntry> = {
+            let state = self.state.lock().unwrap();
+            state.turbo_grants.values().cloned().collect()
+        };
+        let store = TurboGrantStore {
+            version: TURBO_STORE_VERSION,
+            grants,
+        };
+        let Ok(bytes) = serde_json::to_vec_pretty(&store) else {
+            return;
+        };
+        let tmp = self.turbo_store_path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.turbo_store_path);
+        }
+    }
+
+    /// Reload persisted grants into the active map (connection resume /
+    /// exec re-enable). Grants already active win; revoked grants are
+    /// absent from the file and stay absent.
+    fn reload_turbo_grants(&self) {
+        let loaded = load_turbo_grants(&self.turbo_store_path, &self.access);
+        if loaded.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        for (token_id, entry) in loaded {
+            state.turbo_grants.entry(token_id).or_insert(entry);
+        }
     }
 
     pub(crate) fn set_remote_approval_ttl(&self, remote_enabled: bool) {
@@ -708,7 +841,9 @@ impl ExecRuntime {
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
         *self.enabled.write().unwrap() = enabled;
-        if !enabled {
+        if enabled {
+            self.reload_turbo_grants();
+        } else {
             self.abort_all("command execution disabled");
         }
     }
@@ -820,6 +955,190 @@ impl ExecRuntime {
         list
     }
 
+    pub(crate) fn active_turbo_grants(&self) -> Vec<TurboGrantView> {
+        let state = self.state.lock().unwrap();
+        let mut list: Vec<TurboGrantView> = state
+            .turbo_grants
+            .values()
+            .map(|g| TurboGrantView {
+                grant_id: g.grant_id.clone(),
+                token_id: g.token_id.clone(),
+                token_label: self
+                    .access
+                    .principal_by_id(&g.token_id)
+                    .map(|p| p.display_label())
+                    .unwrap_or_else(|| g.token_label.clone()),
+                created_at: g.created_at.clone(),
+                started_at_ms: g.started_at_ms,
+                granted_by: g.granted_by.clone(),
+                jobs_approved: g.jobs_approved,
+            })
+            .collect();
+        drop(state);
+        list.sort_by(|a, b| a.started_at_ms.cmp(&b.started_at_ms));
+        list
+    }
+
+    pub(crate) fn grant_turbo(
+        &self,
+        token_id: &str,
+        actor: ApprovalActor,
+    ) -> Result<TurboGrantView, String> {
+        if !cfg!(windows) || !self.is_enabled() {
+            return Err(crate::profile::msg(
+                "请先开启本机命令执行能力",
+                "Enable local command execution first",
+                "Enable local command execution first",
+                "Enable local command execution first",
+            ));
+        }
+        let Some(principal) = self.access.principal_by_id(token_id) else {
+            return Err(crate::profile::msg(
+                "未找到已启用的指定 Muse 专用令牌",
+                "The specified enabled Muse token was not found",
+                "The specified enabled Muse token was not found",
+                "The specified enabled Muse token was not found",
+            ));
+        };
+        if !self.access.principal_can_exec(&principal) {
+            return Err(crate::profile::msg(
+                "该 Muse 令牌当前未具备命令执行权限",
+                "This Muse token does not currently have command execution permission",
+                "This Muse token does not currently have command execution permission",
+                "This Muse token does not currently have command execution permission",
+            ));
+        }
+        // CONV-P08-a: reconcile with the persisted store before
+        // mutating - after an abort_all the in-memory map can lag the
+        // file, and persisting a lagging map would silently drop
+        // grants that were never revoked.
+        self.reload_turbo_grants();
+        let grant_id = format!("tbg_{}", &token::generate()[..16]);
+        let token_label = principal.display_label();
+        let created_at = now_iso();
+        let started_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or_default();
+        let granted_by = actor.audit_label();
+        let view = TurboGrantView {
+            grant_id: grant_id.clone(),
+            token_id: principal.token_id.clone(),
+            token_label: token_label.clone(),
+            created_at: created_at.clone(),
+            started_at_ms,
+            granted_by: granted_by.clone(),
+            jobs_approved: 0,
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            // Turbo supersedes any timed grant for the same token: while Turbo
+            // is active the timed grant is unreachable, so drop it instead of
+            // letting two auto-approve mechanisms stack for one token.
+            state.timed_grants.remove(&principal.token_id);
+            state.turbo_grants.insert(
+                principal.token_id.clone(),
+                TurboGrantEntry {
+                    grant_id,
+                    token_id: principal.token_id.clone(),
+                    token_label: token_label.clone(),
+                    created_at,
+                    started_at_ms,
+                    granted_by: granted_by.clone(),
+                    jobs_approved: 0,
+                },
+            );
+        }
+        self.persist_turbo_grants();
+        self.audit_exec(
+            actor.client_tag(),
+            "/internal/turbo",
+            "",
+            "",
+            &format!("turbo_enabled (grant={})", view.grant_id),
+            200,
+            Some(&principal.token_id),
+            Some(&token_label),
+            Some(&granted_by),
+        );
+        self.notify(ApprovalEvent::Updated);
+        Ok(view)
+    }
+
+    pub(crate) fn revoke_turbo(
+        &self,
+        token_id: &str,
+        abort_running: bool,
+        actor: ApprovalActor,
+    ) -> bool {
+        // CONV-P08-a: a revoke issued while the in-memory map lags the
+        // persisted store (post-abort) must still find and remove the
+        // grant, or the revocation would be lost on the next resume.
+        self.reload_turbo_grants();
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        let outcome = state.prune_locked(now);
+        let removed = state.turbo_grants.remove(token_id);
+        let mut aborted_jobs = 0usize;
+        if abort_running {
+            for job in state.jobs.values_mut() {
+                if job.token_id == token_id && job.status == ExecJobStatus::Running {
+                    aborted_jobs += 1;
+                    job.cancel_flag.store(true, Ordering::Release);
+                    job.status = ExecJobStatus::Cancelled;
+                    job.error = Some("turbo mode revoked".into());
+                    job.updated_at = now;
+                    signal_done(&job.done_signal);
+                    bump_state(&job.state_tx);
+                }
+            }
+        }
+        drop(state);
+        self.record_expired_audits(outcome.expired_approvals);
+        if removed.is_some() {
+            self.persist_turbo_grants();
+        }
+        if let Some(entry) = removed {
+            let actor_label = actor.audit_label();
+            self.audit_exec(
+                actor.client_tag(),
+                "/internal/turbo",
+                "",
+                "",
+                &format!(
+                    "turbo_revoked (grant={}, jobs_approved={}, aborted_running={})",
+                    entry.grant_id, entry.jobs_approved, aborted_jobs
+                ),
+                200,
+                Some(&entry.token_id),
+                Some(&entry.token_label),
+                Some(&actor_label),
+            );
+            self.notify(ApprovalEvent::Updated);
+            return true;
+        }
+        if aborted_jobs > 0 {
+            self.notify(ApprovalEvent::Updated);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn revoke_all_turbo(&self, abort_running: bool, actor: ApprovalActor) -> usize {
+        self.reload_turbo_grants();
+        let tokens: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            state.turbo_grants.keys().cloned().collect()
+        };
+        let mut count = 0usize;
+        for token_id in tokens {
+            if self.revoke_turbo(&token_id, abort_running, actor.clone()) {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub(crate) fn recent_executions(&self) -> Vec<RecentExecView> {
         let mut state = self.state.lock().unwrap();
         let outcome = state.prune_locked(Instant::now());
@@ -837,16 +1156,50 @@ impl ExecRuntime {
         actor: ApprovalActor,
     ) -> Result<TimedGrantView, String> {
         if !cfg!(windows) || !self.is_enabled() {
-            return Err("请先开启本机命令执行能力".into());
+            return Err(crate::profile::msg(
+                "请先开启本机命令执行能力",
+                "Enable local command execution first",
+                "Enable local command execution first",
+                "Enable local command execution first",
+            ));
         }
         if !(MIN_TIMED_GRANT_SECS..=MAX_TIMED_GRANT_SECS).contains(&duration_sec) {
-            return Err("限时免审批时长须在 1 分钟至 24 小时之间".into());
+            return Err(crate::profile::msg(
+                "限时免审批时长须在 1 分钟至 24 小时之间",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+            ));
+        }
+        if self
+            .state
+            .lock()
+            .unwrap()
+            .turbo_grants
+            .contains_key(token_id)
+        {
+            return Err(crate::profile::msg(
+                "该 Muse 令牌已开启 Turbo 模式，限时免审批已被其覆盖",
+                "This Muse token has Turbo mode on; timed approval-free access is superseded by it",
+                "This Muse token has Turbo mode on; timed approval-free access is superseded by it",
+                "This Muse token has Turbo mode on; timed approval-free access is superseded by it",
+            ));
         }
         let Some(principal) = self.access.principal_by_id(token_id) else {
-            return Err("未找到已启用的指定 Muse 专用令牌".into());
+            return Err(crate::profile::msg(
+                "未找到已启用的指定 Muse 专用令牌",
+                "The specified enabled Muse token was not found",
+                "The specified enabled Muse token was not found",
+                "The specified enabled Muse token was not found",
+            ));
         };
         if !self.access.principal_can_exec(&principal) {
-            return Err("该 Muse 令牌当前未具备命令执行权限".into());
+            return Err(crate::profile::msg(
+                "该 Muse 令牌当前未具备命令执行权限",
+                "This Muse token does not currently have command execution permission",
+                "This Muse token does not currently have command execution permission",
+                "This Muse token does not currently have command execution permission",
+            ));
         }
         let now = Instant::now();
         let delta = Duration::from_secs(duration_sec);
@@ -1059,6 +1412,13 @@ impl ExecRuntime {
                 .is_some_and(|p| self.access.principal_can_exec(&p))
         });
         let grants_changed = grants_before != state.timed_grants.len();
+        let turbo_before = state.turbo_grants.len();
+        state.turbo_grants.retain(|token_id, _| {
+            self.access
+                .principal_by_id(token_id)
+                .is_some_and(|p| self.access.principal_can_exec(&p))
+        });
+        let grants_changed = grants_changed || turbo_before != state.turbo_grants.len();
         let mut revoked = Vec::new();
         for job in state
             .jobs
@@ -1129,7 +1489,8 @@ impl ExecRuntime {
             .retain(|(_, s)| s.token_id != token_id);
         let sessions_changed = state.sessions.len() != sessions_before
             || state.recent_expired_sessions.len() != expired_sessions_before;
-        let grants_changed = state.timed_grants.remove(token_id).is_some();
+        let turbo_removed = state.turbo_grants.remove(token_id).is_some();
+        let grants_changed = state.timed_grants.remove(token_id).is_some() || turbo_removed;
         state.approvals.retain(|_, a| a.token_id != token_id);
         let now = Instant::now();
         let mut aborted_any = false;
@@ -1152,6 +1513,9 @@ impl ExecRuntime {
         }
         let drained = had_approvals && state.approvals.is_empty();
         drop(state);
+        if turbo_removed {
+            self.persist_turbo_grants();
+        }
         if drained {
             self.notify(ApprovalEvent::Drained);
         } else if sessions_changed || grants_changed || aborted_any {
@@ -1166,6 +1530,7 @@ impl ExecRuntime {
         state.sessions.clear();
         state.recent_expired_sessions.clear();
         state.timed_grants.clear();
+        state.turbo_grants.clear();
         let now = Instant::now();
         for job in state.jobs.values_mut() {
             if !job.status.is_terminal() {
@@ -1206,11 +1571,20 @@ impl ExecRuntime {
         if !self.access.principal_can_exec(principal) {
             return Err(ExecSubmitError::Disabled);
         }
-        let validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
+        let mut validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
 
         let (workspace_dir, sensitive_workspace) =
             authorized_workspace_for(&self.access, principal, &validated.root, &validated.cwd_rel)?;
         let verdict = evaluate(&validated, sensitive_workspace);
+        // Bos's final model (2026-12-04, replaces D-T03): the token's
+        // exec MODE is the sandbox axis and nothing else is. Sandboxed
+        // tokens always run sandboxed; FullAccess tokens always run
+        // unsandboxed. Turbo never touches this flag - it governs the
+        // approval axis only (see the decision block below). The
+        // override lands before every consumer, so the tier checks,
+        // the job record, the approval view, and the spawn all read
+        // one consistent, mode-derived value.
+        validated.unsandboxed = principal.exec_mode.is_full_access();
         let workspace_key = normalize_workspace_key(&workspace_dir);
         let session_key = (principal.token_id.clone(), workspace_key.clone());
         let token_label = principal.display_label();
@@ -1234,10 +1608,13 @@ impl ExecRuntime {
                 self.finish_prune(outcome);
                 state = self.state.lock().unwrap();
             }
-            if state.running_count() >= MAX_CONCURRENT_RUNNING {
+            if state.running_count() >= max_concurrent_running() {
                 return Err(ExecSubmitError::Busy);
             }
-            match verdict.tier {
+            // Approval axis: Turbo (and only Turbo, besides the
+            // historical session/timed grants) auto-approves. The
+            // token's exec mode plays no part here anymore.
+            let decision = match verdict.tier {
                 RiskTier::Auto => AutoDecision::Auto("auto", None),
                 RiskTier::Session => {
                     if state
@@ -1246,6 +1623,13 @@ impl ExecRuntime {
                         .is_some_and(|s| s.expires_at > now)
                     {
                         AutoDecision::Auto("session", None)
+                    } else if let Some(turbo) = state.turbo_grants.get_mut(&principal.token_id) {
+                        turbo.jobs_approved += 1;
+                        let actor = ApprovalActor::Turbo {
+                            grant_id: turbo.grant_id.clone(),
+                        }
+                        .audit_label();
+                        AutoDecision::Auto("turbo", Some(actor))
                     } else if let Some(grant) = state
                         .timed_grants
                         .get(&principal.token_id)
@@ -1277,7 +1661,14 @@ impl ExecRuntime {
                     }
                 }
                 RiskTier::Always => {
-                    if let Some(grant) = state
+                    if let Some(turbo) = state.turbo_grants.get_mut(&principal.token_id) {
+                        turbo.jobs_approved += 1;
+                        let actor = ApprovalActor::Turbo {
+                            grant_id: turbo.grant_id.clone(),
+                        }
+                        .audit_label();
+                        AutoDecision::Auto("turbo", Some(actor))
+                    } else if let Some(grant) = state
                         .timed_grants
                         .get(&principal.token_id)
                         .filter(|g| g.expires_at > now && g.tier == TimedGrantTier::Full)
@@ -1292,8 +1683,14 @@ impl ExecRuntime {
                         AutoDecision::NeedsApproval
                     }
                 }
-            }
+            };
+            decision
         };
+
+        if matches!(&auto_decision, AutoDecision::Auto("turbo", _)) {
+            // The Turbo counter moved; make it durable in the same turn.
+            self.persist_turbo_grants();
+        }
 
         let workspace_display = display_clean_path(&workspace_dir);
         let (approval_source, auto_actor) = match auto_decision {
@@ -1534,7 +1931,7 @@ impl ExecRuntime {
                     (Some((pending, None)), remaining, outcome.expired_approvals)
                 }
                 ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession => {
-                    if state.running_count() >= MAX_CONCURRENT_RUNNING {
+                    if state.running_count() >= max_concurrent_running() {
                         if let Some(job) = state.jobs.get_mut(&pending.view.job_id) {
                             job.status = ExecJobStatus::Failed;
                             job.error = Some("too many running commands".into());
@@ -1544,7 +1941,12 @@ impl ExecRuntime {
                         }
                         drop(state);
                         self.record_expired_audits(outcome.expired_approvals);
-                        return Err("当前运行中的命令数量已达上限，请稍后重试".into());
+                        return Err(crate::profile::msg(
+                            "当前运行中的命令数量已达上限，请稍后重试",
+                            "The number of running commands is at the limit; try again later",
+                            "The number of running commands is at the limit; try again later",
+                            "The number of running commands is at the limit; try again later",
+                        ));
                     }
                     if decision == ApprovalDecision::AllowSession && pending.view.allow_session {
                         state.recent_expired_sessions.retain(|(_, s)| {
@@ -2164,8 +2566,164 @@ fn epoch_ms_after(delta: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // CONV-03 (b): a sensitive (write-protected) workspace forces the Always
+    // tier with no session option. Turbo's coverage of the Always tier is
+    // proven end-to-end by the service integration tests (unsandboxed case);
+    // this unit test pins the classification half of that composition, which
+    // cannot be reproduced through the dev-profile API because development
+    // profiles treat protected paths as fully unreadable instead.
+    #[test]
+    fn sensitive_workspace_forces_always_tier() {
+        let req = validate_request(ExecRequest {
+            root: "work".into(),
+            mode: ExecMode::Cmd,
+            command: Some("echo hi".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let normal = evaluate(&req, false);
+        assert_eq!(normal.tier, RiskTier::Session);
+        assert!(normal.allow_session);
+        let sensitive = evaluate(&req, true);
+        assert_eq!(sensitive.tier, RiskTier::Always);
+        assert!(!sensitive.allow_session);
+        assert!(sensitive.risk_tags.contains(&"sensitive_path"));
+    }
+
+    #[test]
+    fn turbo_grant_pruned_from_store_when_token_is_aborted() {
+        // CONV-P08 (Astrid Gate 3 evidence): a grant whose token is
+        // revoked dies in the persisted store too, not only in memory.
+        let home = std::env::temp_dir().join(format!("muse-exec-prune-{}", token::generate()));
+        std::fs::create_dir_all(&home).unwrap();
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let exec = ExecRuntime::new(&home, true, access);
+        {
+            let mut st = exec.state.lock().unwrap();
+            st.turbo_grants.insert(
+                "tok_doomed".into(),
+                TurboGrantEntry {
+                    grant_id: "tbg_test".into(),
+                    token_id: "tok_doomed".into(),
+                    token_label: "Doomed".into(),
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    started_at_ms: 1,
+                    granted_by: "desktop:local".into(),
+                    jobs_approved: 3,
+                },
+            );
+        }
+        exec.persist_turbo_grants();
+        let store_path = home.join(TURBO_STORE_FILE);
+        let text = std::fs::read_to_string(&store_path).unwrap();
+        assert!(text.contains("tbg_test"), "grant persisted: {text}");
+        assert!(text.contains("\"version\": 1"), "store is versioned");
+
+        exec.abort_token("tok_doomed", "token revoked");
+        assert!(exec.active_turbo_grants().is_empty());
+        let text = std::fs::read_to_string(&store_path).unwrap();
+        assert!(
+            !text.contains("tbg_test"),
+            "grant pruned from store: {text}"
+        );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
     use crate::core::audit::Audit;
     use crate::profile::{ProfileKind, RuntimeProfile};
+
+    #[test]
+    fn exec_concurrency_ceiling_defaults_loose_and_env_overrides() {
+        // PM2-055: the upstream ceiling of 4 running jobs across all
+        // tokens rejected parallel fleet sessions with HTTP 429. The
+        // accessor semantics are pinned here: unset or unparseable ->
+        // the loose default (64); a positive integer overrides; 0
+        // means no ceiling. Env is process-global, but no other test in
+        // this module reads the knob (submit itself is Windows-gated),
+        // and the variable is removed again before the test ends.
+        unsafe { std::env::remove_var(MAX_CONCURRENT_RUNNING_ENV) };
+        assert_eq!(DEFAULT_MAX_CONCURRENT_RUNNING, 64);
+        assert_eq!(max_concurrent_running(), 64);
+        unsafe { std::env::set_var(MAX_CONCURRENT_RUNNING_ENV, "0") };
+        assert_eq!(max_concurrent_running(), usize::MAX);
+        unsafe { std::env::set_var(MAX_CONCURRENT_RUNNING_ENV, "7") };
+        assert_eq!(max_concurrent_running(), 7);
+        unsafe { std::env::set_var(MAX_CONCURRENT_RUNNING_ENV, "not-a-number") };
+        assert_eq!(max_concurrent_running(), 64);
+        unsafe { std::env::remove_var(MAX_CONCURRENT_RUNNING_ENV) };
+
+        // Gate behavior: five running jobs — past the old hard ceiling
+        // of 4 — do not trip the Busy gate on the default; a full
+        // default's worth of running jobs does.
+        let home = std::env::temp_dir().join(format!("muse-exec-ceil-{}", token::generate()));
+        std::fs::create_dir_all(&home).unwrap();
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let exec = ExecRuntime::new(&home, true, access);
+        let (state_tx, _) = tokio::sync::watch::channel(0u64);
+        let insert_running =
+            |st: &mut State, i: usize, state_tx: &tokio::sync::watch::Sender<u64>| {
+                st.jobs.insert(
+                    format!("job_run_{i}"),
+                    JobRecord {
+                        token_id: "tok_1".into(),
+                        token_label: "Muse-A".into(),
+                        workspace_key: PathBuf::from("c:/proj"),
+                        id: format!("job_run_{i}"),
+                        status: ExecJobStatus::Running,
+                        sandboxed: true,
+                        tier: RiskTier::Session,
+                        root: "work".into(),
+                        cwd_rel: "proj".into(),
+                        exit_code: None,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        truncated: false,
+                        duration_ms: None,
+                        error: None,
+                        approval_id: None,
+                        risk_tags: vec!["shell_cmd"],
+                        approval_expires: None,
+                        updated_at: Instant::now(),
+                        cancel_flag: Arc::new(AtomicBool::new(false)),
+                        done_signal: Arc::new((Mutex::new(false), Condvar::new())),
+                        state_tx: state_tx.clone(),
+                    },
+                );
+            };
+        {
+            let mut st = exec.state.lock().unwrap();
+            for i in 0..5 {
+                insert_running(&mut st, i, &state_tx);
+            }
+            assert_eq!(st.running_count(), 5);
+            assert!(
+                st.running_count() < max_concurrent_running(),
+                "5 running jobs must not hit the ceiling on the default"
+            );
+            for i in 5..64 {
+                insert_running(&mut st, i, &state_tx);
+            }
+            assert_eq!(st.running_count(), 64);
+            assert!(
+                st.running_count() >= max_concurrent_running(),
+                "a full default of running jobs trips the gate"
+            );
+        }
+        std::fs::remove_dir_all(&home).ok();
+    }
 
     #[test]
     fn expired_approval_sets_actor_and_audits_and_expired_session_is_marked() {
