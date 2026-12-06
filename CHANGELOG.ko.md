@@ -15,6 +15,8 @@
   - Cloudflare 미구성 상태에서는 즉시 `409 cloudflare_not_configured`와 구조화된 단계별 안내를 반환해 사용자가 로컬 **연결** 탭의 네임드 터널 마법사로 설정하도록 안내합니다(자격 증명을 AI로 전달 금지). 또한 `DesktopState`에 `saved_cloudflare`를 보존해 Tailscale 전환 후에도 설정이 유지됩니다.
 
 ### 엔지니어링 및 테스트 개선
+- **명령 승인 대기열 플러딩 방지 상한 강화**: `POST /agent/v1/exec` 승인 대기열에 토큰별·전역 하드 상한을 추가하여 폭주하거나 재시도 루프에 빠진 에이전트가 데스크톱 승인 창을 도배하거나 다른 Muse의 승인 흐름을 막는 상황을 방지했습니다.
+  - `core/exec_runtime.rs`에 토큰당 최대 8건(`MAX_PENDING_APPROVALS_PER_TOKEN`)·전역 최대 24건(`MAX_PENDING_APPROVALS`) 상한을 적용해 초과 시 HTTP `429`(`too many pending approvals; wait for approval or expiry`)를 반환하도록 하고 단위 테스트를 추가했습니다.
 - **Agent 토큰 저장소 직접 단위 테스트 추가**([#31](https://github.com/Aenvo/MuseLink/pull/31), [@andyvandaric](https://github.com/andyvandaric) 기여): `core/agent_tokens.rs`에 해시 저장, 인증 조회, 레거시 마이그레이션 멱등성 및 저장소 로드 가드(버전·32개 상한·중복 ID·크기 상한) 직접 단위 테스트를 추가했습니다.
 - **프런트엔드 다국어 테이블 순도 빌드 가드 추가**([#27](https://github.com/Aenvo/MuseLink/pull/27), [@andyvandaric](https://github.com/andyvandaric) 기여): `pnpm build` 전에 `messages.ts`의 영어·일본어·한국어 테이블에 타 언어 문자가 잘못 붙여넣기 되었는지 자동 검사하고 CI 단위 테스트에 연동했습니다.
   - `muse-connector/scripts/check-en-purity.mjs` 및 `check-en-purity.test.mjs`를 병합하고 `japanese`의 한글 혼입·`korean`의 가나 혼입·0건 파싱 방지로 확장했으며 `.github/workflows/windows.yml`에 `node --test` 단계를 추가했습니다.

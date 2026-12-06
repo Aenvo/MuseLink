@@ -2005,6 +2005,16 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
                 None,
                 None,
             ),
+            Err(ExecSubmitError::TooManyPendingApprovals) => respond(
+                &state,
+                &parts,
+                429,
+                json!({"error": "too many pending approvals; wait for approval or expiry"}),
+                true,
+                None,
+                None,
+                None,
+            ),
         }
     })
     .await

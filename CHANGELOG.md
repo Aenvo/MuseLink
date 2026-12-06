@@ -15,6 +15,8 @@
   - 目标为 Cloudflare 且本机尚未配置时，直接返回 `409 cloudflare_not_configured` 及结构化分步指引，引导用户在本机「连接」页使用命名隧道向导配置（绝不经 AI 传递凭据）；`DesktopState` 同步保留已填写过的 `saved_cloudflare` 命名隧道参数，避免切回 Tailscale 后丢失配置。
 
 ### 工程与测试优化
+- **命令待审批队列防洪泛上限加固**：为 `POST /agent/v1/exec` 的待审批队列增设单令牌与全局硬上限，防止失控或循环重试的客户端刷爆桌面审批弹窗与内存，并避免单个令牌挤占其他 Muse 的审批通道。
+  - 在 `core/exec_runtime.rs` 强制执行单令牌最多 8 条（`MAX_PENDING_APPROVALS_PER_TOKEN`）、全局最多 24 条（`MAX_PENDING_APPROVALS`）待审批上限，超限时直接返回 HTTP `429`（`too many pending approvals; wait for approval or expiry`）并补齐单元测试。
 - **补齐 Agent 令牌存储直接单元测试**（[#31](https://github.com/Aenvo/MuseLink/pull/31)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：为 `core/agent_tokens.rs` 补充哈希存储、认证校验、旧令牌迁移幂等性与存储加载守卫（版本、32 令牌上限、重复 ID、文件大小上限）直接单测覆盖。
 - **新增前端多语词表纯度构建校验**（[#27](https://github.com/Aenvo/MuseLink/pull/27)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：在 `pnpm build` 前置检查 `messages.ts` 英文/日文/韩文词表是否存在跨语种字符错贴，并接入 CI 单测，避免翻译串表流入发布包。
   - 合入 `muse-connector/scripts/check-en-purity.mjs` 与 `check-en-purity.test.mjs`，扩展校验 `japanese` 禁含韩文、`korean` 禁含假名及 0 条目解析防呆，并在 `.github/workflows/windows.yml` 运行 `node --test` 用例。

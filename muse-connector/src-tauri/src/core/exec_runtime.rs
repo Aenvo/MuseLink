@@ -19,6 +19,8 @@ use super::exec_policy::{
 use super::token;
 
 const MAX_CONCURRENT_RUNNING: usize = 4;
+const MAX_PENDING_APPROVALS: usize = 24;
+const MAX_PENDING_APPROVALS_PER_TOKEN: usize = 8;
 const MAX_RETAINED_JOBS: usize = 64;
 const MAX_RECENT_EXECS: usize = 30;
 const JOB_RETENTION: Duration = Duration::from_secs(15 * 60);
@@ -231,6 +233,7 @@ pub(crate) enum ExecSubmitError {
     Invalid(&'static str),
     Forbidden(&'static str),
     Busy,
+    TooManyPendingApprovals,
 }
 
 struct PendingApproval {
@@ -1353,6 +1356,16 @@ impl ExecRuntime {
                 let audit_cwd = validated.cwd_rel.clone();
                 {
                     let mut state = self.state.lock().unwrap();
+                    let per_token_pending = state
+                        .approvals
+                        .values()
+                        .filter(|p| p.token_id == principal.token_id)
+                        .count();
+                    if state.approvals.len() >= MAX_PENDING_APPROVALS
+                        || per_token_pending >= MAX_PENDING_APPROVALS_PER_TOKEN
+                    {
+                        return Err(ExecSubmitError::TooManyPendingApprovals);
+                    }
                     state.jobs.insert(job_id.clone(), record);
                     state.approvals.insert(
                         approval_id,
@@ -2300,6 +2313,101 @@ mod tests {
         // Revoking sessions clears expired ones too
         exec.revoke_sessions();
         assert!(exec.active_sessions().is_empty());
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn pending_approval_queue_enforces_per_token_and_global_limits() {
+        let home = std::env::temp_dir().join(format!(
+            "muse-exec-approval-cap-{}",
+            crate::core::token::generate()
+        ));
+        let work = home.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let mut policy = crate::core::access::AccessPolicy {
+            mode: crate::core::access::ScopeMode::Folders,
+            search: crate::core::access::GrantScope::Folders,
+            read: crate::core::access::GrantScope::Folders,
+            write: crate::core::access::GrantScope::Folders,
+            ..Default::default()
+        };
+        policy.roots.insert("work".into(), work);
+        access.save_and_reconcile(policy, true, || {}).unwrap();
+
+        let exec = ExecRuntime::new(&home, true, access.clone());
+        let make_principal = |id: &str| AgentPrincipal {
+            token_id: id.into(),
+            muse_name: Some(id.into()),
+            previous_muse_name: None,
+            note: String::new(),
+            token_hint: "test".into(),
+            roots: None,
+            scopes: crate::core::agent_tokens::AgentTokenScopes {
+                read: true,
+                write: true,
+                search: true,
+                exec: true,
+                logs: false,
+            },
+        };
+        let submit_approval = |principal: &AgentPrincipal, idx: usize| {
+            let guard = access.legacy_requests.read().unwrap();
+            exec.submit(
+                principal,
+                ExecRequest {
+                    root: "work".into(),
+                    cwd: None,
+                    mode: ExecMode::Cmd,
+                    command: Some(format!("echo approval-{idx}")),
+                    program: None,
+                    args: Vec::new(),
+                    timeout_sec: None,
+                    wait_ms: Some(0),
+                    unsandboxed: false,
+                    reason: None,
+                },
+                guard,
+                "127.0.0.1",
+            )
+        };
+
+        // 1. Single token is capped at MAX_PENDING_APPROVALS_PER_TOKEN (8)
+        let tok_a = make_principal("tok_a");
+        for i in 0..MAX_PENDING_APPROVALS_PER_TOKEN {
+            let (code, view) = submit_approval(&tok_a, i).expect("within per-token cap");
+            assert_eq!(code, 202);
+            assert_eq!(view.status, ExecJobStatus::AwaitingApproval);
+        }
+        assert!(matches!(
+            submit_approval(&tok_a, 999),
+            Err(ExecSubmitError::TooManyPendingApprovals)
+        ));
+        assert_eq!(
+            exec.pending_approvals().len(),
+            MAX_PENDING_APPROVALS_PER_TOKEN
+        );
+
+        // 2. Other tokens can still submit up to the global cap (24), then hit TooManyPendingApprovals
+        let tok_b = make_principal("tok_b");
+        let tok_c = make_principal("tok_c");
+        let tok_d = make_principal("tok_d");
+        for i in 0..MAX_PENDING_APPROVALS_PER_TOKEN {
+            submit_approval(&tok_b, i).expect("tok_b within cap");
+            submit_approval(&tok_c, i).expect("tok_c within cap");
+        }
+        assert_eq!(exec.pending_approvals().len(), MAX_PENDING_APPROVALS);
+        assert!(matches!(
+            submit_approval(&tok_d, 0),
+            Err(ExecSubmitError::TooManyPendingApprovals)
+        ));
 
         let _ = std::fs::remove_dir_all(home);
     }
