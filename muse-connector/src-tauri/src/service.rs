@@ -4047,7 +4047,8 @@ mod tests {
         assert!(startup_entries.iter().any(|r| {
             r.text.contains("\"category\":\"service\"")
                 && r.text.contains("\"level\":\"error\"")
-                && r.text.contains("启动配置检查失败")
+                && (r.text.contains("启动配置检查失败")
+                    || r.text.contains("Startup configuration check failed"))
         }));
         drop(broken);
         std::fs::remove_dir_all(&home).unwrap();
