@@ -1454,7 +1454,13 @@ impl ServiceController {
                 self.logs.runtime_event(
                     RuntimeLogCategory::Health,
                     "warning",
-                    &format!("内置 API 巡检健康检查失败（127.0.0.1:{port}）：{reason}"),
+                    &msgf(
+                        "内置 API 巡检健康检查失败（127.0.0.1:{}）：{}",
+                        "Local API patrol health check failed (127.0.0.1:{}): {}",
+                        "ローカル API の巡回ヘルスチェックに失敗しました（127.0.0.1:{}）：{}",
+                        "로컬 API 순회 상태 검사에 실패했습니다(127.0.0.1:{}): {}",
+                        &[&port, &reason],
+                    ),
                 );
                 return None;
             }
@@ -1653,9 +1659,12 @@ impl ServiceController {
             self.logs.runtime_event(
                 RuntimeLogCategory::Health,
                 "error",
-                &format!(
-                    "内置 API 鉴权健康检查失败（127.0.0.1:{}）：{reason}",
-                    runtime.actual_port
+                &msgf(
+                    "内置 API 鉴权健康检查失败（127.0.0.1:{}）：{}",
+                    "Local API auth health check failed (127.0.0.1:{}): {}",
+                    "ローカル API の認証ヘルスチェックに失敗しました（127.0.0.1:{}）：{}",
+                    "로컬 API 인증 상태 검사에 실패했습니다(127.0.0.1:{}): {}",
+                    &[&runtime.actual_port, &reason],
                 ),
             );
             self.stop_api(runtime).await;
