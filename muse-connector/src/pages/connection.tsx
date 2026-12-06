@@ -131,8 +131,12 @@ export default function Connection({
     ? "custom"
     : String(effectivePort(draft.https_port));
 
-  const currentPortSuffix = current.kind !== "cloudflare_named" && effectivePort(current.https_port) !== 443
-    ? ` · HTTPS :${effectivePort(current.https_port)}`
+  // The suffix shows the port actually bound, not the configured one:
+  // after a relocation the runtime port lives on status, and the
+  // configured port in desktop.provider is unchanged by design.
+  const boundPort = s.status.effective_https_port ?? effectivePort(current.https_port);
+  const currentPortSuffix = current.kind !== "cloudflare_named" && boundPort !== 443
+    ? ` · HTTPS :${boundPort}`
     : "";
 
   const draftDisplayPort = typeof draft.https_port === "number" && draft.https_port >= 1 && draft.https_port <= 65535
@@ -238,6 +242,11 @@ export default function Connection({
           {dirty ? <Badge variant="outline">{t("未应用更改")}</Badge> : null}
         </div>
         <CardDescription>{t("当前生效：{0}", t(providerLabels[current.kind]))}{current.kind === "cloudflare_named" ? " · " + current.hostname : currentPortSuffix}</CardDescription>
+        {s.status.relocated_from != null && s.status.effective_https_port != null ? (
+          <p className="mt-2 break-words text-caption text-muted-foreground" role="status">
+            {t("HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。", s.status.relocated_from, s.status.effective_https_port)}
+          </p>
+        ) : null}
         {s.desktop.desired_enabled && (s.status.health === "Degraded" || s.status.health === "Down" || s.status.health === "Conflict") ? (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
             <p className="min-w-0 flex-1 break-words text-caption text-muted-foreground" role="status">

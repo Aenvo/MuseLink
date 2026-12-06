@@ -1207,6 +1207,7 @@ export const english = {
   "切换后连接地址会改变，请前往「连接」页复制新地址并更新到 Muse。": "The connector URL will change; copy the updated URL from the Connection tab into Muse afterward.",
   "连接地址不变，切换期间连接会短暂中断。": "The connector URL stays the same, with only a brief interruption during the switch.",
   "确认并切换": "Confirm & Switch",
+  "HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。": "HTTPS port {0} is unavailable, automatically switched to port {1} to keep running.",
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
@@ -2418,6 +2419,7 @@ export const japanese: Record<keyof typeof english, string> = {
   "切换后连接地址会改变，请前往「连接」页复制新地址并更新到 Muse。": "切替後に接続 URL が変わるため、「接続」タブから新しい URL をコピーして Muse へ更新してください。",
   "连接地址不变，切换期间连接会短暂中断。": "接続 URL は変わりませんが、切替中に一時的な切断が発生します。",
   "确认并切换": "確認して切り替え",
+  "HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。": "HTTPS ポート {0} は使用できないため、ポート {1} に自動的に切り替えて実行を続けています。",
 };
 
 export const korean: Record<keyof typeof english, string> = {
@@ -3629,4 +3631,5 @@ export const korean: Record<keyof typeof english, string> = {
   "切换后连接地址会改变，请前往「连接」页复制新地址并更新到 Muse。": "전환 후 연결 주소가 변경되므로 「연결」 탭에서 새 주소를 복사해 Muse에 업데이트하세요.",
   "连接地址不变，切换期间连接会短暂中断。": "연결 주소는 그대로 유지되며 전환 중 잠시만 끊어집니다.",
   "确认并切换": "확인 및 전환",
+  "HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。": "HTTPS 포트 {0}을(를) 사용할 수 없어 포트 {1}(으)로 자동 전환하여 계속 실행 중입니다。",
 };

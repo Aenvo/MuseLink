@@ -345,7 +345,7 @@ async fn save_provider(
     provider: ProviderSettings,
     state: tauri::State<'_, Services>,
 ) -> Result<(), String> {
-    state.set_provider(provider).await
+    state.set_provider(provider, false).await
 }
 #[tauri::command]
 async fn rotate_file_token(state: tauri::State<'_, Services>) -> Result<(), String> {
