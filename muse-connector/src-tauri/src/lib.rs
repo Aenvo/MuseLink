@@ -159,7 +159,7 @@ fn resolve_exec_approval(
     state.resolve_exec_approval(&id, decision)
 }
 #[tauri::command]
-fn resolve_connection_switch(
+async fn resolve_connection_switch(
     id: String,
     approve: bool,
     state: tauri::State<'_, Services>,

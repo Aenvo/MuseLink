@@ -952,7 +952,7 @@ impl ServiceController {
                 self.status.send_modify(|_| {});
 
                 let controller = Arc::clone(self);
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(SWITCH_APPLY_DELAY_MS)).await;
                     let result = controller.set_provider(target).await;
                     match &result {
@@ -5416,9 +5416,14 @@ mod tests {
         let accepted2: Value = resp2.json().await.unwrap();
         let req2_id = accepted2["request_id"].as_str().unwrap().to_owned();
         assert_eq!(accepted2["address_will_change"], true);
+        // Call from a plain OS thread (no Tokio context) to prove approval never panics
+        // when invoked outside a Tokio reactor (e.g. a synchronous Tauri/UI thread).
+        let resolver = Arc::clone(&controller);
+        let req2_for_thread = req2_id.clone();
         assert_eq!(
-            controller
-                .resolve_connection_switch(&req2_id, true)
+            std::thread::spawn(move || resolver.resolve_connection_switch(&req2_for_thread, true))
+                .join()
+                .expect("resolve_connection_switch must not panic off a Tokio thread")
                 .unwrap(),
             true
         );
