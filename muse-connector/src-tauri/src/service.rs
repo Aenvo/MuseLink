@@ -993,13 +993,26 @@ impl ServiceController {
                 )
             })?;
         match &res {
-            Ok(()) => self
-                .logs
-                .runtime_event(RuntimeLogCategory::Index, "info", "搜索索引已清除"),
+            Ok(()) => self.logs.runtime_event(
+                RuntimeLogCategory::Index,
+                "info",
+                &msg(
+                    "搜索索引已清除",
+                    "Search index cleared",
+                    "検索インデックスをクリアしました",
+                    "검색 인덱스가 지워졌습니다",
+                ),
+            ),
             Err(err) => self.logs.runtime_event(
                 RuntimeLogCategory::Index,
                 "warning",
-                &format!("搜索索引清除失败：{err}"),
+                &msgf(
+                    "搜索索引清除失败：{}",
+                    "Failed to clear the search index: {}",
+                    "検索インデックスのクリアに失敗しました：{}",
+                    "검색 인덱스를 지우지 못했습니다: {}",
+                    &[err],
+                ),
             ),
         }
         res
@@ -1163,9 +1176,12 @@ impl ServiceController {
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,
                     "info",
-                    &format!(
+                    &msgf(
                         "本机已拒绝通道切换请求（{} → {}）",
-                        view.from_provider, view.to_provider
+                        "This machine rejected the channel switch request ({} → {})",
+                        "このマシンがチャネル切り替え要求を拒否しました（{} → {}）",
+                        "이 컴퓨터가 채널 전환 요청을 거부했습니다({} → {})",
+                        &[&view.from_provider, &view.to_provider],
                     ),
                 );
                 self.status.send_modify(|_| {});
@@ -1199,7 +1215,13 @@ impl ServiceController {
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,
                     "info",
-                    &format!("本机已确认通道切换（{from_provider} → {to_provider}），即将应用"),
+                    &msgf(
+                        "本机已确认通道切换（{} → {}），即将应用",
+                        "This machine confirmed the channel switch ({} → {}); applying now",
+                        "このマシンがチャネル切り替えを確認しました（{} → {}）。まもなく適用します",
+                        "이 컴퓨터가 채널 전환을 확인했습니다({} → {})。곧 적용합니다",
+                        &[&from_provider, &to_provider],
+                    ),
                 );
                 self.status.send_modify(|_| {});
 
@@ -1211,12 +1233,24 @@ impl ServiceController {
                         Ok(()) => controller.logs.runtime_event(
                             RuntimeLogCategory::Tunnel,
                             "info",
-                            &format!("受控通道切换已完成（{from_provider} → {to_provider}）"),
+                            &msgf(
+                                "受控通道切换已完成（{} → {}）",
+                                "Controlled channel switch completed ({} → {})",
+                                "制御チャネル切り替えが完了しました（{} → {}）",
+                                "제어 채널 전환이 완료되었습니다({} → {})",
+                                &[&from_provider, &to_provider],
+                            ),
                         ),
                         Err(err) => controller.logs.runtime_event(
                             RuntimeLogCategory::Tunnel,
                             "warning",
-                            &format!("受控通道切换失败（{from_provider} → {to_provider}）：{err}"),
+                            &msgf(
+                                "受控通道切换失败（{} → {}）：{}",
+                                "Controlled channel switch failed ({} → {}): {}",
+                                "制御チャネル切り替えに失敗しました（{} → {}）：{}",
+                                "제어 채널 전환에 실패했습니다({} → {}): {}",
+                                &[&from_provider, &to_provider, err],
+                            ),
                         ),
                     }
                     controller.connection_switch.finish_apply(&req_id, result);
@@ -1274,12 +1308,26 @@ impl ServiceController {
             self.logs.runtime_event(
                 RuntimeLogCategory::Index,
                 "warning",
-                &format!("搜索索引重建失败：{err}"),
+                &msgf(
+                    "搜索索引重建失败：{}",
+                    "Failed to rebuild the search index: {}",
+                    "検索インデックスの再構築に失敗しました：{}",
+                    "검색 인덱스를 다시 만들지 못했습니다: {}",
+                    &[err],
+                ),
             );
             return Err(err.clone());
         }
-        self.logs
-            .runtime_event(RuntimeLogCategory::Index, "info", "已启动搜索索引重建");
+        self.logs.runtime_event(
+            RuntimeLogCategory::Index,
+            "info",
+            &msg(
+                "已启动搜索索引重建",
+                "Search index rebuild started",
+                "検索インデックスの再構築を開始しました",
+                "검색 인덱스 다시 만들기를 시작했습니다",
+            ),
+        );
         self.prewarm_file_search();
         Ok(())
     }
@@ -2624,11 +2672,27 @@ impl ServiceController {
             status.agent_public_verified = Some(success);
         })?;
         let message = if success {
-            "入口健康检查已通过".to_string()
+            msg(
+                "入口健康检查已通过",
+                "Entry health check passed",
+                "エントリのヘルスチェックに合格しました",
+                "진입점 상태 검사를 통과했습니다",
+            )
         } else if let Some(detail) = failure_detail.filter(|s| !s.is_empty()) {
-            format!("入口健康检查未通过（{detail}）")
+            msgf(
+                "入口健康检查未通过（{}）",
+                "Entry health check failed ({})",
+                "エントリのヘルスチェックに失敗しました（{}）",
+                "진입점 상태 검사에 실패했습니다({})",
+                &[&detail],
+            )
         } else {
-            "入口健康检查未通过".to_string()
+            msg(
+                "入口健康检查未通过",
+                "Entry health check failed",
+                "エントリのヘルスチェックに失敗しました",
+                "진입점 상태 검사에 실패했습니다",
+            )
         };
         self.logs.runtime_event(
             RuntimeLogCategory::Health,

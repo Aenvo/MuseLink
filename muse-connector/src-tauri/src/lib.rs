@@ -1044,29 +1044,41 @@ async fn test_public_connection(
     let tailnet_only = state.desktop_state().provider.kind == profile::ProviderKind::TailscaleServe;
     let pick2 = |tailnet_zh: &'static str,
                  tailnet_en: &'static str,
+                 tailnet_ja: &'static str,
+                 tailnet_ko: &'static str,
                  public_zh: &'static str,
-                 public_en: &'static str|
+                 public_en: &'static str,
+                 public_ja: &'static str,
+                 public_ko: &'static str|
      -> String {
         if tailnet_only {
-            profile::msg(tailnet_zh, tailnet_en, tailnet_en, tailnet_en)
+            profile::msg(tailnet_zh, tailnet_en, tailnet_ja, tailnet_ko)
         } else {
-            profile::msg(public_zh, public_en, public_en, public_en)
+            profile::msg(public_zh, public_en, public_ja, public_ko)
         }
     };
     let url = status.url.as_ref().ok_or_else(|| {
         pick2(
             "尚未取得 Tailnet 地址",
             "No tailnet address yet",
+            "Tailnet アドレスがまだ取得できていません",
+            "아직 Tailnet 주소를 가져오지 못했습니다",
             "尚未取得公网地址",
             "No public address yet",
+            "パブリックアドレスがまだ取得できていません",
+            "아직 공용 주소를 가져오지 못했습니다",
         )
     })?;
     let parsed = reqwest::Url::parse(&url).map_err(|_| {
         pick2(
             "Tailnet 地址无效",
             "The tailnet address is invalid",
+            "Tailnet アドレスが無効です",
+            "Tailnet 주소가 올바르지 않습니다",
             "公网地址无效",
             "The public address is invalid",
+            "パブリックアドレスが無効です",
+            "공용 주소가 올바르지 않습니다",
         )
     })?;
     if parsed.scheme() != "https"
@@ -1105,8 +1117,12 @@ async fn test_public_connection(
         pick2(
             "Tailnet 地址无效",
             "The tailnet address is invalid",
+            "Tailnet アドレスが無効です",
+            "Tailnet 주소가 올바르지 않습니다",
             "公网地址无效",
             "The public address is invalid",
+            "パブリックアドレスが無効です",
+            "공용 주소가 올바르지 않습니다",
         )
     })?;
     let result: Result<(), (String, String)> = async {
@@ -1119,8 +1135,12 @@ async fn test_public_connection(
                 let msg = pick2(
                     "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书",
                     "The tailnet request failed; check the Tailscale sign-in, DNS, and certificate",
+                    "Tailnet へのリクエストに失敗しました。Tailscale のサインイン、DNS、証明書を確認してください",
+                    "Tailnet 요청에 실패했습니다. Tailscale 로그인, DNS, 인증서를 확인하세요",
                     "公网请求失败，请检查网络、DNS 和证书",
                     "The public request failed; check the network, DNS, and certificate",
+                    "パブリックへのリクエストに失敗しました。ネットワーク、DNS、証明書を確認してください",
+                    "공용 요청에 실패했습니다. 네트워크, DNS, 인증서를 확인하세요",
                 );
                 (
                     msg,
@@ -1134,8 +1154,12 @@ async fn test_public_connection(
             let msg = pick2(
                 "Tailnet 入口没有返回成功健康响应",
                 "The tailnet entry did not return a successful health response",
+                "Tailnet エントリから正常なヘルス応答が返されませんでした",
+                "Tailnet 진입점에서 정상적인 상태 응답을 받지 못했습니다",
                 "公网入口没有返回成功健康响应",
                 "The public entry did not return a successful health response",
+                "パブリックエントリから正常なヘルス応答が返されませんでした",
+                "공용 진입점에서 정상적인 상태 응답을 받지 못했습니다",
             );
             return Err((
                 msg,
@@ -1147,8 +1171,12 @@ async fn test_public_connection(
             let msg = pick2(
                 "Tailnet 响应读取失败",
                 "Reading the tailnet response failed",
+                "Tailnet 応答の読み取りに失敗しました",
+                "Tailnet 응답을 읽지 못했습니다",
                 "公网响应读取失败",
                 "Reading the public response failed",
+                "パブリック応答の読み取りに失敗しました",
+                "공용 응답을 읽지 못했습니다",
             );
             (
                 msg,
@@ -1163,8 +1191,12 @@ async fn test_public_connection(
                 let msg = pick2(
                     "Tailnet 响应超出健康接口限制",
                     "The tailnet response exceeds the health endpoint limit",
+                    "Tailnet 応答がヘルスエンドポイントの制限を超えました",
+                    "Tailnet 응답이 상태 엔드포인트 제한을 초과했습니다",
                     "公网响应超出健康接口限制",
                     "The public response exceeds the health endpoint limit",
+                    "パブリック応答がヘルスエンドポイントの制限を超えました",
+                    "공용 응답이 상태 엔드포인트 제한을 초과했습니다",
                 );
                 return Err((msg, "stage=read payload_too_large>65536B".into()));
             }
@@ -1174,8 +1206,12 @@ async fn test_public_connection(
             let msg = pick2(
                 "Tailnet 响应不是文件服务 JSON",
                 "The tailnet response is not file-service JSON",
+                "Tailnet 応答はファイルサービスの JSON ではありません",
+                "Tailnet 응답은 파일 서비스 JSON이 아닙니다",
                 "公网响应不是文件服务 JSON",
                 "The public response is not file-service JSON",
+                "パブリック応答はファイルサービスの JSON ではありません",
+                "공용 응답은 파일 서비스 JSON이 아닙니다",
             );
             (
                 msg,
@@ -1191,8 +1227,12 @@ async fn test_public_connection(
             let msg = pick2(
                 "Tailnet 响应与文件协议不匹配",
                 "The tailnet response does not match the file protocol",
+                "Tailnet 応答がファイルプロトコルと一致しません",
+                "Tailnet 응답이 파일 프로토콜과 일치하지 않습니다",
                 "公网响应与文件协议不匹配",
                 "The public response does not match the file protocol",
+                "パブリック応答がファイルプロトコルと一致しません",
+                "공용 응답이 파일 프로토콜과 일치하지 않습니다",
             );
             return Err((
                 msg,
@@ -1216,7 +1256,7 @@ async fn test_public_connection(
         return result
             .map(|()| {
                 json!({
-                    "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification")
+                    "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 専用トークンの Tailnet 検証に合格しました", "Muse 전용 토큰이 Tailnet 검증을 통과했습니다", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification", "Muse 専用トークンのパブリック検証に合格しました", "Muse 전용 토큰이 공용 검증을 통과했습니다")
                 })
             })
             .map_err(|(msg, _)| msg.to_owned());
@@ -1226,7 +1266,7 @@ async fn test_public_connection(
             state.mark_public_result(
                 &status,
                 true,
-                &pick2("Tailnet 健康接口已验证；仍需 Muse 来源端读写验收", "The tailnet health endpoint is verified; Muse-side read/write acceptance is still required", "公网健康接口已验证；仍需 Muse 来源端读写验收", "The public health endpoint is verified; Muse-side read/write acceptance is still required"),
+                &pick2("Tailnet 健康接口已验证；仍需 Muse 来源端读写验收", "The tailnet health endpoint is verified; Muse-side read/write acceptance is still required", "Tailnet ヘルスエンドポイントは検証済みです。Muse 側の読み書き受け入れがまだ必要です", "Tailnet 상태 엔드포인트는 확인되었습니다. Muse 측 읽기/쓰기 승인이 아직 필요합니다", "公网健康接口已验证；仍需 Muse 来源端读写验收", "The public health endpoint is verified; Muse-side read/write acceptance is still required", "パブリックヘルスエンドポイントは検証済みです。Muse 側の読み書き受け入れがまだ必要です", "공용 상태 엔드포인트는 확인되었습니다. Muse 측 읽기/쓰기 승인이 아직 필요합니다"),
             )?;
             state.logs.runtime_event(
                 core::audit::RuntimeLogCategory::Health,
@@ -1234,7 +1274,7 @@ async fn test_public_connection(
                 "入口健康检查已通过（旧版 /api）",
             );
             Ok(json!({
-                "message": pick2("Tailnet 健康接口验证通过，尚未代替 Muse 读写验收", "The tailnet health endpoint passed verification; this does not replace Muse read/write acceptance", "公网健康接口验证通过，尚未代替 Muse 读写验收", "The public health endpoint passed verification; this does not replace Muse read/write acceptance")
+                "message": pick2("Tailnet 健康接口验证通过，尚未代替 Muse 读写验收", "The tailnet health endpoint passed verification; this does not replace Muse read/write acceptance", "Tailnet ヘルスエンドポイントの検証に合格しましたが、Muse の読み書き受け入れに代わるものではありません", "Tailnet 상태 엔드포인트 검증을 통과했지만, Muse 읽기/쓰기 승인을 대체하지는 않습니다", "公网健康接口验证通过，尚未代替 Muse 读写验收", "The public health endpoint passed verification; this does not replace Muse read/write acceptance", "パブリックヘルスエンドポイントの検証に合格しましたが、Muse の読み書き受け入れに代わるものではありません", "공용 상태 엔드포인트 검증을 통과했지만, Muse 읽기/쓰기 승인을 대체하지는 않습니다")
             }))
         }
         Err((msg, detail)) => {
