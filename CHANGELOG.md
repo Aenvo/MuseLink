@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.4] - 2026-12-06
+
 ### 新增功能
 - **Tailscale HTTPS 端口冲突自动重定位**（[#34](https://github.com/Aenvo/MuseLink/pull/34)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：启动 Tailscale Funnel / Serve 时若配置的 HTTPS 端口已被其他服务占用，自动探测并切换到可用候选端口运行，同时在连接页、引导页与 `/agent/v1/connection` 清晰展示实际生效端口与原端口提示，不静默篡改用户持久化的端口配置。
   - Funnel 按已配置端口优先、随后依次回退 `8443` / `443` / `10000`；Serve 从已配置端口起连续探测最多 10 个候选端口（自由配置的 `443` 正常保留，回退探测自动避开 `443`）；经 `POST /agent/v1/connection/switch-request` 本机确认的切换严格锁定已确认端口，冲突时直接报错不漂移。

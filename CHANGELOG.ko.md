@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.4] - 2026-12-06
+
 ### 추가됨
 - **Tailscale HTTPS 포트 충돌 시 자동 재배치 지원**([#34](https://github.com/Aenvo/MuseLink/pull/34), [@andyvandaric](https://github.com/andyvandaric) 기여): Tailscale Funnel / Serve 시작 시 설정된 HTTPS 포트가 다른 서비스에 의해 사용 중이면 사용 가능한 후보 포트로 자동 전환해 계속 실행하며, 연결 화면·설정 안내·`/agent/v1/connection`에 실제 바인딩 포트와 기존 포트 안내를 표시하고 저장된 포트 설정은 덮어쓰지 않습니다.
   - Funnel은 설정 포트를 우선 시도한 뒤 `8443` / `443` / `10000` 순으로 폴백하고, Serve는 설정 포트부터 최대 10개 후보를 오름차순 탐색합니다(비어 있는 명시적 `443`은 유지하고 폴백 시 `443` 회피). `POST /agent/v1/connection/switch-request`로 로컬 확인된 전환은 확인 포트를 고정하며 충돌 시 임의 변경 대신 오류를 반환합니다.

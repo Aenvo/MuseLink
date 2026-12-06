@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+## [v0.5.4] - 2026-12-06
+
 ### Added
 - **Automatic Tailscale HTTPS port relocation on conflict** ([#34](https://github.com/Aenvo/MuseLink/pull/34) by [@andyvandaric](https://github.com/andyvandaric)): When a configured Tailscale Funnel/Serve HTTPS port is already occupied by another service on startup, MuseLink now probes and relocates to the next available candidate port, surfacing the effective runtime port and original port notice across Connection, Setup Guide, and `/agent/v1/connection` without overwriting persisted settings.
   - Funnel tries the configured port first then falls back through `8443` / `443` / `10000`; Serve walks up to 10 candidates upward (honoring a free configured `443` while skipping `443` during fallback); locally confirmed `POST /agent/v1/connection/switch-request` switches pin the confirmed port and surface conflicts instead of drifting.
