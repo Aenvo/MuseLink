@@ -187,20 +187,20 @@ impl ServiceController {
                     (Err(_), Err(_)) => Some(msg(
                         "无法读取现有目录配置和本机令牌，请检查 config.json 与 token 文件。",
                         "Could not read the existing directory configuration and local token; check config.json and the token file.",
-                        "Could not read the existing directory configuration and local token; check config.json and the token file.",
-                        "Could not read the existing directory configuration and local token; check config.json and the token file.",
+                        "既存のディレクトリ設定とローカルトークンを読み取れませんでした。config.json とトークンファイルを確認してください",
+                        "기존 디렉터리 구성과 로컬 토큰을 읽을 수 없습니다. config.json과 토큰 파일을 확인하세요",
                     )),
                     (Err(_), _) => Some(msg(
                         "无法读取现有目录配置，请检查 config.json 和开放目录。",
                         "Could not read the existing directory configuration; check config.json and the shared folders.",
-                        "Could not read the existing directory configuration; check config.json and the shared folders.",
-                        "Could not read the existing directory configuration; check config.json and the shared folders.",
+                        "既存のディレクトリ設定を読み取れませんでした。config.json と共有フォルダーを確認してください",
+                        "기존 디렉터리 구성을 읽을 수 없습니다. config.json과 공유 폴더를 확인하세요",
                     )),
                     (_, Err(_)) => Some(msg(
                         "无法读取本机令牌，请检查 token 文件。",
                         "Could not read the local token; check the token file.",
-                        "Could not read the local token; check the token file.",
-                        "Could not read the local token; check the token file.",
+                        "ローカルトークンを読み取れませんでした。トークンファイルを確認してください",
+                        "로컬 토큰을 읽을 수 없습니다. 토큰 파일을 확인하세요",
                     )),
                     _ => None,
                 };
@@ -208,8 +208,8 @@ impl ServiceController {
                 setup_error = Some(msg(
                     "请选择开放目录。",
                     "Choose a shared folder.",
-                    "Choose a shared folder.",
-                    "Choose a shared folder.",
+                    "共有フォルダーを選択してください",
+                    "공유 폴더를 선택하세요",
                 ));
             } else if access.policy().is_none()
                 && loaded.as_ref().is_err_and(|error| !is_missing(error))
@@ -217,8 +217,8 @@ impl ServiceController {
                 setup_error = Some(msg(
                     "无法读取现有目录配置，请检查 config.json 和开放目录。",
                     "Could not read the existing directory configuration; check config.json and the shared folders.",
-                    "Could not read the existing directory configuration; check config.json and the shared folders.",
-                    "Could not read the existing directory configuration; check config.json and the shared folders.",
+                    "既存のディレクトリ設定を読み取れませんでした。config.json と共有フォルダーを確認してください",
+                    "기존 디렉터리 구성을 읽을 수 없습니다. config.json과 공유 폴더를 확인하세요",
                 ));
             }
         }
@@ -279,8 +279,8 @@ impl ServiceController {
         let select_open_dir = msg(
             "请选择开放目录。",
             "Choose a shared folder.",
-            "Choose a shared folder.",
-            "Choose a shared folder.",
+            "共有フォルダーを選択してください",
+            "공유 폴더를 선택하세요",
         );
         if let Some(err) = setup_error
             .as_deref()
@@ -321,7 +321,7 @@ impl ServiceController {
             logs.protect_secret(&secret);
             logs.runtime_entry(
                 "info",
-                &msg("已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration"),
+                &msg("已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "既存の Muse トークンはマルチトークンハッシュストレージに移行されました。既存の接続の再設定は不要です", "기존 Muse 토큰이 다중 토큰 해시 저장소로 업그레이드되었습니다. 기존 연결은 다시 설정할 필요가 없습니다"),
             );
         }
         let mut tunnel = TunnelManager::new(profile.clone());
@@ -333,8 +333,8 @@ impl ServiceController {
             note: msg(
                 "连接已暂停",
                 "Connection paused",
-                "Connection paused",
-                "Connection paused",
+                "接続が一時停止しました",
+                "연결이 일시 중지되었습니다",
             ),
             ..Default::default()
         });
@@ -491,8 +491,8 @@ impl ServiceController {
                 &msgf(
                     "已创建 Muse 专用令牌（{}），明文仅展示一次",
                     "Created the Muse token ({}); the plaintext is shown only once",
-                    "Created the Muse token ({}); the plaintext is shown only once",
-                    "Created the Muse token ({}); the plaintext is shown only once",
+                    "Muse トークンを作成しました（{}）。平文は一度だけ表示されます",
+                    "Muse 토큰을 만들었습니다({}). 평문은 한 번만 표시됩니다",
                     &[&issued.token.token_hint],
                 ),
             );
@@ -503,8 +503,8 @@ impl ServiceController {
             msg(
                 "创建 Muse 专用令牌未完成",
                 "Creating the Muse token did not complete",
-                "Creating the Muse token did not complete",
-                "Creating the Muse token did not complete",
+                "Muse トークンの作成が完了しませんでした",
+                "Muse 토큰 만들기가 완료되지 않았습니다",
             )
         })??;
         self.reset_agent_public_result();
@@ -533,8 +533,8 @@ impl ServiceController {
                 &msgf(
                     "已更新 Muse 专用令牌配置（{}）",
                     "Updated the Muse token configuration ({})",
-                    "Updated the Muse token configuration ({})",
-                    "Updated the Muse token configuration ({})",
+                    "Muse トークンの設定を更新しました（{}）",
+                    "Muse 토큰 구성을 업데이트했습니다({})",
                     &[&view.token_hint],
                 ),
             );
@@ -545,8 +545,8 @@ impl ServiceController {
             msg(
                 "更新 Muse 专用令牌未完成",
                 "Updating the Muse token did not complete",
-                "Updating the Muse token did not complete",
-                "Updating the Muse token did not complete",
+                "Muse トークンの更新が完了しませんでした",
+                "Muse 토큰 업데이트가 완료되지 않았습니다",
             )
         })??;
         if !enabled {
@@ -555,8 +555,8 @@ impl ServiceController {
                 &msg(
                     "Muse 专用令牌已停用",
                     "The Muse token was disabled",
-                    "The Muse token was disabled",
-                    "The Muse token was disabled",
+                    "Muse トークンが無効化されました",
+                    "Muse 토큰이 비활성화되었습니다",
                 ),
             );
             self.connection_switch.abort_token(id, "token disabled");
@@ -588,8 +588,8 @@ impl ServiceController {
                 &msgf(
                     "已轮换 Muse 专用令牌（新标识：{}），旧令牌立即失效",
                     "Rotated the Muse token (new ID: {}); the old token is invalid immediately",
-                    "Rotated the Muse token (new ID: {}); the old token is invalid immediately",
-                    "Rotated the Muse token (new ID: {}); the old token is invalid immediately",
+                    "Muse トークンをローテーションしました（新しい ID: {}）。古いトークンは直ちに無効です",
+                    "Muse 토큰을 교체했습니다(새 ID: {}). 이전 토큰은 즉시 무효합니다",
                     &[&issued.token.token_hint],
                 ),
             );
@@ -600,8 +600,8 @@ impl ServiceController {
             msg(
                 "轮换 Muse 专用令牌未完成",
                 "Rotating the Muse token did not complete",
-                "Rotating the Muse token did not complete",
-                "Rotating the Muse token did not complete",
+                "Muse トークンのローテーションが完了しませんでした",
+                "Muse 토큰 교체가 완료되지 않았습니다",
             )
         })??;
         self.exec.abort_token(
@@ -609,8 +609,8 @@ impl ServiceController {
             &msg(
                 "Muse 专用令牌已轮换",
                 "The Muse token was rotated",
-                "The Muse token was rotated",
-                "The Muse token was rotated",
+                "Muse トークンがローテーションされました",
+                "Muse 토큰이 교체되었습니다",
             ),
         );
         self.connection_switch.abort_token(id, "token rotated");
@@ -632,8 +632,8 @@ impl ServiceController {
                     &msg(
                         "已撤销指定的 Muse 专用令牌",
                         "Revoked the specified Muse token",
-                        "Revoked the specified Muse token",
-                        "Revoked the specified Muse token",
+                        "指定された Muse トークンを取り消しました",
+                        "지정한 Muse 토큰을 취소했습니다",
                     ),
                 );
             }
@@ -644,8 +644,8 @@ impl ServiceController {
             msg(
                 "撤销 Muse 专用令牌未完成",
                 "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
+                "Muse トークンの取り消しが完了しませんでした",
+                "Muse 토큰 취소가 완료되지 않았습니다",
             )
         })??;
         if !removed {
@@ -656,8 +656,8 @@ impl ServiceController {
             &msg(
                 "Muse 专用令牌已撤销",
                 "The Muse token was revoked",
-                "The Muse token was revoked",
-                "The Muse token was revoked",
+                "Muse トークンが取り消されました",
+                "Muse 토큰이 취소되었습니다",
             ),
         );
         self.connection_switch.abort_token(id, "token revoked");
@@ -677,8 +677,8 @@ impl ServiceController {
                 &msg(
                     "已撤销全部 Muse 专用令牌",
                     "Revoked all Muse tokens",
-                    "Revoked all Muse tokens",
-                    "Revoked all Muse tokens",
+                    "すべての Muse トークンを取り消しました",
+                    "모든 Muse 토큰을 취소했습니다",
                 ),
             );
             Ok::<(), String>(())
@@ -688,15 +688,15 @@ impl ServiceController {
             msg(
                 "撤销 Muse 专用令牌未完成",
                 "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
+                "Muse トークンの取り消しが完了しませんでした",
+                "Muse 토큰 취소가 완료되지 않았습니다",
             )
         })??;
         self.exec.abort_all(&msg(
             "Muse 专用令牌已全部撤销",
             "All Muse tokens were revoked",
-            "All Muse tokens were revoked",
-            "All Muse tokens were revoked",
+            "すべての Muse トークンが取り消されました",
+            "모든 Muse 토큰이 취소되었습니다",
         ));
         self.connection_switch.abort_pending("tokens revoked");
         self.after_tokens_cleared_if_empty().await?;
@@ -719,7 +719,7 @@ impl ServiceController {
         if !self.connection_configured() && self.desktop_state().desired_enabled {
             self.toggle(false)
                 .await
-                .map_err(|error| msgf("Muse 专用令牌已撤销，暂停连接时遇到问题：{}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", &[&error]))?;
+                .map_err(|error| msgf("Muse 专用令牌已撤销，暂停连接时遇到问题：{}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", "Muse トークンが取り消されました。接続の一時停止中に問題が発生しました: {}", "Muse 토큰이 취소되었습니다. 연결을 일시 중지하는 동안 문제가 발생했습니다: {}", &[&error]))?;
         }
         Ok(())
     }
@@ -745,15 +745,15 @@ impl ServiceController {
             Some(prev) => crate::profile::msgf(
                 "Muse 名称已同步更新：{} → {}",
                 "The Muse name was updated in sync: {} \u{2192} {}",
-                "The Muse name was updated in sync: {} \u{2192} {}",
-                "The Muse name was updated in sync: {} \u{2192} {}",
+                "Muse 名が同期で更新されました: {} → {}",
+                "Muse 이름이 동기화로 업데이트되었습니다: {} → {}",
                 &[&prev, &current],
             ),
             None => crate::profile::msgf(
                 "Muse 已接入并同步名称：{}",
                 "Muse connected and its name was synced: {}",
-                "Muse connected and its name was synced: {}",
-                "Muse connected and its name was synced: {}",
+                "Muse に接続し、名前が同期されました: {}",
+                "Muse에 연결되었고 이름이 동기화되었습니다: {}",
                 &[&current],
             ),
         };
@@ -794,8 +794,8 @@ impl ServiceController {
             Err(msg(
                 "请先在「设置 → 兼容性」开启旧版 /api 接口",
                 "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
+                "先に「設定 → 互換性」で従来の /api インターフェースを有効にしてください",
+                "먼저 설정 → 호환성에서 기존 /api 인터페이스를 활성화하세요",
             ))
         }
     }
@@ -806,8 +806,8 @@ impl ServiceController {
             return Err(msg(
                 "请先在「设置 → 兼容性」开启旧版 /api 接口",
                 "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
+                "先に「設定 → 互換性」で従来の /api インターフェースを有効にしてください",
+                "먼저 설정 → 호환성에서 기존 /api 인터페이스를 활성화하세요",
             ));
         }
         let api = self.api.clone();
@@ -817,8 +817,8 @@ impl ServiceController {
                 msg(
                     "文件令牌轮换未完成",
                     "Rotating the file token did not complete",
-                    "Rotating the file token did not complete",
-                    "Rotating the file token did not complete",
+                    "ファイルトークンのローテーションが完了しませんでした",
+                    "파일 토큰 교체가 완료되지 않았습니다",
                 )
             })??;
         self.logs.protect_secret(&self.api.token());
@@ -827,8 +827,8 @@ impl ServiceController {
             &msg(
                 "文件令牌已轮换，请在本机更新安全卡片",
                 "The file token was rotated; update the security card on this device",
-                "The file token was rotated; update the security card on this device",
-                "The file token was rotated; update the security card on this device",
+                "ファイルトークンがローテーションされました。このデバイスのセキュリティカードを更新してください",
+                "파일 토큰이 교체되었습니다. 이 기기의 보안 카드를 업데이트하세요",
             ),
         );
         self.status.send_modify(|status| {
@@ -848,8 +848,8 @@ impl ServiceController {
             .ok_or(msg(
                 "请先保存文件授权并创建已启用的 Muse 专用令牌",
                 "Save the file authorization and create an enabled Muse token first",
-                "Save the file authorization and create an enabled Muse token first",
-                "Save the file authorization and create an enabled Muse token first",
+                "先にファイル認可を保存し、有効な Muse トークンを作成してください",
+                "먼저 파일 권한을 저장하고 활성화된 Muse 토큰을 만드세요",
             ))?;
         let token_version = self.access.agent_token_version();
         let (probe_secret, guard) = self.access.begin_health_probe();
@@ -882,8 +882,8 @@ impl ServiceController {
                 lang,
                 "文件权限已变更，请检查后重新保存。",
                 "The file permissions changed; review them and save again.",
-                "The file permissions changed; review them and save again.",
-                "The file permissions changed; review them and save again.",
+                "ファイル権限が変更されました。確認してからもう一度保存してください",
+                "파일 권한이 변경되었습니다. 검토한 뒤 다시 저장하세요",
             ));
         }
         for root in policy.roots.values_mut() {
@@ -899,8 +899,8 @@ impl ServiceController {
                     lang,
                     "切换到磁盘模式前，请确认对所选范围启用全部操作。",
                     "Before switching to disk mode, confirm all operations are enabled for the selected scope.",
-                    "Before switching to disk mode, confirm all operations are enabled for the selected scope.",
-                    "Before switching to disk mode, confirm all operations are enabled for the selected scope.",
+                    "ディスクモードに切り替える前に、選択したスコープで全操作が有効になっていることを確認してください",
+                    "디스크 모드로 전환하기 전에 선택한 범위에서 모든 작업이 활성화되었는지 확인하세요",
                 ));
             }
             if scopes.contains(&GrantScope::Folders) {
@@ -915,8 +915,8 @@ impl ServiceController {
                         lang,
                         "保存文件授权未完成",
                         "Saving the file authorization did not complete",
-                        "Saving the file authorization did not complete",
-                        "Saving the file authorization did not complete",
+                        "ファイル認可の保存が完了しませんでした",
+                        "파일 권한 저장이 완료되지 않았습니다",
                     )
                 })??;
             }
@@ -953,8 +953,8 @@ impl ServiceController {
                 lang,
                 "保存文件授权未完成",
                 "Saving the file authorization did not complete",
-                "Saving the file authorization did not complete",
-                "Saving the file authorization did not complete",
+                "ファイル認可の保存が完了しませんでした",
+                "파일 권한 저장이 완료되지 않았습니다",
             )
         })??;
         self.reset_agent_public_result();
@@ -967,15 +967,15 @@ impl ServiceController {
                 lang,
                 "无法保护凭证目录权限",
                 "Could not protect the credential directory permissions",
-                "Could not protect the credential directory permissions",
-                "Could not protect the credential directory permissions",
+                "資格情報ディレクトリの権限を保護できませんでした",
+                "자격 증명 디렉터리 권한을 보호할 수 없습니다",
             );
             let agent_read_msg = msg_for(
                 lang,
                 "无法安全读取 Agent 令牌，请检查凭证文件和目录权限",
                 "Could not read the Agent token safely; check the credential file and directory permissions",
-                "Could not read the Agent token safely; check the credential file and directory permissions",
-                "Could not read the Agent token safely; check the credential file and directory permissions",
+                "エージェントトークンを安全に読み取れませんでした。資格情報ファイルとディレクトリの権限を確認してください",
+                "에이전트 토큰을 안전하게 읽을 수 없습니다. 자격 증명 파일과 디렉터리 권한을 확인하세요",
             );
             if !matches!(
                 setup_error.as_deref(),
@@ -1006,8 +1006,8 @@ impl ServiceController {
                 msg(
                     "清理索引任务中断",
                     "The index cleanup task was interrupted",
-                    "The index cleanup task was interrupted",
-                    "The index cleanup task was interrupted",
+                    "インデックスクリーンアップタスクが中断されました",
+                    "인덱스 정리 작업이 중단되었습니다",
                 )
             })?;
         match &res {
@@ -1304,8 +1304,8 @@ impl ServiceController {
             msg(
                 "清除日志任务中断",
                 "The log clearing task was interrupted",
-                "The log clearing task was interrupted",
-                "The log clearing task was interrupted",
+                "ログクリアタスクが中断されました",
+                "로그 지우기 작업이 중단되었습니다",
             )
         })?
     }
@@ -1318,8 +1318,8 @@ impl ServiceController {
                 msg(
                     "重新建库任务中断",
                     "The index rebuild task was interrupted",
-                    "The index rebuild task was interrupted",
-                    "The index rebuild task was interrupted",
+                    "インデックス再構築タスクが中断されました",
+                    "인덱스 다시 빌드 작업이 중단되었습니다",
                 )
             })?;
         if let Err(err) = &res {
@@ -1575,8 +1575,8 @@ impl ServiceController {
             return Err(msg(
                 "请先保存文件授权并启用 Muse 文件工具",
                 "Save the file authorization and enable the Muse file tools first",
-                "Save the file authorization and enable the Muse file tools first",
-                "Save the file authorization and enable the Muse file tools first",
+                "先にファイル認可を保存し、Muse ファイルツールを有効にしてください",
+                "먼저 파일 권한을 저장하고 Muse 파일 도구를 활성화하세요",
             ));
         }
         if runtime.api_task.as_ref().is_some_and(|t| t.is_finished())
@@ -1618,8 +1618,8 @@ impl ServiceController {
                 msg(
                     "正在启动文件服务",
                     "Starting the file service",
-                    "Starting the file service",
-                    "Starting the file service",
+                    "ファイルサービスを開始しています",
+                    "파일 서비스를 시작하는 중입니다",
                 ),
                 port,
             );
@@ -1641,16 +1641,16 @@ impl ServiceController {
                         msgf(
                             "端口 {} 被其他进程占用；本应用未取得服务归属",
                             "Port {} is occupied by another process; this app did not obtain service ownership",
-                            "Port {} is occupied by another process; this app did not obtain service ownership",
-                            "Port {} is occupied by another process; this app did not obtain service ownership",
+                            "ポート {} は他のプロセスが使用中です。このアプリはサービスの所有権を取得できませんでした",
+                            "포트 {}은(는) 다른 프로세스가 사용 중입니다. 이 앱이 서비스 소유권을 얻지 못했습니다",
                             &[&port],
                         )
                     } else {
                         msgf(
                             "文件服务无法监听：{}",
                             "The file service could not listen: {}",
-                            "The file service could not listen: {}",
-                            "The file service could not listen: {}",
+                            "ファイルサービスはリッスンできませんでした: {}",
+                            "파일 서비스를 수신 대기할 수 없습니다: {}",
                             &[&e.kind()],
                         )
                     };
@@ -1696,16 +1696,16 @@ impl ServiceController {
                 msg(
                     "内置 API 鉴权健康检查失败；已停止本应用监听",
                     "The built-in API auth health check failed; this app listener was stopped",
-                    "The built-in API auth health check failed; this app listener was stopped",
-                    "The built-in API auth health check failed; this app listener was stopped",
+                    "組み込み API 認証のヘルスチェックに失敗しました。このアプリのリスナーは停止されました",
+                    "내장 API 인증 상태 확인에 실패했습니다. 이 앱 리스너가 중지되었습니다",
                 ),
                 runtime.actual_port,
             );
             return Err(msg(
                 "内置 API 健康检查失败",
                 "The built-in API health check failed",
-                "The built-in API health check failed",
-                "The built-in API health check failed",
+                "組み込み API のヘルスチェックに失敗しました",
+                "내장 API 상태 확인에 실패했습니다",
             ));
         }
         let observed = runtime.tunnel.observe().await;
