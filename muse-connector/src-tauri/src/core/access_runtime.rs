@@ -253,27 +253,33 @@ impl AccessRuntime {
             )
         };
         let (policy, preserve_legacy_read_only, error) = match Self::load_settings(&settings_path) {
-            Ok(settings) => match settings
-                .policy
-                .validate(&protected, development_home.as_deref())
-            {
-                Ok(()) => (
-                    Some(settings.policy),
-                    settings.preserve_legacy_read_only,
-                    None,
-                ),
-                Err(error) => (
-                    None,
-                    false,
-                    Some(crate::profile::msgf(
-                        "文件授权配置需要修复：{}",
-                        "The file authorization configuration needs repair: {}",
-                        "The file authorization configuration needs repair: {}",
-                        "The file authorization configuration needs repair: {}",
-                        &[&error],
-                    )),
-                ),
-            },
+            Ok(mut settings) => {
+                for root in settings.policy.roots.values_mut() {
+                    *root = super::config::normalize_host_home_prefix(root.clone());
+                }
+                match settings
+                    .policy
+                    .validate(&protected, development_home.as_deref())
+                {
+                    Ok(()) => (
+                        Some(settings.policy),
+                        settings.preserve_legacy_read_only,
+                        None,
+                    ),
+                    Err(error) => (
+                        None,
+                        false,
+                        Some(crate::profile::msgf(
+                            "文件授权配置需要修复：{}",
+                            "The file authorization configuration needs repair: {}",
+                            "The file authorization configuration needs repair: {}",
+                            "The file authorization configuration needs repair: {}",
+                            &[&error],
+                        )),
+                    ),
+                }
+            }
+
             Err(error) if error.kind() == io::ErrorKind::NotFound => (None, false, None),
             Err(_) => (
                 None,
@@ -1228,7 +1234,7 @@ impl AccessRuntime {
                 "The folder path is empty",
             ));
         }
-        let target = PathBuf::from(trimmed);
+        let target = super::config::normalize_host_home_prefix(PathBuf::from(trimmed));
         reject_reparse_ancestors(&target).map_err(|_| {
             crate::profile::msg(
                 "该目录包含受限链接，无法打开",
@@ -1237,6 +1243,7 @@ impl AccessRuntime {
                 "This folder contains a restricted link and cannot be opened",
             )
         })?;
+
         let canonical = super::access::canonicalize_direct(&target)
             .filter(|p| p.is_dir())
             .ok_or_else(|| {
@@ -1323,7 +1330,7 @@ impl AccessRuntime {
     ) -> Option<AgentDesktopLocation> {
         let path = match &self.development_home {
             Some(home) => home.join("files"),
-            None => dirs::desktop_dir()?,
+            None => super::config::normalize_host_home_prefix(dirs::desktop_dir()?),
         };
         reject_reparse_ancestors(&path).ok()?;
         let desktop = std::fs::canonicalize(&path)

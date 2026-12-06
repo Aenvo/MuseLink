@@ -213,6 +213,7 @@ impl ServiceController {
             .map(format_io_error);
         let config = loaded.unwrap_or_else(|_| BridgeConfig {
             port: profile.default_port(),
+            exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
             read_only: true,
             roots: Default::default(),
         });
@@ -221,6 +222,7 @@ impl ServiceController {
             token: profile.token_path(),
             audit: profile.home.join("audit.log"),
         };
+        let exec_ceiling = config.exec_concurrency_limit();
         let (api, _) = ApiState::new(
             config,
             loaded_token.unwrap_or_else(|_| token::generate()),
@@ -241,6 +243,7 @@ impl ServiceController {
             });
         }
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
+        exec.set_exec_concurrency_limit(exec_ceiling);
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
         let (remote_approval, remote_approval_err) = RemoteApprovalRuntime::open(
@@ -692,6 +695,9 @@ impl ServiceController {
         {
             return Err("文件权限已变更，请检查后重新保存。".into());
         }
+        for root in policy.roots.values_mut() {
+            *root = crate::core::config::normalize_host_home_prefix(root.clone());
+        }
         self.access.validate(&policy)?;
         if !edit.is_some_and(|edit| edit.enable_all_operations)
             && let Some(saved) = saved.as_ref().filter(|saved| saved.mode != policy.mode)
@@ -725,6 +731,7 @@ impl ServiceController {
         {
             self.configure(BridgeConfig {
                 port: self.api.config_snapshot().port,
+                exec_concurrency_limit: self.api.config_snapshot().exec_concurrency_limit,
                 roots: policy.roots.clone(),
                 read_only: true,
             })
@@ -1757,6 +1764,7 @@ impl ServiceController {
                 };
                 let mut config = BridgeConfig {
                     port: self.api.config_snapshot().port,
+                    exec_concurrency_limit: self.api.config_snapshot().exec_concurrency_limit,
                     roots: policy.roots.clone(),
                     read_only: true,
                 };
@@ -3620,6 +3628,253 @@ mod tests {
         }
         assert!(controller.status().api_up);
         controller.toggle(false).await.unwrap();
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn exec_ceiling_busy_gate_is_global_across_principals() {
+        use crate::core::exec_policy::{ExecMode, ExecRequest};
+        use crate::core::exec_runtime::{ExecJobStatus, ExecSubmitError};
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let mut policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        for alias in ["a", "b"] {
+            let path = home.join("files").join(alias);
+            std::fs::create_dir_all(&path).unwrap();
+            policy.roots.insert(alias.into(), path);
+        }
+        controller.save_file_access(policy).await.unwrap();
+        let issued_a = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let issued_b = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let principal_a = controller
+            .access
+            .principal_by_id(&issued_a.token.id)
+            .unwrap();
+        let principal_b = controller
+            .access
+            .principal_by_id(&issued_b.token.id)
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller.exec.set_exec_concurrency_limit(2);
+        let submit_ping = |principal: &crate::core::agent_tokens::AgentPrincipal, alias: &str| {
+            controller.exec.submit(
+                principal,
+                ExecRequest {
+                    root: alias.into(),
+                    mode: ExecMode::Cmd,
+                    command: Some("ping -n 30 127.0.0.1".into()),
+                    ..Default::default()
+                },
+                controller.access.legacy_requests.read().unwrap(),
+                "test",
+            )
+        };
+        let wait_running = |token_id: &str, job_id: &str| {
+            for _ in 0..40 {
+                if controller
+                    .exec
+                    .get_job_for(token_id, job_id)
+                    .map(|view| view.status == ExecJobStatus::Running)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("job {job_id} did not reach Running");
+        };
+        // First job (principal A) is approved and starts running.
+        let first = submit_ping(&principal_a, "a").unwrap().1;
+        controller
+            .resolve_exec_approval(&first.approval.unwrap().id, ApprovalDecision::AllowOnce)
+            .unwrap();
+        wait_running(&principal_a.token_id, &first.job_id);
+        // Second job (principal B) fills the shared pool.
+        let second = submit_ping(&principal_b, "b").unwrap().1;
+        controller
+            .resolve_exec_approval(&second.approval.unwrap().id, ApprovalDecision::AllowOnce)
+            .unwrap();
+        wait_running(&principal_b.token_id, &second.job_id);
+        // The pool is global: the next submit is Busy, whichever principal asks.
+        assert!(matches!(
+            submit_ping(&principal_a, "a"),
+            Err(ExecSubmitError::Busy)
+        ));
+        assert!(matches!(
+            submit_ping(&principal_b, "b"),
+            Err(ExecSubmitError::Busy)
+        ));
+        // Cancel the two running jobs and wait for them to terminate, so
+        // their processes no longer hold the fixture directory open.
+        controller
+            .exec
+            .cancel_job_for(&principal_a.token_id, &first.job_id);
+        controller
+            .exec
+            .cancel_job_for(&principal_b.token_id, &second.job_id);
+        for (token_id, job_id) in [
+            (&principal_a.token_id, &first.job_id),
+            (&principal_b.token_id, &second.job_id),
+        ] {
+            for _ in 0..40 {
+                if controller
+                    .exec
+                    .get_job_for(token_id, job_id)
+                    .map(|view| view.status.is_terminal())
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        drop(controller);
+        // Windows releases the cancelled jobs' file handles asynchronously;
+        // retry the fixture cleanup briefly instead of racing it.
+        for attempt in 0..20 {
+            match std::fs::remove_dir_all(&home) {
+                Ok(()) => break,
+                Err(_) if attempt < 19 => std::thread::sleep(std::time::Duration::from_millis(250)),
+                Err(err) => panic!("failed to remove fixture dir: {err}"),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn exec_submit_returns_promptly_despite_large_wait_ms() {
+        use crate::core::exec_policy::{ExecMode, ExecRequest};
+        use crate::core::exec_runtime::ExecJobStatus;
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let mut policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        let path = home.join("files").join("a");
+        std::fs::create_dir_all(&path).unwrap();
+        policy.roots.insert("a".into(), path);
+        controller.save_file_access(policy).await.unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let principal = controller.access.principal_by_id(&issued.token.id).unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        let started = std::time::Instant::now();
+        let view = controller
+            .exec
+            .submit(
+                &principal,
+                ExecRequest {
+                    root: "a".into(),
+                    mode: ExecMode::Cmd,
+                    command: Some("ping -n 30 127.0.0.1".into()),
+                    wait_ms: Some(10_000),
+                    ..Default::default()
+                },
+                controller.access.legacy_requests.read().unwrap(),
+                "test",
+            )
+            .unwrap()
+            .1;
+        // The short-wait no longer runs inside submit: an approval-bound job
+        // returns at once instead of burning the full wait_ms on a completion
+        // signal that cannot fire yet. (Before the relocation this took the
+        // full ~10 s, holding a file_jobs permit the whole time.)
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(view.status, ExecJobStatus::AwaitingApproval);
+        // The relocated wait itself still waits: on a job that has not
+        // finished, wait_for_job returns only after roughly the requested
+        // wait, not instantly.
+        let wait_started = std::time::Instant::now();
+        controller
+            .exec
+            .wait_for_job(&principal.token_id, &view.job_id, Some(300));
+        assert!(wait_started.elapsed() >= std::time::Duration::from_millis(250));
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn agent_exec_submit_awaiting_approval_returns_promptly_despite_large_wait_ms() {
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let project = home.join("files/demo-longpoll");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        let agent_key = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap()
+            .secret;
+        controller.set_exec_enabled(true).await.unwrap();
+        let port = controller.toggle(true).await.unwrap().api_port;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // An approval-bound submission with a large wait_ms must return 202
+        // promptly: the relocated wait in agent_exec_submit runs only for
+        // jobs that actually started executing (Running), never for
+        // AwaitingApproval. (Without the sink gate this POST blocks ~10 s.)
+        let started = std::time::Instant::now();
+        let resp = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&agent_key)
+            .json(&json!({
+                "root": "work",
+                "cwd": "demo-longpoll",
+                "mode": "cmd",
+                "command": "start /b cmd /c \"ping -n 30 127.0.0.1 >nul\" & echo longpoll-ok",
+                "wait_ms": 10000
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 202);
+        let submit: Value = resp.json().await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(submit["status"], "awaiting_approval");
+        assert_eq!(controller.snapshot().pending_approvals.len(), 1);
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
     }

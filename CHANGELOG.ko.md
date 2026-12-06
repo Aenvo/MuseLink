@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### 추가됨
+- **로컬 설정 기반 `exec` 동시 실행 상한 지원**([#30](https://github.com/Aenvo/MuseLink/pull/30), 관련 [#28](https://github.com/Aenvo/MuseLink/issues/28), [@andyvandaric](https://github.com/andyvandaric) 기여): 하드코딩되어 있던 4개 동시 실행 제한을 로컬 `config.json`에서 조정 가능한 유계 설정(기본 8, 유효 범위 1–32)으로 변경하고 단기 대기를 파일 작업 슬롯 밖으로 분리해 다중 에이전트 환경에서도 파일 API 지연을 줄였습니다.
+  - `core/config.rs`의 `BridgeConfig`에 `exec_concurrency_limit` 필드를 추가했습니다(로컬 설정 전용으로 `/agent/v1/*`나 원격 승인에서 수정 불가, `1..=32` 클램핑, 무제한 모드 미제공). `core/exec_runtime.rs`는 토큰 전체 전역 집계와 HTTP `429` 응답을 유지합니다.
+  - `agent_exec_submit`의 `wait_ms` 단기 대기를 `file_jobs` 세마포어 밖으로 이동하고 `ExecJobStatus::Running && wait_ms != Some(0)`일 때만 수행하도록 제한해 `AwaitingApproval` 요청이 즉시 `202`를 반환하며 `/read`·`/write`·`/list`를 막지 않습니다.
+
+### 수정 및 개선
+- **사용자 홈 디렉터리가 Junction/심볼릭 링크일 때 Agent 토큰 저장이 차단되던 문제 및 첫 실행 로그 쓰기 오류 수정**([#40](https://github.com/Aenvo/MuseLink/issues/40), [@applemoremore](https://github.com/applemoremore) 제보): Windows 디렉터리 Junction으로 이전된 사용자 프로필이나 Unix 심볼릭 링크 홈 환경에서도 Agent 토큰 생성·저장, 원격 승인 저장소, 인덱스 캐시 정리 및 홈 하위 일반 허용 폴더·바탕 화면 경로 인식이 오탐 차단되지 않도록 수정하고, 첫 실행 시 데이터 폴더 미생성으로 `entity not found`가 발생하던 문제도 함께 해결했습니다.
+  - `core/config.rs`, `profile.rs`, `service.rs`, `core/access_runtime.rs`에서 OS가 반환한 기준 디렉터리(`dirs::home_dir()`, `dirs::data_local_dir()`)만 정규화(일반 Windows 드라이브의 `\\?\` 접두사 제거)하고 허용 폴더 저장·로드 및 바탕 화면 경로 탐색에서도 선두 홈 접두사만 실제 경로로 치환합니다. `.muse-bridge` 자체, 자격 증명 파일 및 홈 하위 폴더의 Junction/심볼릭 링크는 기존과 같이 `reject_reparse_ancestors`와 핸들 검증으로 엄격히 차단합니다.
+  - `core/audit.rs`의 `Audit::append`에서 로그 파일을 열기 전 누락된 상위 디렉터리를 자동 생성하도록 보완(`storage::atomic_write`와 일관)해 Windows 첫 설치 실행 시 `server.log`의 `entity not found` 오류를 제거하고, Junction/심볼릭 링크 및 상위 디렉터리 생성 단위 테스트를 추가했습니다.
+
 ## [v0.5.3] - 2026-12-06
 
 ### 추가됨

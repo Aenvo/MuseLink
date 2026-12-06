@@ -6,6 +6,16 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Added
+- **Configurable local `exec` concurrency ceiling** ([#30](https://github.com/Aenvo/MuseLink/pull/30), closes [#28](https://github.com/Aenvo/MuseLink/issues/28) by [@andyvandaric](https://github.com/andyvandaric)): Replaced the hardcoded 4-job `exec` concurrency cap with a local-only bounded setting in `config.json` (default 8, clamped to 1–32) and moved the short-wait outside the file-job semaphore so multi-agent workloads scale without stalling file endpoints.
+  - Added `exec_concurrency_limit` to `BridgeConfig` in `core/config.rs` (local config only, never exposed via `/agent/v1/*` or remote approval, clamped to `1..=32` with no unbounded mode); `core/exec_runtime.rs` keeps global cross-token accounting and returns HTTP `429` when busy.
+  - Moved the `wait_ms` short-wait in `agent_exec_submit` outside the `file_jobs` permit and gated it on `ExecJobStatus::Running && wait_ms != Some(0)`, so `AwaitingApproval` requests return `202` promptly without queuing `/read`, `/write`, or `/list`.
+
+### Fixed & Improved
+- **Fix Agent token save failure when user home directory is a Junction / symlink & first-launch runtime log error** ([#40](https://github.com/Aenvo/MuseLink/issues/40), reported by [@applemoremore](https://github.com/applemoremore)): Users whose Windows profile folder is migrated via a Directory Junction (or Unix symlinked home) can now create/save Agent tokens, remote approval stores, index caches, and normal authorized folders / desktop lookup under their home without false `reparse` rejections, and fresh Windows installs no longer fail first-boot runtime log writes with `entity not found`.
+  - Canonicalized only the OS-provided base directory (`dirs::home_dir()` / `dirs::data_local_dir()`) in `core/config.rs`, `profile.rs`, `service.rs`, and `core/access_runtime.rs` (stripping standard Windows `\\?\` verbatim disk prefixes), rewriting only the leading home-directory prefix for authorized folders and desktop discovery without ever following links on `.muse-bridge`, credential files, or any subfolder beneath home (still strictly rejected by `reject_reparse_ancestors` and handle checks).
+  - Ensured `Audit::append` in `core/audit.rs` creates missing parent directories before opening log files (matching `storage::atomic_write`), eliminating fresh-install `server.log` `entity not found` errors on Windows, backed by junction/symlink and missing-parent unit tests.
+
 ## [v0.5.3] - 2026-12-06
 
 ### Added
