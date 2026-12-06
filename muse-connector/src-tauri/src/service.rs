@@ -3812,6 +3812,70 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn agent_exec_submit_awaiting_approval_returns_promptly_despite_large_wait_ms() {
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let project = home.join("files/demo-longpoll");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        let agent_key = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap()
+            .secret;
+        controller.set_exec_enabled(true).await.unwrap();
+        let port = controller.toggle(true).await.unwrap().api_port;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // An approval-bound submission with a large wait_ms must return 202
+        // promptly: the relocated wait in agent_exec_submit runs only for
+        // jobs that actually started executing (Running), never for
+        // AwaitingApproval. (Without the sink gate this POST blocks ~10 s.)
+        let started = std::time::Instant::now();
+        let resp = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&agent_key)
+            .json(&json!({
+                "root": "work",
+                "cwd": "demo-longpoll",
+                "mode": "cmd",
+                "command": "start /b cmd /c \"ping -n 30 127.0.0.1 >nul\" & echo longpoll-ok",
+                "wait_ms": 10000
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 202);
+        let submit: Value = resp.json().await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(submit["status"], "awaiting_approval");
+        assert_eq!(controller.snapshot().pending_approvals.len(), 1);
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn tightening_access_only_revokes_affected_jobs() {
         use crate::core::exec_policy::{ExecMode, ExecRequest};
         use crate::core::exec_runtime::ExecJobStatus;

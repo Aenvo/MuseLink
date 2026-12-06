@@ -1948,8 +1948,10 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
         };
         match exec.submit(&principal, exec_req, guard, &client) {
             Ok((code, view)) => {
-                *submitted_job_sink.lock().unwrap() =
-                    Some((principal.token_id.clone(), view.job_id.clone()));
+                if view.status == ExecJobStatus::Running && wait_ms != Some(0) {
+                    *submitted_job_sink.lock().unwrap() =
+                        Some((principal.token_id.clone(), view.job_id.clone()));
+                }
                 let mut response = json_resp(code, &view);
                 response.headers_mut().insert(
                     header::CACHE_CONTROL,
