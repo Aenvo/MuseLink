@@ -1208,6 +1208,14 @@ export const english = {
   "连接地址不变，切换期间连接会短暂中断。": "The connector URL stays the same, with only a brief interruption during the switch.",
   "确认并切换": "Confirm & Switch",
   "HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。": "HTTPS port {0} is unavailable, automatically switched to port {1} to keep running.",
+  "通道": "Tunnel",
+  "索引": "Index",
+  "健康": "Health",
+  "服务": "Service",
+  "内部": "Internal",
+  "选择要导出的日志范围与格式。导出文件会自动附带环境快照（版本、系统、通道、端口与依赖状态）并隐藏令牌。": "Choose the log scope and format to export. Exported files include an environment snapshot (version, OS, tunnel, port, and dependency status) with tokens redacted.",
+  "脱敏本机路径与域名": "Redact local paths and domains",
+  "推荐用于公开反馈，自动隐藏本机绝对路径、公网域名与隧道标识。": "Recommended for public bug reports. Automatically masks local absolute paths, public domains, and tunnel IDs.",
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
@@ -2420,6 +2428,14 @@ export const japanese: Record<keyof typeof english, string> = {
   "连接地址不变，切换期间连接会短暂中断。": "接続 URL は変わりませんが、切替中に一時的な切断が発生します。",
   "确认并切换": "確認して切り替え",
   "HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。": "HTTPS ポート {0} は使用できないため、ポート {1} に自動的に切り替えて実行を続けています。",
+  "通道": "トンネル",
+  "索引": "インデックス",
+  "健康": "ヘルス",
+  "服务": "サービス",
+  "内部": "内部",
+  "选择要导出的日志范围与格式。导出文件会自动附带环境快照（版本、系统、通道、端口与依赖状态）并隐藏令牌。": "エクスポートするログの範囲と形式を選択します。出力ファイルには環境スナップショット（バージョン・OS・トンネル・ポート・依存状態）が自動付与され、トークンは伏せ字化されます。",
+  "脱敏本机路径与域名": "ローカルパスとドメインを伏せ字化",
+  "推荐用于公开反馈，自动隐藏本机绝对路径、公网域名与隧道标识。": "公開での不具合報告に推奨。ローカル絶対パス・公開ドメイン・トンネル ID を自動で隠します。",
 };
 
 export const korean: Record<keyof typeof english, string> = {
@@ -3632,4 +3648,12 @@ export const korean: Record<keyof typeof english, string> = {
   "连接地址不变，切换期间连接会短暂中断。": "연결 주소는 그대로 유지되며 전환 중 잠시만 끊어집니다.",
   "确认并切换": "확인 및 전환",
   "HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。": "HTTPS 포트 {0}을(를) 사용할 수 없어 포트 {1}(으)로 자동 전환하여 계속 실행 중입니다。",
+  "通道": "터널",
+  "索引": "인덱스",
+  "健康": "상태",
+  "服务": "서비스",
+  "内部": "내부",
+  "选择要导出的日志范围与格式。导出文件会自动附带环境快照（版本、系统、通道、端口与依赖状态）并隐藏令牌。": "내보낼 로그 범위와 형식을 선택하세요. 내보낸 파일에는 환경 스냅샷(버전, OS, 터널, 포트, 의존성 상태)이 자동 포함되며 토큰은 마스킹됩니다.",
+  "脱敏本机路径与域名": "로컬 경로 및 도메인 마스킹",
+  "推荐用于公开反馈，自动隐藏本机绝对路径、公网域名与隧道标识。": "공개 버그 제보 시 권장합니다. 로컬 절대 경로, 공개 도메인 및 터널 ID를 자동으로 숨깁니다.",
 };

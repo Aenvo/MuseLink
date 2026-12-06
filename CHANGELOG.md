@@ -7,11 +7,18 @@
 ## [Unreleased]
 
 ### 新增功能
+- **Tailscale HTTPS 端口冲突自动重定位**（[#34](https://github.com/Aenvo/MuseLink/pull/34)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：启动 Tailscale Funnel / Serve 时若配置的 HTTPS 端口已被其他服务占用，自动探测并切换到可用候选端口运行，同时在连接页、引导页与 `/agent/v1/connection` 清晰展示实际生效端口与原端口提示，不静默篡改用户持久化的端口配置。
+  - Funnel 按已配置端口优先、随后依次回退 `8443` / `443` / `10000`；Serve 从已配置端口起连续探测最多 10 个候选端口（自由配置的 `443` 正常保留，回退探测自动避开 `443`）；经 `POST /agent/v1/connection/switch-request` 本机确认的切换严格锁定已确认端口，冲突时直接报错不漂移。
+  - 仅在运行时 `TunnelStatus` / `TunnelObservation` 发布 `effective_https_port` 与 `relocated_from`（不改写 `desktop-state.json`），并经 `reconcile_tunnel` 在后台巡检周期持续保留，前端统一按四语渲染单条提示。
 - **支持本机配置命令执行并发上限**（[#30](https://github.com/Aenvo/MuseLink/pull/30)，关联 [#28](https://github.com/Aenvo/MuseLink/issues/28)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：`exec` 全局并发上限由硬编码 4 调整为可在本地 `config.json` 配置的有界参数（默认 8、有效范围 1–32），并将短等待移出文件读写槽位，提升多 Agent 并行场景下的吞吐且不阻塞文件接口。
   - 在 `core/config.rs` 的 `BridgeConfig` 新增 `exec_concurrency_limit` 字段（仅限本机配置文件读写，绝不经 `/agent/v1/*` 或远程审批修改，越界值钳位至 `1..=32`、无不限并发模式）；`core/exec_runtime.rs` 维持跨令牌全局计数，超限时仍返回 HTTP `429`。
   - 将 `agent_exec_submit` 中的 `wait_ms` 短等待移至 `file_jobs` 信号量外且仅在 `ExecJobStatus::Running && wait_ms != Some(0)` 时触发，确保 `AwaitingApproval` 立即返回 `202` 且不阻塞 `/read`、`/write` 与 `/list`。
 
 ### 问题修复与体验优化
+- **日志与排障能力 P2 升级：审计错误原因透出、红黄风险分层、排障包导出增强与 Everything 降级诊断**：请求失败时审计记录与 `GET /agent/v1/logs` 现附带脱敏后的具体错误摘要；日志页按红黄风险分层着色并展示运行日志分类标签；导出日志自动附带环境快照头并提供默认开启的「脱敏本机路径与域名」开关；Windows Everything 启动或 NTFS 模式异常不再静默吞错。
+  - `core/audit.rs` / `core/api.rs` 为 `AuditEntry` 增加可选 `error` 字段（`code >= 400` 时提取并脱敏响应 `error`，截断 ≤ 160 字符，同时透出至 `GET /agent/v1/logs` 与前端列表/详情弹窗）。
+  - `src/pages/logs.tsx` 复用 `Badge` 的 `danger`（`error` / `5xx` / `401` / `403`）与 `warning`（`warning` / 其余 `4xx`）变体并展示运行日志 `category` 标签；`src/components/log-export-dialog.tsx` 与 `src-tauri/src/lib.rs` 在 JSONL/CSV 导出首部自动写入环境快照（版本/OS/架构/安装形态/通道/端口/依赖/索引状态），支持按需脱敏本机路径、URL、`*.ts.net`、自定义域名与隧道 ID。
+  - `core/everything.rs` 接入 `RuntimeLogCategory::Index` 节流告警（60 秒去重），在目录准备失败、托管实例/NTFS 进程异常退出或启动失败、卷索引校验未就绪时记录脱敏 OS 错误码而非静默 `.ok()` 降级。
 - **修复用户主目录为 Junction / 符号链接时无法保存 Agent 令牌及首次启动日志写入失败的问题**（[#40](https://github.com/Aenvo/MuseLink/issues/40)，感谢 [@applemoremore](https://github.com/applemoremore) 反馈）：当 Windows 用户主目录经 Directory Junction 迁移（或 Unix 主目录经符号链接挂载）时，不再误拦新建/保存 Agent 令牌、远程审批配置、索引缓存清理以及主目录下的常规授权目录与桌面路径识别，同时修复首次启动尚未创建数据目录时运行日志报错 `entity not found` 的问题。
   - 在 `core/config.rs`、`profile.rs`、`service.rs` 与 `core/access_runtime.rs` 中仅对操作系统返回的主目录/本地数据目录基准（`dirs::home_dir()`、`dirs::data_local_dir()`）做规范化并剥离常规 Windows 盘符 `\\?\` 前缀，且保存/加载主目录下的授权目录及识别桌面路径时仅改写匹配的主目录前缀，绝不跟随 `.muse-bridge` 自身、其内凭证文件或主目录下任意子文件夹的 Junction/符号链接（仍由 `reject_reparse_ancestors` 与底层句柄检查严格拦截）。
   - 在 `core/audit.rs` 的 `Audit::append` 写入前自动确保父目录存在（与 `storage::atomic_write` 一致），消除 Windows 首次安装启动时 `server.log` 报 `entity not found` 的现象，并补齐 Windows Junction 与目录自动创建的单元测试。

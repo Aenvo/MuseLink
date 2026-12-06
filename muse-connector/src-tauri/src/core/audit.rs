@@ -14,6 +14,7 @@ pub(crate) const MAX_AGENT_LOGS_LIMIT: usize = 50;
 pub(crate) const MAX_AGENT_LOGS_BYTES: usize = 32 * 1024;
 const MAX_DIAGNOSTIC_PATH_CHARS: usize = 240;
 const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 320;
+pub(crate) const MAX_AUDIT_ERROR_CHARS: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +110,8 @@ pub struct AuditEntry {
     pub token_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct LogRecord {
@@ -606,6 +609,88 @@ pub(crate) fn sanitize_diagnostic_text(
     truncate_chars(&step4, max_chars)
 }
 
+pub(crate) fn sanitize_audit_error(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let single_line: String = trimmed
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (clean, _) = sanitize_diagnostic_text(&collapsed, true, MAX_AUDIT_ERROR_CHARS);
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn is_domain_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')
+}
+
+fn redact_tunnel_domains(text: &str) -> String {
+    let mut current = text.to_owned();
+    for suffix in [".ts.net", ".trycloudflare.com"] {
+        let mut out = String::with_capacity(current.len());
+        let bytes = current.as_bytes();
+        let mut cursor = 0;
+        while let Some(rel) = current[cursor..].find(suffix) {
+            let suffix_start = cursor + rel;
+            let mut host_start = suffix_start;
+            while host_start > cursor && is_domain_byte(bytes[host_start - 1]) {
+                host_start -= 1;
+            }
+            let suffix_end = suffix_start + suffix.len();
+            let valid_after =
+                suffix_end == bytes.len() || !bytes[suffix_end].is_ascii_alphanumeric();
+            if host_start < suffix_start && valid_after {
+                out.push_str(&current[cursor..host_start]);
+                out.push_str("[domain]");
+                let mut end = suffix_end;
+                if end < bytes.len() && bytes[end] == b':' {
+                    let port_len = bytes[end + 1..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                    if port_len > 0 {
+                        end += 1 + port_len;
+                    }
+                }
+                cursor = end;
+            } else {
+                out.push_str(&current[cursor..suffix_end]);
+                cursor = suffix_end;
+            }
+        }
+        out.push_str(&current[cursor..]);
+        current = out;
+    }
+    current
+}
+
+/// Redact private host paths, public URLs, tunnel domains, and configured
+/// private identifiers for troubleshooting exports intended for public sharing.
+/// Preserves loopback diagnostics (`127.0.0.1:<port>`) and structured error codes.
+pub(crate) fn redact_export_private(text: &str, private_literals: &[String]) -> String {
+    let mut result = redact_agent_tokens(text);
+    let mut literals: Vec<String> = private_literals
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| s.len() >= 4)
+        .collect();
+    literals.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    literals.dedup();
+    for literal in &literals {
+        result = result.replace(literal, "[redacted]");
+        let json_escaped = literal.replace('\\', r"\\");
+        if json_escaped != *literal {
+            result = result.replace(&json_escaped, "[redacted]");
+        }
+    }
+    let step1 = redact_urls(&result);
+    let step2 = redact_tunnel_domains(&step1);
+    redact_host_paths(&step2)
+}
+
 fn sanitize_actor_kind(raw: &str) -> Option<&'static str> {
     if raw.starts_with("desktop:") {
         Some("desktop")
@@ -698,6 +783,19 @@ pub(crate) fn query_agent_logs(
                 && let Some(actor_kind) = sanitize_actor_kind(actor)
             {
                 item["actor_kind"] = json!(actor_kind);
+            }
+            if let Some(error) = obj
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let redacted = audit.redact_text(error);
+                let (clean, was_trunc) =
+                    sanitize_diagnostic_text(&redacted, true, MAX_AUDIT_ERROR_CHARS);
+                field_truncated |= was_trunc;
+                if !clean.is_empty() {
+                    item["error"] = json!(clean);
+                }
             }
             candidates.push((ts, 0, rec.seq, item, field_truncated));
         }
@@ -947,5 +1045,38 @@ mod tests {
         assert!(batch.entries[0].persisted);
         assert!(path.is_file());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sanitize_audit_error_and_export_redaction_mask_private_details() {
+        let token = format!("mfa_{}", crate::core::token::generate());
+        let err = sanitize_audit_error(&format!(
+            "failed reading C:\\Users\\Alice\\secret.txt via https://pc.tail123.ts.net/x ({token})\nline2"
+        ))
+        .unwrap();
+        assert!(!err.contains("Alice"));
+        assert!(!err.contains("tail123.ts.net"));
+        assert!(!err.contains(&token));
+        assert!(err.contains("[path]"));
+        assert!(err.contains("[url]"));
+        assert!(err.contains("[已隐藏令牌]"));
+        assert!(!err.contains('\n'));
+        assert!(sanitize_audit_error("   ").is_none());
+
+        let exported = redact_export_private(
+            &format!(
+                "{{\"message\":\"connect 127.0.0.1:18790 failed for https://my-box.tail99.ts.net:8443 and my-box.tail99.ts.net and C:\\\\Users\\\\Alice\\\\.muse-bridge and custom.example.com ({token})\"}}"
+            ),
+            &[
+                "custom.example.com".to_string(),
+                r"C:\Users\Alice\.muse-bridge".to_string(),
+            ],
+        );
+        assert!(exported.contains("127.0.0.1:18790"));
+        assert!(!exported.contains("Alice"));
+        assert!(!exported.contains("my-box.tail99.ts.net"));
+        assert!(!exported.contains("custom.example.com"));
+        assert!(!exported.contains(&token));
+        assert!(serde_json::from_str::<Value>(&exported).is_ok());
     }
 }

@@ -254,6 +254,7 @@ impl ServiceController {
         api.attach_remote_approval(remote_approval.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         api.attach_runtime_logs(logs.clone());
+        access.attach_runtime_logs(logs.clone());
         if let Some(err) = setup_error
             .as_deref()
             .filter(|msg| !(fresh_setup && *msg == "请选择开放目录。"))
@@ -950,6 +951,7 @@ impl ServiceController {
                         &view.token_hint,
                     )),
                     actor: Some("desktop:local".into()),
+                    error: Some("switch_denied".into()),
                 });
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,
@@ -986,6 +988,7 @@ impl ServiceController {
                     token_id: Some(token_id),
                     token_name: Some(token_label),
                     actor: Some("desktop:local".into()),
+                    error: None,
                 });
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,

@@ -510,6 +510,7 @@ async fn export_logs(
     default_name: String,
     format: String,
     content: String,
+    redact_private: Option<bool>,
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<Option<String>, String> {
@@ -538,9 +539,19 @@ async fn export_logs(
         format!("{clean_name}.{ext}")
     };
     let language = state.desktop_state().language;
-    let redacted = state
+    let redact_private = redact_private.unwrap_or(true);
+    let token_redacted = state
         .logs
         .redact_text(&state.api.audit().redact_text(&content));
+    let snapshot = state.snapshot();
+    let install_kind = updater::install_kind(&state.profile).as_str();
+    let final_content = prepare_export_payload(
+        &snapshot,
+        install_kind,
+        ext,
+        &token_redacted,
+        redact_private,
+    );
     tauri::async_runtime::spawn_blocking(move || {
         let picked = app
             .dialog()
@@ -563,12 +574,163 @@ async fn export_logs(
         if path.extension().is_none() {
             path.set_extension(ext);
         }
-        std::fs::write(&path, redacted.as_bytes())
+        std::fs::write(&path, final_content.as_bytes())
             .map_err(|_| "写入导出文件失败，请检查目标目录权限".to_string())?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
     .map_err(|_| "导出日志任务未完成".to_string())?
+}
+
+fn collect_export_private_literals(snapshot: &service::Snapshot) -> Vec<String> {
+    let mut literals = Vec::new();
+    if let Some(url) = &snapshot.status.url {
+        literals.push(url.clone());
+    }
+    if !snapshot.desktop.provider.hostname.trim().is_empty() {
+        literals.push(snapshot.desktop.provider.hostname.clone());
+    }
+    if !snapshot.desktop.provider.tunnel_id.trim().is_empty() {
+        literals.push(snapshot.desktop.provider.tunnel_id.clone());
+    }
+    if let Some(saved) = &snapshot.desktop.saved_cloudflare {
+        if !saved.hostname.trim().is_empty() {
+            literals.push(saved.hostname.clone());
+        }
+        if !saved.tunnel_id.trim().is_empty() {
+            literals.push(saved.tunnel_id.clone());
+        }
+    }
+    if !snapshot.home.trim().is_empty() {
+        literals.push(snapshot.home.clone());
+    }
+    if let Some(policy) = &snapshot.file_access {
+        for path in policy.roots.values() {
+            literals.push(path.to_string_lossy().into_owned());
+        }
+    }
+    literals
+}
+
+fn csv_escape_cell(value: &str) -> String {
+    if value.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
+fn prepare_export_payload(
+    snapshot: &service::Snapshot,
+    install_kind: &str,
+    format: &str,
+    token_redacted_content: &str,
+    redact_private: bool,
+) -> String {
+    let body = if redact_private {
+        let literals = collect_export_private_literals(snapshot);
+        core::audit::redact_export_private(token_redacted_content, &literals)
+    } else {
+        token_redacted_content.to_owned()
+    };
+    let configured_https_port =
+        if snapshot.desktop.provider.kind == profile::ProviderKind::CloudflareNamed {
+            None
+        } else {
+            Some(snapshot.desktop.provider.effective_https_port())
+        };
+    let exposure = match snapshot.desktop.provider.kind {
+        profile::ProviderKind::TailscaleServe => "tailnet",
+        profile::ProviderKind::Tailscale | profile::ProviderKind::CloudflareNamed => "public",
+    };
+    let index_state = serde_json::to_value(&snapshot.index_status)
+        .ok()
+        .and_then(|v| v.get("state").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into());
+    let exported_at = core::audit::now_iso();
+    let env_snapshot = json!({
+        "kind": "environment",
+        "ts": exported_at,
+        "version": snapshot.version,
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "install_kind": install_kind,
+        "profile": snapshot.profile,
+        "provider": snapshot.desktop.provider.kind,
+        "exposure": exposure,
+        "configured_https_port": configured_https_port,
+        "effective_https_port": snapshot.status.effective_https_port,
+        "relocated_from": snapshot.status.relocated_from,
+        "api_port": snapshot.status.api_port,
+        "health": snapshot.status.health,
+        "api_up": snapshot.status.api_up,
+        "funnel_up": snapshot.status.funnel_up,
+        "dependencies": snapshot.dependencies,
+        "index_state": index_state,
+        "ntfs_search_service": snapshot.ntfs_search_service,
+        "exec_enabled": snapshot.exec_enabled,
+        "remote_approval_enabled": snapshot.remote_approval.enabled,
+        "redacted_private": redact_private,
+    });
+    if format == "jsonl" {
+        let header_line = serde_json::to_string(&env_snapshot).unwrap_or_default();
+        if body.is_empty() {
+            format!("{header_line}\n")
+        } else {
+            format!("{header_line}\n{body}")
+        }
+    } else {
+        let port_label = snapshot
+            .status
+            .effective_https_port
+            .or(configured_https_port)
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "none".into());
+        let tailscale_ready = snapshot
+            .dependencies
+            .get("tailscale")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let cloudflared_ready = snapshot
+            .dependencies
+            .get("cloudflared")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let summary = format!(
+            "version={} os={}/{} install={} provider={:?} exposure={} https_port={} api_port={} health={:?} tailscale={} cloudflared={} index={} redacted={}",
+            snapshot.version,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            install_kind,
+            snapshot.desktop.provider.kind,
+            exposure,
+            port_label,
+            snapshot.status.api_port,
+            snapshot.status.health,
+            tailscale_ready,
+            cloudflared_ready,
+            index_state,
+            redact_private,
+        );
+        // Align with the 14 CSV columns produced by log-export-dialog.tsx:
+        // ts,kind,category,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted
+        let env_row = format!(
+            "{},environment,service,,,info,,,,,,{},,true",
+            csv_escape_cell(&exported_at),
+            csv_escape_cell(&summary),
+        );
+        let (bom, rest) = match body.strip_prefix('\u{feff}') {
+            Some(stripped) => ("\u{feff}", stripped),
+            None => ("", body.as_str()),
+        };
+        if let Some((first_line, tail)) = rest.split_once("\r\n") {
+            format!("{bom}{first_line}\r\n{env_row}\r\n{tail}")
+        } else if let Some((first_line, tail)) = rest.split_once('\n') {
+            format!("{bom}{first_line}\n{env_row}\n{tail}")
+        } else {
+            format!("{bom}{env_row}\r\n{rest}")
+        }
+    }
 }
 #[tauri::command]
 async fn check_legacy(state: tauri::State<'_, Services>) -> Result<legacy::LegacyState, String> {
@@ -1019,6 +1181,55 @@ mod updater_tests {
     fn public_tls_client_constructs_without_first_checking_updates() {
         assert!(public_http_client().is_ok());
         assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+
+    #[test]
+    fn export_payload_prepends_environment_snapshot_and_honors_private_redaction() {
+        let home = std::env::temp_dir().join(format!("muse-export-{}", core::token::generate()));
+        std::fs::create_dir_all(&home).unwrap();
+        let profile = RuntimeProfile {
+            kind: profile::ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let controller = ServiceController::open(profile);
+        let mut snapshot = controller.snapshot();
+        snapshot.desktop.provider.hostname = "secret.example.com".into();
+        snapshot.desktop.provider.tunnel_id = "cf-tunnel-secret-999".into();
+
+        let sample_jsonl = format!(
+            "{{\"ts\":\"2026-12-06T12:00:00Z\",\"level\":\"error\",\"category\":\"health\",\"message\":\"probe 127.0.0.1:18790 failed for https://my-pc.tail99.ts.net and secret.example.com at {}\"}}\n",
+            home.to_string_lossy().replace('\\', r"\\")
+        );
+        let out_redacted =
+            prepare_export_payload(&snapshot, "installed", "jsonl", &sample_jsonl, true);
+        let lines: Vec<&str> = out_redacted.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let header: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(header["kind"], "environment");
+        assert_eq!(header["install_kind"], "installed");
+        assert_eq!(header["redacted_private"], true);
+        let row: Value = serde_json::from_str(lines[1]).unwrap();
+        let msg = row["message"].as_str().unwrap();
+        assert!(msg.contains("127.0.0.1:18790"));
+        assert!(!msg.contains("secret.example.com"));
+        assert!(!msg.contains("my-pc.tail99.ts.net"));
+        assert!(!msg.contains("muse-export-"));
+
+        let out_raw = prepare_export_payload(&snapshot, "installed", "jsonl", &sample_jsonl, false);
+        assert!(out_raw.contains("secret.example.com"));
+
+        let sample_csv = "\u{feff}ts,kind,category,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted\r\n2026-12-06T12:00:00Z,runtime,health,,,error,,,,,,failed secret.example.com,,true\r\n";
+        let csv_out = prepare_export_payload(&snapshot, "portable", "csv", sample_csv, true);
+        assert!(csv_out.starts_with('\u{feff}'));
+        let csv_lines: Vec<&str> = csv_out.trim_start_matches('\u{feff}').lines().collect();
+        assert_eq!(csv_lines.len(), 3);
+        assert!(csv_lines[1].contains(",environment,service,"));
+        assert!(csv_lines[1].contains("install=portable"));
+        assert!(!csv_lines[2].contains("secret.example.com"));
+
+        drop(controller);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

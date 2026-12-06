@@ -152,6 +152,15 @@ impl AccessRuntime {
         &self.index_home
     }
 
+    pub(crate) fn attach_runtime_logs(&self, logs: Arc<super::audit::Audit>) {
+        #[cfg(windows)]
+        if let Some(everything) = &self.everything {
+            everything.attach_runtime_logs(logs);
+        }
+        #[cfg(not(windows))]
+        let _ = logs;
+    }
+
     #[cfg(all(test, windows))]
     pub(super) fn with_test_engine(
         profile: &RuntimeProfile,

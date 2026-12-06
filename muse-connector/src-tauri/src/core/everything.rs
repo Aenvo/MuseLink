@@ -9,9 +9,11 @@ use std::io::{Error, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use super::audit::{Audit, RuntimeLogCategory, sanitize_diagnostic_text};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024;
@@ -19,12 +21,14 @@ const QUERY_BUDGET: Duration = Duration::from_millis(900);
 const MAX_MANAGED_INSTANCES: usize = 3;
 const CANDIDATE_PAGE: usize = 256;
 const MANAGED_CANDIDATE_LIMIT: usize = 2048;
+const DEGRADED_LOG_COOLDOWN: Duration = Duration::from_secs(60);
 
 pub(super) struct Everything {
     binaries: PathBuf,
     state: PathBuf,
     reuse_existing: bool,
     processes: Mutex<Processes>,
+    logs: OnceLock<Arc<Audit>>,
 }
 
 #[derive(Default)]
@@ -33,6 +37,7 @@ struct Processes {
     ntfs: Option<Instance>,
     retry_ntfs_at: Option<Instant>,
     retry_existing_at: Option<Instant>,
+    last_log: Option<(String, Instant)>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -88,7 +93,30 @@ impl Everything {
             state,
             reuse_existing,
             processes: Mutex::new(Processes::default()),
+            logs: OnceLock::new(),
         })
+    }
+
+    pub(super) fn attach_runtime_logs(&self, logs: Arc<Audit>) {
+        let _ = self.logs.set(logs);
+    }
+
+    fn log_degraded(&self, state: &mut Processes, detail: &str) {
+        let Some(logs) = self.logs.get() else {
+            return;
+        };
+        let (clean, _) = sanitize_diagnostic_text(detail, true, 240);
+        if clean.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if state.last_log.as_ref().is_some_and(|(prev, at)| {
+            prev == &clean && now.duration_since(*at) < DEGRADED_LOG_COOLDOWN
+        }) {
+            return;
+        }
+        state.last_log = Some((clean.clone(), now));
+        logs.runtime_event(RuntimeLogCategory::Index, "warning", &clean);
     }
 
     pub(super) fn query(
@@ -101,8 +129,17 @@ impl Everything {
         if roots.is_empty() || roots.len() > 32 || cancel.load(Ordering::Acquire) {
             return None;
         }
-        std::fs::create_dir_all(&self.state).ok()?;
         let mut state = self.processes.lock().ok()?;
+        if let Err(err) = std::fs::create_dir_all(&self.state) {
+            self.log_degraded(
+                &mut state,
+                &format!(
+                    "Everything 索引目录准备失败，已降级目录扫描：{}",
+                    format_io_error(&err)
+                ),
+            );
+            return None;
+        }
         let deadline = Instant::now() + QUERY_BUDGET;
         if let Some(result) =
             self.query_ntfs(&mut state, roots, authorized_roots, name, cancel, deadline)
@@ -170,13 +207,44 @@ impl Everything {
             .iter()
             .position(|instance| instance.roots == roots);
         let mut instance = found.and_then(|at| state.instances.remove(at));
-        if instance
-            .as_mut()
-            .is_some_and(|entry| !matches!(entry.child.try_wait(), Ok(None)))
-        {
-            instance = None;
+        if let Some(entry) = instance.as_mut() {
+            match entry.child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    self.log_degraded(
+                        state,
+                        &format!("托管 Everything 索引进程已意外退出（{status}），正在重建实例"),
+                    );
+                    instance = None;
+                }
+                Err(err) => {
+                    self.log_degraded(
+                        state,
+                        &format!(
+                            "检查托管 Everything 进程状态失败（{}），正在重建实例",
+                            format_io_error(&err)
+                        ),
+                    );
+                    instance = None;
+                }
+            }
         }
-        let instance = instance.or_else(|| self.start(roots, Vec::new()).ok())?;
+        let instance = match instance {
+            Some(existing) => existing,
+            None => match self.start(roots, Vec::new()) {
+                Ok(started) => started,
+                Err(err) => {
+                    self.log_degraded(
+                        state,
+                        &format!(
+                            "托管 Everything 启动失败，已降级目录扫描：{}",
+                            format_io_error(&err)
+                        ),
+                    );
+                    return None;
+                }
+            },
+        };
         let name = instance.name.clone();
         state.instances.push_back(instance);
         if state.instances.len() > MAX_MANAGED_INSTANCES {
@@ -237,17 +305,36 @@ impl Everything {
             state.ntfs = None;
             return None;
         }
-        if state.ntfs.as_mut().is_some_and(|instance| {
-            instance.roots != authorized_roots
-                || instance.volumes != volumes
-                || !matches!(instance.child.try_wait(), Ok(None))
-        }) {
-            state.ntfs = None;
+        if let Some(instance) = state.ntfs.as_mut() {
+            let scope_changed = instance.roots != authorized_roots || instance.volumes != volumes;
+            let exited = match instance.child.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(format!("{status}")),
+                Err(err) => Some(format_io_error(&err)),
+            };
+            if let Some(reason) = exited {
+                self.log_degraded(
+                    state,
+                    &format!("Everything NTFS 索引进程已意外退出（{reason}），将尝试重建"),
+                );
+                state.ntfs = None;
+            } else if scope_changed {
+                state.ntfs = None;
+            }
         }
         if state.ntfs.is_none() {
             match self.start(authorized_roots, volumes) {
                 Ok(instance) => state.ntfs = Some(instance),
-                Err(_) => state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30)),
+                Err(err) => {
+                    self.log_degraded(
+                        state,
+                        &format!(
+                            "Everything NTFS 模式启动失败，已降级常规索引：{}",
+                            format_io_error(&err)
+                        ),
+                    );
+                    state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30));
+                }
             }
         }
         state.ntfs.as_mut()
@@ -292,8 +379,16 @@ impl Everything {
                 _ if cancel.load(Ordering::Acquire) => return None,
                 _ => {
                     // A loaded database alone does not prove the service could index each volume.
+                    let verified = instance.verified_volumes;
+                    let total = instance.volumes.len();
                     state.ntfs = None;
                     state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30));
+                    self.log_degraded(
+                        state,
+                        &format!(
+                            "Everything NTFS 卷索引校验未就绪（已验证 {verified}/{total} 卷），已临时降级常规索引"
+                        ),
+                    );
                     return None;
                 }
             }
@@ -858,5 +953,62 @@ mod tests {
                 .unwrap()
                 .any(|entry| { entry.unwrap().path().join("Everything.db").is_file() })
         );
+    }
+
+    #[test]
+    fn managed_start_failure_logs_sanitized_index_warning_and_throttles_duplicates() {
+        let dir = std::env::temp_dir().join(format!(
+            "muse-everything-diag-{}",
+            super::super::token::generate()
+        ));
+        let bin = dir.join("bin");
+        let state_dir = dir.join("state");
+        let scope = dir.join("scope");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&scope).unwrap();
+        // Non-executable placeholder binaries trigger a real spawn failure on Windows.
+        std::fs::write(bin.join("Everything.exe"), b"not-a-pe-binary").unwrap();
+        std::fs::write(bin.join("es.exe"), b"not-a-pe-binary").unwrap();
+
+        let logs = Arc::new(Audit::runtime(dir.join("server.log")));
+        let everything = Everything::new(bin, state_dir, false).unwrap();
+        everything.attach_runtime_logs(logs.clone());
+
+        let cancel = AtomicBool::new(false);
+        assert!(
+            everything
+                .query(&[scope.clone()], &[scope.clone()], "demo", &cancel)
+                .is_none()
+        );
+        // Second immediate call hits the duplicate cooldown and must not spam server.log.
+        assert!(
+            everything
+                .query(&[scope.clone()], &[scope], "demo", &cancel)
+                .is_none()
+        );
+
+        let batch = logs.recent(None, 20);
+        assert_eq!(batch.entries.len(), 1);
+        let obj: serde_json::Value = serde_json::from_str(&batch.entries[0].text).unwrap();
+        assert_eq!(obj["category"], "index");
+        assert_eq!(obj["level"], "warning");
+        let msg = obj["message"].as_str().unwrap();
+        assert!(
+            msg.contains("托管 Everything 启动失败"),
+            "unexpected: {msg}"
+        );
+        assert!(
+            !msg.contains("muse-everything-diag"),
+            "must not leak host path: {msg}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn format_io_error(err: &Error) -> String {
+    match err.raw_os_error() {
+        Some(code) => format!("{:?} (os={code})", err.kind()),
+        None => format!("{:?}", err.kind()),
     }
 }

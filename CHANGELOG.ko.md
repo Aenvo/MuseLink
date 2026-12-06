@@ -7,11 +7,18 @@
 ## [Unreleased]
 
 ### 추가됨
+- **Tailscale HTTPS 포트 충돌 시 자동 재배치 지원**([#34](https://github.com/Aenvo/MuseLink/pull/34), [@andyvandaric](https://github.com/andyvandaric) 기여): Tailscale Funnel / Serve 시작 시 설정된 HTTPS 포트가 다른 서비스에 의해 사용 중이면 사용 가능한 후보 포트로 자동 전환해 계속 실행하며, 연결 화면·설정 안내·`/agent/v1/connection`에 실제 바인딩 포트와 기존 포트 안내를 표시하고 저장된 포트 설정은 덮어쓰지 않습니다.
+  - Funnel은 설정 포트를 우선 시도한 뒤 `8443` / `443` / `10000` 순으로 폴백하고, Serve는 설정 포트부터 최대 10개 후보를 오름차순 탐색합니다(비어 있는 명시적 `443`은 유지하고 폴백 시 `443` 회피). `POST /agent/v1/connection/switch-request`로 로컬 확인된 전환은 확인 포트를 고정하며 충돌 시 임의 변경 대신 오류를 반환합니다.
+  - `TunnelStatus` / `TunnelObservation`에 런타임 전용 `effective_https_port`와 `relocated_from`만 게시하며(`desktop-state.json` 미수정), `reconcile_tunnel` 주기 점검에서도 메타데이터를 유지하고 UI에 4개 언어 배너를 1회만 렌더링합니다.
 - **로컬 설정 기반 `exec` 동시 실행 상한 지원**([#30](https://github.com/Aenvo/MuseLink/pull/30), 관련 [#28](https://github.com/Aenvo/MuseLink/issues/28), [@andyvandaric](https://github.com/andyvandaric) 기여): 하드코딩되어 있던 4개 동시 실행 제한을 로컬 `config.json`에서 조정 가능한 유계 설정(기본 8, 유효 범위 1–32)으로 변경하고 단기 대기를 파일 작업 슬롯 밖으로 분리해 다중 에이전트 환경에서도 파일 API 지연을 줄였습니다.
   - `core/config.rs`의 `BridgeConfig`에 `exec_concurrency_limit` 필드를 추가했습니다(로컬 설정 전용으로 `/agent/v1/*`나 원격 승인에서 수정 불가, `1..=32` 클램핑, 무제한 모드 미제공). `core/exec_runtime.rs`는 토큰 전체 전역 집계와 HTTP `429` 응답을 유지합니다.
   - `agent_exec_submit`의 `wait_ms` 단기 대기를 `file_jobs` 세마포어 밖으로 이동하고 `ExecJobStatus::Running && wait_ms != Some(0)`일 때만 수행하도록 제한해 `AwaitingApproval` 요청이 즉시 `202`를 반환하며 `/read`·`/write`·`/list`를 막지 않습니다.
 
 ### 수정 및 개선
+- **로그 및 진단 P2 업그레이드: 감사 오류 사유 노출, 위험도별 배지, 환경 스냅샷 포함 내보내기 및 Everything 저하 진단 로그**: 실패한 감사 기록과 `GET /agent/v1/logs`에 마스킹된 구체적 오류 요약을 추가하고, 로그 화면에 빨강/노랑 위험 배지 및 런타임 분류 태그를 적용했으며, 내보내기 파일에 환경 스냅샷 헤더와 기본 활성화된 로컬 경로·도메인 마스킹 스위치를 추가하고 Windows Everything 시작/NTFS 실패를 더 이상 묵음 처리하지 않고 기록합니다.
+  - `core/audit.rs`와 `core/api.rs`의 `AuditEntry`에 선택적 `error` 필드를 추가했습니다(`code >= 400`일 때 마스킹·최대 160자로 저장하며 `GET /agent/v1/logs`, 테이블 요약 및 상세 모달에 노출).
+  - `src/pages/logs.tsx`에서 `Badge`의 `danger`(`error` / `5xx` / `401` / `403`) 및 `warning`(`warning` / 기타 `4xx`) 변형과 현지화된 런타임 `category` 태그를 표시하고, `src/components/log-export-dialog.tsx`와 `src-tauri/src/lib.rs`에서 JSONL/CSV 내보내기 첫 부분에 환경 스냅샷(버전/OS/아키텍처/설치 형태/터널/포트/의존성/인덱스 상태)을 포함하며 로컬 경로·URL·`*.ts.net`·사용자 지정 도메인·터널 ID 마스킹 옵션을 지원합니다.
+  - `core/everything.rs`에 `RuntimeLogCategory::Index` 경고(60초 중복 억제)를 연동해 디렉터리 준비 실패, 관리형/NTFS 인스턴스 시작 실패 및 비정상 종료, 볼륨 인덱스 검증 미완료 시 마스킹된 OS 오류 코드를 기록합니다.
 - **사용자 홈 디렉터리가 Junction/심볼릭 링크일 때 Agent 토큰 저장이 차단되던 문제 및 첫 실행 로그 쓰기 오류 수정**([#40](https://github.com/Aenvo/MuseLink/issues/40), [@applemoremore](https://github.com/applemoremore) 제보): Windows 디렉터리 Junction으로 이전된 사용자 프로필이나 Unix 심볼릭 링크 홈 환경에서도 Agent 토큰 생성·저장, 원격 승인 저장소, 인덱스 캐시 정리 및 홈 하위 일반 허용 폴더·바탕 화면 경로 인식이 오탐 차단되지 않도록 수정하고, 첫 실행 시 데이터 폴더 미생성으로 `entity not found`가 발생하던 문제도 함께 해결했습니다.
   - `core/config.rs`, `profile.rs`, `service.rs`, `core/access_runtime.rs`에서 OS가 반환한 기준 디렉터리(`dirs::home_dir()`, `dirs::data_local_dir()`)만 정규화(일반 Windows 드라이브의 `\\?\` 접두사 제거)하고 허용 폴더 저장·로드 및 바탕 화면 경로 탐색에서도 선두 홈 접두사만 실제 경로로 치환합니다. `.muse-bridge` 자체, 자격 증명 파일 및 홈 하위 폴더의 Junction/심볼릭 링크는 기존과 같이 `reject_reparse_ancestors`와 핸들 검증으로 엄격히 차단합니다.
   - `core/audit.rs`의 `Audit::append`에서 로그 파일을 열기 전 누락된 상위 디렉터리를 자동 생성하도록 보완(`storage::atomic_write`와 일관)해 Windows 첫 설치 실행 시 `server.log`의 `entity not found` 오류를 제거하고, Junction/심볼릭 링크 및 상위 디렉터리 생성 단위 테스트를 추가했습니다.

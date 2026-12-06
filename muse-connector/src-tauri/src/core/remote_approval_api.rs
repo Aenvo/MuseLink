@@ -259,6 +259,11 @@ fn record_audit(
         token_id: None,
         token_name: None,
         actor,
+        error: if code >= 400 {
+            Some(format!("http_{code}"))
+        } else {
+            None
+        },
     });
 }
 

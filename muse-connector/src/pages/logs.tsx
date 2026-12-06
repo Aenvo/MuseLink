@@ -175,6 +175,30 @@ function sourceBadgeLabel(entry: ParsedLog, t: ReturnType<typeof useLanguage>["t
   return t("访问");
 }
 
+function runtimeCategoryLabel(entry: ParsedLog, t: ReturnType<typeof useLanguage>["t"]): string | null {
+  if (entry.record.kind !== "runtime") return null;
+  const category = typeof entry.object?.category === "string" ? entry.object.category : null;
+  switch (category) {
+    case "tunnel": return t("通道");
+    case "index": return t("索引");
+    case "health": return t("健康");
+    case "service": return t("服务");
+    case "internal": return t("内部");
+    default: return null;
+  }
+}
+
+function resultBadgeVariant(code: string): "danger" | "warning" | "outline" {
+  if (code === "error") return "danger";
+  if (code === "warning" || code === "warn") return "warning";
+  const num = Number(code);
+  if (Number.isFinite(num)) {
+    if (num >= 500 || num === 401 || num === 403) return "danger";
+    if (num >= 400 && num < 500) return "warning";
+  }
+  return "outline";
+}
+
 const LogTableRow = memo(function LogTableRow({
   row,
   showScopeTag,
@@ -189,6 +213,7 @@ const LogTableRow = memo(function LogTableRow({
   const { language, t } = useLanguage();
   const { entry, foldedHealthCount } = row;
   const text = formatDisplaySummary(entry, foldedHealthCount, t);
+  const categoryLabel = runtimeCategoryLabel(entry, t);
   const formattedTime = entry.time && Number.isFinite(entry.timeMs)
     ? (entry.timeMs >= todayStartMs ? clock[language].format(entry.timeMs) : dateClock[language].format(entry.timeMs))
     : "—";
@@ -196,10 +221,15 @@ const LogTableRow = memo(function LogTableRow({
     <TableRow className="log-row">
       <TableCell className="whitespace-nowrap text-sm tabular-nums">{formattedTime}</TableCell>
       <TableCell className="max-w-72 text-sm">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           {showScopeTag ? (
             <Badge variant={entry.record.kind === "runtime" ? "secondary" : "outline"} className="shrink-0 text-[11px]">
               {sourceBadgeLabel(entry, t)}
+            </Badge>
+          ) : null}
+          {categoryLabel ? (
+            <Badge variant="outline" className="shrink-0 text-[11px]">
+              {categoryLabel}
             </Badge>
           ) : null}
           <Tooltip>
@@ -210,7 +240,7 @@ const LogTableRow = memo(function LogTableRow({
       </TableCell>
       <TableCell>
         <div className="flex items-center gap-1.5">
-          <Badge variant="outline">{entry.code}</Badge>
+          <Badge variant={resultBadgeVariant(entry.code)}>{entry.code}</Badge>
           {foldedHealthCount > 1 ? <Badge variant="secondary">×{foldedHealthCount}</Badge> : null}
         </div>
       </TableCell>
