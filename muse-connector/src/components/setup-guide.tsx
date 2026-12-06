@@ -168,6 +168,11 @@ export default function SetupGuide({
     field.select();
   }, [copied]);
 
+  useEffect(() => {
+    if (!expanded || suspended || active !== 1 || development || !usesTailscale || !installed || address) return;
+    void bridge.checkTailscalePreflight(false);
+  }, [expanded, suspended, active, development, usesTailscale, installed, address, bridge.checkTailscalePreflight]);
+
   const showStep = (step: number) => {
     setReview({ step, recommended });
     setActionError(null);
@@ -181,7 +186,10 @@ export default function SetupGuide({
   const refreshTools = async () => {
     setRefreshing(true);
     setActionError(null);
-    try { await bridge.refresh(); }
+    try {
+      await bridge.refresh();
+      if (usesTailscale && !development) await bridge.checkTailscalePreflight(true);
+    }
     finally { setRefreshing(false); }
   };
   const copyInstructions = async () => {
@@ -331,24 +339,47 @@ export default function SetupGuide({
       action = publicReady ? <Button size="sm" onClick={() => showStep(handedOff ? 3 : 2)}>{t("继续到 Muse")}<ArrowRight data-icon="inline-end" /></Button>
         : <Button size="sm" disabled={busy} onClick={onTestPublicConnection}>{status.agent_public_verified === false ? (tailscaleServe ? t("重试 Tailnet 验证") : t("重试公网验证")) : (tailscaleServe ? t("验证 Tailnet 连接") : t("验证公网连接"))}</Button>;
     } else {
+      const preflight = usesTailscale && installed && !development ? bridge.tailscalePreflight : null;
+      const needsHttpsCert = preflight?.state === "https_disabled"
+        || status.note.includes("HTTPS Certificates")
+        || Boolean(actionError?.message.includes("HTTPS Certificates"));
       content = <>
         {readConfirmed && !desktop.desired_enabled ? <p>{t("首次试用已确认，当前连接已暂停。")}</p> : null}
         <p>{tailscaleFunnel
-          ? installed ? t("先登录本机 Tailscale，再按提示授权 Funnel 公网入口。") : t("先下载安装 Tailscale，完成后重新检测。")
+          ? installed ? t("先登录本机 Tailscale，确认管理台已开启 MagicDNS 与 HTTPS Certificates，再按提示授权 Funnel 公网入口。") : t("先下载安装 Tailscale，完成后重新检测。")
           : tailscaleServe
-            ? installed ? t("登录本机 Tailscale，并确认发起 Muse 请求的设备可以访问此 Tailnet。") : t("先下载安装 Tailscale，完成后重新检测。")
+            ? installed ? t("登录本机 Tailscale，确认管理台已开启 MagicDNS 与 HTTPS Certificates，并确保 Muse 云电脑已加入同一 Tailnet。") : t("先下载安装 Tailscale，完成后重新检测。")
             : installed ? t("当前使用 {0}。请先在连接页配置域名与命名隧道。", t(providerLabels[kind])) : t("先安装 Cloudflare 的 cloudflared 工具，完成后重新检测。")}</p>
+        {preflight?.state === "logged_out" ? (
+          <p className="break-words text-status-warning" role="status">
+            {t("Tailscale 已安装，但尚未登录或未运行。请先在 Tailscale 客户端完成登录。")}
+          </p>
+        ) : null}
+        {preflight?.state === "https_disabled" ? (
+          <p className="break-words text-status-warning" role="status">
+            {t("检测到 Tailnet 尚未开启 HTTPS Certificates，请先在 Tailscale 管理台 DNS 页面启用。")}
+          </p>
+        ) : null}
         {desktop.desired_enabled && status.note !== actionError?.message ? <p className="break-words" role="status">{diagnostic(status.note)}</p> : null}
+        {status.relocated_from != null && status.effective_https_port != null ? <p className="break-words" role="status">{t("HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。", status.relocated_from, status.effective_https_port)}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {!installed ? <Button size="sm" variant="outline" disabled={busy || refreshing} onClick={() => void refreshTools()}>
-            <RefreshCw data-icon="inline-start" />{refreshing ? t("正在检测…") : t("重新检测")}
-          </Button> : null}
+          {!installed || preflight?.state === "logged_out" || preflight?.state === "https_disabled" ? (
+            <Button size="sm" variant="outline" disabled={busy || refreshing || bridge.preflightChecking} onClick={() => void refreshTools()}>
+              <RefreshCw data-icon="inline-start" />{refreshing || bridge.preflightChecking ? t("正在检测…") : t("重新检测")}
+            </Button>
+          ) : null}
+          {needsHttpsCert ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_dns")}>
+              {t("打开 Tailscale DNS 设置")}<ExternalLink data-icon="inline-end" />
+            </Button>
+          ) : null}
           {page !== "connection" && !usesTailscale ? <Button size="sm" variant="outline" onClick={() => onNavigate("connection", "provider")}>{t("查看连接设置")}</Button> : null}
         </div>
         {usesTailscale && installed ? <>
           <Button className="self-start px-0" size="sm" variant="link" aria-expanded={showTailscaleHelp} aria-controls="setup-tailscale-help" onClick={() => setShowTailscaleHelp(value => !value)}>{tailscaleServe ? t("查看登录与 Tailscale Serve 说明") : t("查看登录与 Funnel 授权")}</Button>
           {showTailscaleHelp ? <div id="setup-tailscale-help" className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_login")}>{t("本机登录说明")}<ExternalLink data-icon="inline-end" /></Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_dns")}>{t("Tailscale DNS 设置")}<ExternalLink data-icon="inline-end" /></Button>
             {tailscaleServe
               ? <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_serve")}>{t("Serve 说明")}<ExternalLink data-icon="inline-end" /></Button>
               : <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_funnel")}>{t("Funnel 授权说明")}<ExternalLink data-icon="inline-end" /></Button>}

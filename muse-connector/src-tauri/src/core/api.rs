@@ -667,6 +667,7 @@ fn record_response(
     path: Option<&str>,
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
+    error: Option<String>,
 ) {
     let endpoint = parts
         .extensions
@@ -744,6 +745,7 @@ fn record_response(
         token_id,
         token_name,
         actor: None,
+        error: if code >= 400 { error } else { None },
     });
 }
 
@@ -759,7 +761,15 @@ fn respond_with_search(
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
 ) -> Response {
-    record_response(state, parts, code, authed, root, path, bytes, search);
+    let error = if code >= 400 {
+        serde_json::to_value(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|raw| super::audit::sanitize_audit_error(&raw))
+    } else {
+        None
+    };
+    record_response(state, parts, code, authed, root, path, bytes, search, error);
     let mut response = json_resp(code, &body);
     if state.agent {
         response.headers_mut().insert(
@@ -1750,6 +1760,7 @@ fn read_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
                 Some(&root_name),
                 Some(&rel),
                 Some(bytes_read),
+                None,
                 None,
             );
             return Response::builder()
@@ -5273,6 +5284,7 @@ mod tests {
             token_id: Some(tok_a.token.id.clone()),
             token_name: Some("diag-a".into()),
             actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
         });
         // Synthetic /internal/timed-grant record (must NEVER appear)
         e.state.audit().record(&AuditEntry {
@@ -5290,6 +5302,7 @@ mod tests {
             token_id: Some(tok_a.token.id.clone()),
             token_name: Some("diag-a".into()),
             actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
         });
         // Synthetic exec record for tok_a with remote_web actor (actor device id/label must be stripped!)
         e.state.audit().record(&AuditEntry {
@@ -5307,6 +5320,7 @@ mod tests {
             token_id: Some(tok_a.token.id.clone()),
             token_name: Some("diag-a".into()),
             actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
         });
 
         // 4. Runtime logs: untagged admin/device entries vs whitelisted diagnostic categories
@@ -5359,6 +5373,20 @@ mod tests {
         assert!(dumped.contains("[path]"));
         assert!(dumped.contains("\"actor_kind\":\"remote_web\""));
         assert!(dumped.contains("搜索索引已清除"));
+        let read_404 = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "audit" && item["code"] == 404)
+            .expect("404 audit entry present");
+        assert_eq!(read_404["error"].as_str(), Some("not a file"));
+        let exec_200 = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "audit" && item["code"] == 200)
+            .expect("200 audit entry present");
+        assert!(exec_200.get("error").is_none());
 
         // 6. Query filters: errors_only, kind, invalid params
         let (code, err_only, _) = call(

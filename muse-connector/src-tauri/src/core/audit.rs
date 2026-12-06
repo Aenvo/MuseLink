@@ -14,6 +14,7 @@ pub(crate) const MAX_AGENT_LOGS_LIMIT: usize = 50;
 pub(crate) const MAX_AGENT_LOGS_BYTES: usize = 32 * 1024;
 const MAX_DIAGNOSTIC_PATH_CHARS: usize = 240;
 const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 320;
+pub(crate) const MAX_AUDIT_ERROR_CHARS: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,6 +110,8 @@ pub struct AuditEntry {
     pub token_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct LogRecord {
@@ -442,6 +445,7 @@ fn is_url_terminator(c: char) -> bool {
         || matches!(
             c,
             '"' | '\''
+                | '\\'
                 | ')'
                 | ']'
                 | '}'
@@ -522,6 +526,20 @@ fn is_path_hard_stop(c: char) -> bool {
     )
 }
 
+fn trim_json_quote_escape(tail: &str, mut pos: usize) -> usize {
+    if tail[pos..].starts_with('"') {
+        let trailing_backslashes = tail[..pos]
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count();
+        if trailing_backslashes % 2 == 1 {
+            pos -= 1;
+        }
+    }
+    pos
+}
+
 fn scan_host_path_end(tail: &str) -> usize {
     let mut pos = tail
         .find(|c: char| c.is_whitespace() || is_path_hard_stop(c))
@@ -545,7 +563,7 @@ fn scan_host_path_end(tail: &str) -> usize {
             break;
         }
     }
-    pos
+    trim_json_quote_escape(tail, pos)
 }
 
 fn redact_host_paths(text: &str) -> String {
@@ -553,13 +571,13 @@ fn redact_host_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < bytes.len() {
-        // Mask Windows absolute paths like `C:\...` or `\\?\...`
+        // Mask Windows absolute paths like `C:\...`, `\\?\...`, or JSON-escaped `\\\\?\\...`
         let is_win_drive = i + 2 < bytes.len()
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric());
-        let is_win_verbatim = text[i..].starts_with(r"\\?\");
+        let is_win_verbatim = text[i..].starts_with(r"\\?\") || text[i..].starts_with(r"\\\\?\\");
         if is_win_drive || is_win_verbatim {
             out.push_str("[path]");
             i += scan_host_path_end(&text[i..]);
@@ -604,6 +622,126 @@ pub(crate) fn sanitize_diagnostic_text(
         step3
     };
     truncate_chars(&step4, max_chars)
+}
+
+pub(crate) fn sanitize_audit_error(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let single_line: String = trimmed
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (clean, _) = sanitize_diagnostic_text(&collapsed, true, MAX_AUDIT_ERROR_CHARS);
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn is_domain_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')
+}
+
+fn redact_tunnel_domains(text: &str) -> String {
+    let mut current = text.to_owned();
+    for suffix in [".ts.net", ".trycloudflare.com"] {
+        let lower = current.to_ascii_lowercase();
+        let mut out = String::with_capacity(current.len());
+        let bytes = current.as_bytes();
+        let mut cursor = 0;
+        while let Some(rel) = lower[cursor..].find(suffix) {
+            let suffix_start = cursor + rel;
+            let mut host_start = suffix_start;
+            while host_start > cursor && is_domain_byte(bytes[host_start - 1]) {
+                host_start -= 1;
+            }
+            let suffix_end = suffix_start + suffix.len();
+            let valid_after =
+                suffix_end == bytes.len() || !bytes[suffix_end].is_ascii_alphanumeric();
+            if host_start < suffix_start && valid_after {
+                out.push_str(&current[cursor..host_start]);
+                out.push_str("[domain]");
+                let mut end = suffix_end;
+                if end < bytes.len() && bytes[end] == b':' {
+                    let port_len = bytes[end + 1..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                    if port_len > 0 {
+                        end += 1 + port_len;
+                    }
+                }
+                cursor = end;
+            } else {
+                out.push_str(&current[cursor..suffix_end]);
+                cursor = suffix_end;
+            }
+        }
+        out.push_str(&current[cursor..]);
+        current = out;
+    }
+    current
+}
+
+fn is_host_path_literal(literal: &str) -> bool {
+    let bytes = literal.as_bytes();
+    literal.starts_with('/')
+        || literal.starts_with(r"\\?\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'))
+}
+
+fn replace_private_literal(text: &str, needle: &str, is_path: bool, json_escaped: bool) -> String {
+    if !is_path {
+        return text.replace(needle, "[redacted]");
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(needle) {
+        let start = cursor + rel;
+        let mut end = start + needle.len();
+        let after = &text[end..];
+        let continues_path = if json_escaped {
+            after.starts_with('/') || after.starts_with(r"\\")
+        } else {
+            after.starts_with('/') || (after.starts_with('\\') && !after.starts_with(r#"\""#))
+        };
+        if continues_path {
+            end += scan_host_path_end(after);
+        }
+        out.push_str(&text[cursor..start]);
+        out.push_str("[redacted]");
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+/// Redact private host paths, public URLs, tunnel domains, and configured
+/// private identifiers for troubleshooting exports intended for public sharing.
+/// Preserves loopback diagnostics (`127.0.0.1:<port>`) and structured error codes.
+pub(crate) fn redact_export_private(text: &str, private_literals: &[String]) -> String {
+    let step1 = redact_agent_tokens(text);
+    let step2 = redact_urls(&step1);
+    let mut result = redact_tunnel_domains(&step2);
+    let mut literals: Vec<String> = private_literals
+        .iter()
+        .map(|s| s.trim().trim_end_matches(['\\', '/']).to_owned())
+        .filter(|s| s.len() >= 4)
+        .collect();
+    literals.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    literals.dedup();
+    for literal in &literals {
+        let is_path = is_host_path_literal(literal);
+        let json_escaped = literal.replace('\\', r"\\");
+        if json_escaped != *literal {
+            result = replace_private_literal(&result, &json_escaped, is_path, true);
+        }
+        result = replace_private_literal(&result, literal, is_path, false);
+    }
+    redact_host_paths(&result)
 }
 
 fn sanitize_actor_kind(raw: &str) -> Option<&'static str> {
@@ -698,6 +836,19 @@ pub(crate) fn query_agent_logs(
                 && let Some(actor_kind) = sanitize_actor_kind(actor)
             {
                 item["actor_kind"] = json!(actor_kind);
+            }
+            if let Some(error) = obj
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let redacted = audit.redact_text(error);
+                let (clean, was_trunc) =
+                    sanitize_diagnostic_text(&redacted, true, MAX_AUDIT_ERROR_CHARS);
+                field_truncated |= was_trunc;
+                if !clean.is_empty() {
+                    item["error"] = json!(clean);
+                }
             }
             candidates.push((ts, 0, rec.seq, item, field_truncated));
         }
@@ -947,5 +1098,53 @@ mod tests {
         assert!(batch.entries[0].persisted);
         assert!(path.is_file());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sanitize_audit_error_and_export_redaction_mask_private_details() {
+        let token = format!("mfa_{}", crate::core::token::generate());
+        let err = sanitize_audit_error(&format!(
+            "failed reading C:\\Users\\Alice\\secret.txt via https://pc.tail123.ts.net/x ({token})\nline2"
+        ))
+        .unwrap();
+        assert!(!err.contains("Alice"));
+        assert!(!err.contains("tail123.ts.net"));
+        assert!(!err.contains(&token));
+        assert!(err.contains("[path]"));
+        assert!(err.contains("[url]"));
+        assert!(err.contains("[已隐藏令牌]"));
+        assert!(!err.contains('\n'));
+        assert!(sanitize_audit_error("   ").is_none());
+
+        let payload = serde_json::json!({
+            "message": format!(
+                "connect 127.0.0.1:18790 failed for \"https://my-box.tail99.ts.net:8443\" and My-Box.TAIL99.TS.NET and \"C:\\Users\\Alice\\Desktop\\secret_sub\\notes.txt\" and \"C:\\Users\\Alice\\My Secret Project\" and \\\\?\\C:\\Users\\Bob\\other.txt and custom.example.com ({token})"
+            )
+        })
+        .to_string();
+        let exported = redact_export_private(
+            &payload,
+            &[
+                "custom.example.com".to_string(),
+                r"C:\Users\Alice\Desktop\".to_string(),
+                r"C:\Users\Alice\My Secret Project".to_string(),
+            ],
+        );
+        // Redaction must never corrupt JSON escaping (e.g. `\"`).
+        let parsed: serde_json::Value =
+            serde_json::from_str(&exported).expect("redacted JSONL line must stay valid JSON");
+        let msg = parsed["message"].as_str().unwrap();
+        assert!(msg.contains("127.0.0.1:18790"));
+        assert!(!msg.contains("Alice"));
+        assert!(!msg.contains("Bob"));
+        assert!(!msg.contains("secret_sub"));
+        assert!(!msg.contains("notes.txt"));
+        assert!(!msg.contains("My Secret Project"));
+        assert!(!msg.contains("my-box.tail99.ts.net"));
+        assert!(!msg.contains("TAIL99.TS.NET"));
+        assert!(!msg.contains("custom.example.com"));
+        assert!(!msg.contains(&token));
+        assert!(!msg.contains(r"\\?\"));
+        assert!(serde_json::from_str::<Value>(&exported).is_ok());
     }
 }

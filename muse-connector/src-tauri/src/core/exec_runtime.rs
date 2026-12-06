@@ -717,6 +717,15 @@ impl ExecRuntime {
                 token_id: token_id.map(str::to_owned),
                 token_name: token_name.map(str::to_owned),
                 actor: actor.map(str::to_owned),
+                error: if code >= 400 {
+                    match code {
+                        408 => Some("approval_expired".into()),
+                        403 => Some("denied".into()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                },
             });
         }
     }

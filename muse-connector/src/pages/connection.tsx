@@ -90,6 +90,7 @@ export default function Connection({
   const [newName, setNewName] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [routed, setRouted] = useState(false);
+  const [refreshingTools, setRefreshingTools] = useState(false);
   useEffect(() => {
     const before = previous.current;
     previous.current = current;
@@ -103,11 +104,26 @@ export default function Connection({
   }, [current.kind, current.tunnel_id, current.hostname, current.https_port]);
   const dirty = keyOf(draft) !== keyOf(current);
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
-  if (!s) return null;
-  const development = s.profile === "development";
+  const hasSnapshot = Boolean(s);
+  const development = s?.profile === "development";
   const needsCloudflare = draft.kind === "cloudflare_named";
   const usesTailscale = draft.kind === "tailscale" || draft.kind === "tailscale_serve";
-  const installed = needsCloudflare ? s.dependencies.cloudflared : s.dependencies.tailscale;
+  const installed = s ? (needsCloudflare ? s.dependencies.cloudflared : s.dependencies.tailscale) : false;
+  useEffect(() => {
+    if (!hasSnapshot || development || !usesTailscale || !installed) return;
+    void bridge.checkTailscalePreflight(false);
+  }, [hasSnapshot, development, usesTailscale, installed, bridge.checkTailscalePreflight]);
+  if (!s) return null;
+  const preflight = usesTailscale && !development ? bridge.tailscalePreflight : null;
+  const refreshTools = async () => {
+    setRefreshingTools(true);
+    try {
+      await bridge.refresh();
+      if (usesTailscale && !development) await bridge.checkTailscalePreflight(true);
+    } finally {
+      setRefreshingTools(false);
+    }
+  };
   const errors = validate(t, draft);
   const valid = !errors.tunnel_id && !errors.hostname && !errors.https_port;
   const command = async (action: string, extra?: Record<string, string>) => run<{ message?: string; tunnels?: Array<{ id: string; name: string }> }>(t("正在处理 Cloudflare 操作"), "cloudflare_action", { action, ...extra });
@@ -115,7 +131,9 @@ export default function Connection({
 
   const statusHint = dirty
     ? !installed && !development
-      ? t("请先安装所需工具，再应用更改。")
+      ? needsCloudflare
+        ? t("请先安装 cloudflared，再应用更改。")
+        : t("请先安装并登录 Tailscale，再应用更改。")
       : !valid
         ? needsCloudflare
           ? t("填写有效的隧道和主机名后可应用。")
@@ -124,15 +142,21 @@ export default function Connection({
           ? t("切换将短暂中断连接。")
           : t("更改将在下次开启连接时使用。")
     : !installed && !development
-      ? t("未检测到所需工具")
+      ? needsCloudflare
+        ? t("未检测到 cloudflared，请先安装后再开启连接。")
+        : t("未检测到 Tailscale，请先安装并登录。")
       : null;
 
   const selectedPortValue = draft.kind === "tailscale_serve" && customPortMode
     ? "custom"
     : String(effectivePort(draft.https_port));
 
-  const currentPortSuffix = current.kind !== "cloudflare_named" && effectivePort(current.https_port) !== 443
-    ? ` · HTTPS :${effectivePort(current.https_port)}`
+  // The suffix shows the port actually bound, not the configured one:
+  // after a relocation the runtime port lives on status, and the
+  // configured port in desktop.provider is unchanged by design.
+  const boundPort = s.status.effective_https_port ?? effectivePort(current.https_port);
+  const currentPortSuffix = current.kind !== "cloudflare_named" && boundPort !== 443
+    ? ` · HTTPS :${boundPort}`
     : "";
 
   const draftDisplayPort = typeof draft.https_port === "number" && draft.https_port >= 1 && draft.https_port <= 65535
@@ -238,21 +262,89 @@ export default function Connection({
           {dirty ? <Badge variant="outline">{t("未应用更改")}</Badge> : null}
         </div>
         <CardDescription>{t("当前生效：{0}", t(providerLabels[current.kind]))}{current.kind === "cloudflare_named" ? " · " + current.hostname : currentPortSuffix}</CardDescription>
+        {s.status.relocated_from != null && s.status.effective_https_port != null ? (
+          <p className="mt-2 break-words text-caption text-muted-foreground" role="status">
+            {t("HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。", s.status.relocated_from, s.status.effective_https_port)}
+          </p>
+        ) : null}
         {s.desktop.desired_enabled && (s.status.health === "Degraded" || s.status.health === "Down" || s.status.health === "Conflict") ? (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2">
             <p className="min-w-0 flex-1 break-words text-caption text-muted-foreground" role="status">
               {diagnostic(s.status.note)}
             </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!!busy}
-              onClick={() => void run(t("立即重试"), "toggle_connection", { enable: true })}
+            <div className="flex flex-wrap items-center gap-2">
+              {s.status.note.includes("HTTPS Certificates") ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!!busy}
+                  onClick={() => void run(t("正在打开 Tailscale DNS 设置"), "open_tool_setup", { tool: "tailscale_dns" })}
+                >
+                  <ExternalLink data-icon="inline-start" />
+                  {t("打开 Tailscale DNS 设置")}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!!busy}
+                onClick={() => void run(t("立即重试"), "toggle_connection", { enable: true })}
+              >
+                <RefreshCw data-icon="inline-start" />
+                {t("立即重试")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        {usesTailscale && installed && !development && !s.status.funnel_up && preflight && (preflight.state === "logged_out" || preflight.state === "https_disabled") && !(s.desktop.desired_enabled && s.status.note.includes("HTTPS Certificates")) ? (
+          <div className="mt-2">
+            <Notice
+              tone="warning"
+              title={preflight.state === "https_disabled" ? t("尚未开启 Tailscale HTTPS Certificates") : t("Tailscale 尚未登录或未运行")}
             >
-              <RefreshCw data-icon="inline-start" />
-              {t("立即重试")}
-            </Button>
+              <p>
+                {preflight.state === "https_disabled"
+                  ? t("未开启证书前，Funnel 与 Serve 都无法建立 HTTPS 隧道。请先在 Tailscale 管理台 DNS 页面开启 MagicDNS 与 HTTPS Certificates。")
+                  : t("请先在系统托盘打开 Tailscale 客户端完成登录，再开启连接。")}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {preflight.state === "https_disabled" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => void run(t("正在打开 Tailscale DNS 设置"), "open_tool_setup", { tool: "tailscale_dns" })}
+                  >
+                    <ExternalLink data-icon="inline-start" />
+                    {t("打开 Tailscale DNS 设置")}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => void run(t("正在打开工具说明"), "open_tool_setup", { tool: "tailscale_login" })}
+                  >
+                    <ExternalLink data-icon="inline-start" />
+                    {t("登录帮助")}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!!busy || refreshingTools || bridge.preflightChecking}
+                  onClick={() => void refreshTools()}
+                >
+                  <RefreshCw data-icon="inline-start" />
+                  {refreshingTools || bridge.preflightChecking ? t("正在检测…") : t("重新检测")}
+                </Button>
+              </div>
+            </Notice>
           </div>
         ) : null}
         {current.kind === "cloudflare_named" ? (
@@ -323,7 +415,7 @@ export default function Connection({
               <SelectTrigger id="provider" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent><SelectGroup>{Object.entries(providerLabels).map(([value, label]) => <SelectItem value={value} key={value}>{t(label)}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
-            <FieldDescription>{draft.kind === "tailscale" ? t("入口经公网可达，靠令牌鉴权；需要 Tailscale 已登录，并具备 Funnel 授权。") : draft.kind === "tailscale_serve" ? t("仅限同一 Tailnet 内网访问，不暴露公网；需本机与运行 Muse app 的设备（如 Mac、手机或平板）登录同一 Tailscale 账号。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription>
+            <FieldDescription>{draft.kind === "tailscale" ? t("入口经公网可达，靠令牌鉴权；需要 Tailscale 已登录，并具备 Funnel 授权。") : draft.kind === "tailscale_serve" ? t("仅限同一 Tailnet 内网访问，不暴露公网；需 Muse 云电脑已加入同一 Tailscale 网络。") : t("需要 Cloudflare 账户下的可用域名与命名隧道。")}</FieldDescription>
           </Field>
           {usesTailscale ? <>
             <Field data-invalid={touched.https_port && !!errors.https_port}>
@@ -402,7 +494,13 @@ export default function Connection({
           {!guiding || dirty ? (
             <Button type="button" variant="ghost" disabled={!!busy} onClick={() => void run(t("正在打开工具说明"), "open_tool_setup", { tool: needsCloudflare ? "cloudflared" : installed ? (draft.kind === "tailscale_serve" ? "tailscale_serve" : "tailscale_login") : "tailscale" })}>
               <ExternalLink data-icon="inline-start" />
-              {installed ? (draft.kind === "tailscale_serve" ? t("Serve 说明") : t("登录帮助")) : t("安装与登录")}
+              {installed ? (draft.kind === "tailscale_serve" ? t("Serve 说明") : t("登录帮助")) : (needsCloudflare ? t("下载 cloudflared") : t("下载 Tailscale"))}
+            </Button>
+          ) : null}
+          {!installed && !development ? (
+            <Button type="button" variant="outline" disabled={!!busy || refreshingTools} onClick={() => void refreshTools()}>
+              <RefreshCw data-icon="inline-start" />
+              {refreshingTools ? t("正在检测…") : t("重新检测")}
             </Button>
           ) : null}
           {dirty ? (
@@ -421,23 +519,33 @@ export default function Connection({
       </form></CardContent>
     </Card>
 
-    {draft.kind === "tailscale_serve" ? (
+    {usesTailscale ? (
       <Card>
         <CardHeader>
-          <CardTitle>{t("Tailnet 内网连接说明")}</CardTitle>
-          <CardDescription>{t("无需手动输入 tailscale serve 命令，由本应用自动托管 HTTPS :{0} 内网转发。", draftDisplayPort)}</CardDescription>
+          <CardTitle>{draft.kind === "tailscale_serve" ? t("Tailnet 内网连接说明") : t("Tailscale Funnel 公网连接说明")}</CardTitle>
+          <CardDescription>
+            {draft.kind === "tailscale_serve"
+              ? t("无需手动输入 tailscale serve 命令，由本应用自动托管 HTTPS :{0} 内网转发。", draftDisplayPort)
+              : t("由本应用自动托管公网 HTTPS :{0} 转发，适合 Muse 云电脑跨网络访问。", draftDisplayPort)}
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3 text-sm">
           <ul className="list-disc space-y-1.5 pl-4 text-caption text-muted-foreground">
-            <li>{t("自动托管与复用：开启连接后自动转发 HTTPS :{0} 到本机文件服务，不暴露公网；若此前已手动运行过同端口的 tailscale serve，开启后会自动识别复用。", draftDisplayPort)}</li>
+            {draft.kind === "tailscale_serve" ? (
+              <li>{t("自动托管与复用：开启连接后自动转发 HTTPS :{0} 到本机文件服务，不暴露公网；若此前已手动运行过同端口的 tailscale serve，开启后会自动识别复用。", draftDisplayPort)}</li>
+            ) : (
+              <li>{t("若 Muse 的云电脑已加入与本机相同的 Tailscale 网络，也可改用 Tailscale Serve（仅内网），无需配置 Funnel 公网授权；否则请使用 Funnel。")}</li>
+            )}
             <li>
-              {t("任意可运行 Muse app 的设备（Mac、手机、平板）均可通过同一 Tailscale 账号直连本机，主控端不用装 MuseLink。需在 Tailscale 管理台开启 {magicdns} 与 {https}。（若 Muse 通过云端服务器发起请求，请改用 Tailscale Funnel 或 Cloudflare 命名隧道）")
+              {(draft.kind === "tailscale_serve"
+                ? t("需在 Tailscale 管理台开启 {magicdns} 与 {https}，并确保 Muse 云电脑已加入同一 Tailscale 网络；否则请改用 Tailscale Funnel 或 Cloudflare 命名隧道。")
+                : t("开启前需完成本机 Tailscale 登录，并在 Tailscale 管理台 DNS 页面开启 {magicdns} 与 {https}；首次开启公网入口时按提示完成 Funnel 授权即可。"))
                 .split(/(\{magicdns\}|\{https\})/)
                 .map((part, index) => {
                   if (part !== "{magicdns}" && part !== "{https}") return <span key={index}>{part}</span>;
                   const label = part === "{magicdns}" ? "MagicDNS" : "HTTPS Certificates";
                   const tip = part === "{magicdns}"
-                    ? t("让主控端能直接解析本机的 .ts.net 专属域名，无需记忆或填写内网 IP。")
+                    ? t("让同一 Tailnet 内的 Muse 云电脑直接解析本机的 .ts.net 域名，无需填写内网 IP。")
                     : t("让本机自动签发受信任的 HTTPS 证书，避免开启连接或健康检查因证书无效失败。");
                   return (
                     <Tooltip key={label}>

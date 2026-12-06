@@ -37,6 +37,12 @@ pub struct TunnelStatus {
     pub agent_probe_at: Option<String>,
     pub public_verified: Option<bool>,
     pub agent_public_verified: Option<bool>,
+    /// The port the running mapping actually serves, when a start
+    /// relocated away from the configured port. None when no
+    /// relocation happened (the configured port is the bound port).
+    pub effective_https_port: Option<u16>,
+    /// The user-configured port a relocation moved away from.
+    pub relocated_from: Option<u16>,
 }
 impl Default for TunnelStatus {
     fn default() -> Self {
@@ -59,6 +65,8 @@ impl Default for TunnelStatus {
             agent_probe_at: None,
             public_verified: None,
             agent_public_verified: None,
+            effective_https_port: None,
+            relocated_from: None,
         }
     }
 }
@@ -69,6 +77,15 @@ pub struct TunnelObservation {
     pub online: bool,
     pub url: Option<String>,
     pub note: String,
+    /// Set only when start() relocated the HTTPS port: the port the
+    /// running mapping actually serves. Runtime-only: it is published
+    /// through the status channel and never persisted into the provider
+    /// settings or desktop.json.
+    pub effective_https_port: Option<u16>,
+    /// The user-configured port a relocation moved away from, when the
+    /// running mapping sits on a different (effective) port. The
+    /// frontend renders one localized banner from these fields.
+    pub relocated_from: Option<u16>,
     #[serde(skip_serializing)]
     pub(crate) exit_detail: Option<String>,
 }
@@ -86,6 +103,8 @@ impl TunnelObservation {
                 "Development simulated connection; no public entry is created",
                 "Development simulated connection; no public entry is created",
             ),
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         }
     }
@@ -134,6 +153,9 @@ pub fn discover_executable(name: &str) -> Option<PathBuf> {
     }
     if let Some(program) = std::env::var_os("ProgramFiles") {
         let program = PathBuf::from(program);
+        if name == "tailscale.exe" {
+            candidates.push(program.join("Tailscale").join(name));
+        }
         candidates.push(program.join("cloudflared").join(name));
         candidates.push(program.join("WinGet/Links").join(name));
         if name == "cloudflared.exe" {
@@ -154,6 +176,11 @@ pub fn discover_executable(name: &str) -> Option<PathBuf> {
                 }
             }
         }
+    }
+    if name == "tailscale.exe"
+        && let Some(program_x86) = std::env::var_os("ProgramFiles(x86)")
+    {
+        candidates.push(PathBuf::from(program_x86).join("Tailscale").join(name));
     }
     if cfg!(unix) {
         if let Some(home) = dirs::home_dir() {
@@ -654,6 +681,9 @@ pub struct TunnelManager {
     usage: TunnelUse,
     port: u16,
     current: ProviderSettings,
+    /// Last relocation (the configured port a start moved away from),
+    /// kept until the tunnel stops, so observe() can state it.
+    relocated_from: Option<u16>,
 }
 impl TunnelManager {
     pub fn new(profile: RuntimeProfile) -> Self {
@@ -670,6 +700,7 @@ impl TunnelManager {
             usage: TunnelUse::Idle,
             port: 0,
             current: ProviderSettings::default(),
+            relocated_from: None,
         }
     }
     fn owner_path(&self) -> PathBuf {
@@ -766,25 +797,55 @@ impl TunnelManager {
         &mut self,
         settings: &ProviderSettings,
         port: u16,
+        pin_https_port: bool,
     ) -> Result<TunnelObservation, String> {
         if self.profile.is_development() {
+            self.relocated_from = None;
             self.current = settings.clone();
             self.port = port;
             self.usage = TunnelUse::ManagedChild;
             return self.observe().await;
         }
         self.configuration_conflict = false;
+        self.relocated_from = None;
         validate_provider(settings).inspect_err(|_| self.configuration_conflict = true)?;
         let mut created_here = false;
+        let mut relocated_port: Option<u16> = None;
         match settings.kind {
             ProviderKind::Tailscale | ProviderKind::TailscaleServe => {
-                let https_port = settings.effective_https_port();
+                let configured_port = settings.effective_https_port();
                 let funnel = settings.kind == ProviderKind::Tailscale;
                 let mode = if funnel { "funnel" } else { "serve" };
                 let cfg = self.mapping_status(mode).await?;
+                // A configured port already mapped by something else is
+                // not a dead end: relocate to the next usable candidate
+                // and serve there. The winner is published through the
+                // observation. A pinned start (a locally confirmed
+                // switch) takes no relocation: the confirmed port is
+                // used as-is, and a foreign mapping on it surfaces as
+                // a conflict error from matching_mapping below.
+                let mut effective_settings = settings.clone();
+                let https_port = if pin_https_port {
+                    configured_port
+                } else {
+                    match relocate_https_port(&cfg, port, configured_port, funnel) {
+                        Ok(chosen) => {
+                            if chosen != configured_port {
+                                self.relocated_from = Some(configured_port);
+                                relocated_port = Some(chosen);
+                                effective_settings.https_port = chosen;
+                            }
+                            chosen
+                        }
+                        Err(error) => {
+                            self.configuration_conflict = true;
+                            return Err(error);
+                        }
+                    }
+                };
                 let existing = matching_mapping(&cfg, port, https_port, funnel)
                     .inspect_err(|_| self.configuration_conflict = true)?;
-                self.current = settings.clone();
+                self.current = effective_settings.clone();
                 self.port = port;
                 if let Some(mapping) = existing {
                     if self.usage != TunnelUse::Created(mapping) {
@@ -798,7 +859,7 @@ impl TunnelManager {
                         .await
                         .inspect_err(|_| self.configuration_conflict = true)?;
                     self.usage = TunnelUse::Idle;
-                    self.remember(settings, port, None)?;
+                    self.remember(&effective_settings, port, None)?;
                     let flag = format!("--https={https_port}");
                     self.tailscale_cli(&[mode, "--bg", &flag, &port.to_string()])
                         .await?;
@@ -807,7 +868,7 @@ impl TunnelManager {
                         .ok_or(msg("无法确认新建隧道映射，已保留现场配置", "Could not confirm the new tunnel mapping; the existing configuration was kept", "Could not confirm the new tunnel mapping; the existing configuration was kept", "Could not confirm the new tunnel mapping; the existing configuration was kept"))?;
                     created_here = true;
                     self.usage = TunnelUse::Created(mapping.clone());
-                    if let Err(error) = self.remember(settings, port, Some(mapping)) {
+                    if let Err(error) = self.remember(&effective_settings, port, Some(mapping)) {
                         self.stop().await?;
                         return Err(error);
                     }
@@ -826,7 +887,12 @@ impl TunnelManager {
                 self.wait_cloudflare_ready(Duration::from_secs(3)).await;
             }
         }
-        let observed = self.observe().await;
+        let mut observed = self.observe().await;
+        if let (Ok(observation), Some(chosen)) = (&mut observed, relocated_port)
+            && observation.configured
+        {
+            observation.effective_https_port = Some(chosen);
+        }
         if observed.is_err() && created_here {
             self.stop().await?;
         }
@@ -969,8 +1035,31 @@ impl TunnelManager {
             TunnelUse::Idle | TunnelUse::ManagedChild => TunnelStopOutcome::Stopped,
         };
         self.usage = TunnelUse::Idle;
+        self.relocated_from = None;
         Ok(outcome)
     }
+    /// Apply the manager's active relocation metadata onto an observation
+    /// built elsewhere (e.g. the supervisor's standalone probe): the
+    /// structured fields only. The note is never rewritten here; the
+    /// frontend renders one localized banner from these fields.
+    pub(crate) fn apply_relocation_metadata(&self, observation: &mut TunnelObservation) {
+        let Some(from) = self.relocated_from else {
+            return;
+        };
+        let effective = self.current.effective_https_port();
+        if !observation.configured || effective == from {
+            return;
+        }
+        observation.relocated_from = Some(from);
+        observation.effective_https_port = Some(effective);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_relocation_for_test(&mut self, from: u16, effective_port: u16) {
+        self.relocated_from = Some(from);
+        self.current.https_port = effective_port;
+    }
+
     pub async fn observe(&mut self) -> Result<TunnelObservation, String> {
         let lang = current_language();
         if self.profile.is_development() {
@@ -982,16 +1071,18 @@ impl TunnelManager {
             let cfg = self
                 .mapping_status(if funnel { "funnel" } else { "serve" })
                 .await?;
-            return Ok(evaluate_tailscale_status(
+            let mut observation = evaluate_tailscale_status(
                 &cfg,
                 true,
                 self.port,
                 self.current.effective_https_port(),
                 funnel,
-            ));
+            );
+            self.apply_relocation_metadata(&mut observation);
+            return Ok(observation);
         }
         let https_port = self.current.effective_https_port();
-        match self.current.kind {
+        let mut result = match self.current.kind {
             ProviderKind::Tailscale => observe_tailscale(self.port, https_port).await,
             ProviderKind::TailscaleServe => observe_tailscale_serve(self.port, https_port).await,
             ProviderKind::CloudflareNamed => {
@@ -1064,10 +1155,16 @@ impl TunnelManager {
                             "The tunnel process has exited",
                         )
                     },
+                    effective_https_port: None,
+                    relocated_from: None,
                     exit_detail,
                 })
             }
+        };
+        if let Ok(observation) = &mut result {
+            self.apply_relocation_metadata(observation);
         }
+        result
     }
     pub fn adopt_pending_owner(&mut self, settings: &ProviderSettings, port: u16) {
         self.port = port;
@@ -1100,6 +1197,132 @@ impl TunnelManager {
     }
 }
 
+/// When the configured HTTPS port cannot be used, pick the next usable
+/// one instead of failing the start. A candidate is usable when
+/// matching_mapping accepts it: Ok(None) means free, Ok(Some) means the
+/// mapping already targets this app; Err means a foreign or conflicting
+/// structure owns the port, so the ladder advances. Funnel only accepts
+/// 443, 8443, and 10000 (the same set validate_provider encodes, a
+/// Tailscale platform constraint), so its ladder is exactly that set,
+/// configured port first. Serve accepts any port, so its ladder walks
+/// +1 from the configured port, ten candidates, skipping 443 (the
+/// funnel port in this same app: stepping onto it would invite exactly
+/// the conflict this relocation exists to avoid).
+fn relocate_https_port(
+    cfg: &Value,
+    local_port: u16,
+    configured: u16,
+    funnel: bool,
+) -> Result<u16, String> {
+    let candidates: Vec<u16> = if funnel {
+        let mut ordered: Vec<u16> = Vec::new();
+        if matches!(configured, 443 | 8443 | 10000) {
+            ordered.push(configured);
+        }
+        for port in [8443u16, 443, 10000] {
+            if !ordered.contains(&port) {
+                ordered.push(port);
+            }
+        }
+        ordered
+    } else {
+        (0..10u32)
+            .filter_map(|offset| {
+                let candidate = configured as u32 + offset;
+                if candidate > u16::MAX as u32 || (offset > 0 && candidate == 443) {
+                    None
+                } else {
+                    Some(candidate as u16)
+                }
+            })
+            .collect()
+    };
+    for candidate in candidates {
+        if matching_mapping(cfg, local_port, candidate, funnel).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    if funnel {
+        Err("Funnel 合法端口 443、8443 与 10000 均被占用或结构冲突，无法自动重定位".into())
+    } else {
+        Err(format!(
+            "从 HTTPS 端口 {} 起连续 10 个候选端口均被占用或结构冲突，无法自动重定位",
+            configured
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailscalePreflightState {
+    NotInstalled,
+    LoggedOut,
+    HttpsDisabled,
+    Ready,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailscalePreflight {
+    pub state: TailscalePreflightState,
+    pub backend_state: Option<String>,
+    pub checked_at: String,
+}
+
+fn has_valid_cert_domain(node: &Value) -> bool {
+    node.get("CertDomains")
+        .and_then(Value::as_array)
+        .is_some_and(|domains| {
+            domains
+                .iter()
+                .any(|entry| entry.as_str().is_some_and(|d| !d.trim().is_empty()))
+        })
+}
+
+pub fn evaluate_tailscale_preflight(node: &Value) -> TailscalePreflight {
+    let backend_state = node
+        .get("BackendState")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let state = if backend_state.as_deref().is_some_and(|s| s != "Running") {
+        TailscalePreflightState::LoggedOut
+    } else if !has_valid_cert_domain(node) {
+        TailscalePreflightState::HttpsDisabled
+    } else {
+        TailscalePreflightState::Ready
+    };
+    TailscalePreflight {
+        state,
+        backend_state,
+        checked_at: crate::core::audit::now_iso(),
+    }
+}
+
+pub async fn probe_tailscale_preflight() -> TailscalePreflight {
+    let Some(exe) = discover_executable(&exe_file_name("tailscale")) else {
+        return TailscalePreflight {
+            state: TailscalePreflightState::NotInstalled,
+            backend_state: None,
+            checked_at: crate::core::audit::now_iso(),
+        };
+    };
+    let Ok(raw) = run_cli(&exe, &["status", "--json"]).await else {
+        return TailscalePreflight {
+            state: TailscalePreflightState::Unknown,
+            backend_state: None,
+            checked_at: crate::core::audit::now_iso(),
+        };
+    };
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(node) => evaluate_tailscale_preflight(&node),
+        Err(_) => TailscalePreflight {
+            state: TailscalePreflightState::Unknown,
+            backend_state: None,
+            checked_at: crate::core::audit::now_iso(),
+        },
+    }
+}
+
 fn check_tailscale_https_ready(node: &Value) -> Result<(), String> {
     if let Some(state) = node.get("BackendState").and_then(Value::as_str)
         && state != "Running"
@@ -1111,15 +1334,7 @@ fn check_tailscale_https_ready(node: &Value) -> Result<(), String> {
             "Tailscale is not signed in or not running; sign in in the Tailscale client first, then retry",
         ));
     }
-    let has_cert_domain = node
-        .get("CertDomains")
-        .and_then(Value::as_array)
-        .is_some_and(|domains| {
-            domains
-                .iter()
-                .any(|entry| entry.as_str().is_some_and(|d| !d.trim().is_empty()))
-        });
-    if !has_cert_domain {
+    if !has_valid_cert_domain(node) {
         return Err(
             crate::profile::msg(
             "Tailnet 尚未启用 HTTPS Certificates，无法为 Serve/Funnel 签发证书；请先在 Tailscale 管理控制台 DNS 页面开启 HTTPS Certificates 后重试",
@@ -1316,6 +1531,8 @@ fn evaluate_tailscale_status(
                     "The tunnel is configured; the public origin is not verified yet",
                 )
             },
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         }
     } else {
@@ -1361,6 +1578,8 @@ fn evaluate_tailscale_status(
                     "Tailnet forwarding is configured (not exposed to the public internet); the connection is not verified yet",
                 )
             },
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         }
     }
@@ -1630,6 +1849,278 @@ fn ensure_exclusive_mapping_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn foreign_funnel_cfg(ports: &[u16]) -> Value {
+        let mut web = serde_json::Map::new();
+        let mut tcp = serde_json::Map::new();
+        let mut allow = serde_json::Map::new();
+        for port in ports {
+            let host = format!("test:{port}");
+            web.insert(
+                host.clone(),
+                json!({"Handlers":{"/":{"Proxy":"http://127.0.0.1:9999"}}}),
+            );
+            tcp.insert(port.to_string(), json!({"HTTPS":true}));
+            allow.insert(host, json!(true));
+        }
+        json!({"Web":web,"TCP":tcp,"AllowFunnel":allow})
+    }
+    #[test]
+    fn relocation_keeps_free_or_own_port() {
+        let empty = json!({"Web":{},"TCP":{},"AllowFunnel":{}});
+        assert_eq!(
+            relocate_https_port(&empty, 18796, 8443, true).unwrap(),
+            8443
+        );
+        let own = json!({"Web":{"test:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18796"}}}},
+            "TCP":{"8443":{"HTTPS":true}},"AllowFunnel":{"test:8443":true}});
+        assert_eq!(relocate_https_port(&own, 18796, 8443, true).unwrap(), 8443);
+    }
+    #[test]
+    fn relocation_advances_past_foreign_mapping() {
+        // The configured port is foreign-owned: the funnel ladder falls
+        // through the valid set in order (443 before 10000).
+        let cfg = foreign_funnel_cfg(&[8443]);
+        assert_eq!(relocate_https_port(&cfg, 18796, 8443, true).unwrap(), 443);
+        let cfg = foreign_funnel_cfg(&[443]);
+        assert_eq!(relocate_https_port(&cfg, 18796, 443, true).unwrap(), 8443);
+    }
+    #[test]
+    fn relocation_funnel_falls_through_the_valid_set_in_order() {
+        // Configured and the first remaining set member are both taken:
+        // the last set member wins.
+        let cfg = foreign_funnel_cfg(&[8443, 443]);
+        assert_eq!(relocate_https_port(&cfg, 18796, 8443, true).unwrap(), 10000);
+    }
+    #[test]
+    fn relocation_funnel_prefers_8443_after_configured_10000() {
+        // L1: 8443 is the first fallback after the configured port, so a
+        // configured 10000 that is taken falls to 8443, not 443.
+        let cfg = foreign_funnel_cfg(&[10000]);
+        assert_eq!(relocate_https_port(&cfg, 18796, 10000, true).unwrap(), 8443);
+    }
+    #[test]
+    fn relocation_includes_443_on_the_funnel_ladder() {
+        // 443 is a legal funnel port: free, it is kept like any other.
+        // The serve ladder skips it only while probing fallbacks: a
+        // configured 443 that is free is honored, not stepped over.
+        let empty = json!({"Web":{},"TCP":{},"AllowFunnel":{}});
+        assert_eq!(relocate_https_port(&empty, 18796, 443, true).unwrap(), 443);
+        assert_eq!(relocate_https_port(&empty, 18796, 443, false).unwrap(), 443);
+    }
+    #[test]
+    fn relocation_serve_ladder_never_lands_on_443() {
+        // Serve accepts any configured port: with 442 foreign-owned and
+        // 443 free, the ladder skips 443 and lands on 444.
+        let cfg = foreign_funnel_cfg(&[442]);
+        assert_eq!(relocate_https_port(&cfg, 18796, 442, false).unwrap(), 444);
+    }
+    #[tokio::test]
+    async fn pinned_start_honors_confirmed_port_when_free() {
+        // A pinned start (a locally confirmed switch) binds the
+        // confirmed port as-is: no relocation, no effective port.
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+        let manual = json!({"Web":{"test:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},
+            "TCP":{"8443":{"HTTPS":true}},"AllowFunnel":{"test:8443":false}});
+        let cfg = Arc::new(Mutex::new(json!({})));
+        let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (cfg_ref, writes_ref, manual_ref) = (cfg.clone(), writes.clone(), manual.clone());
+        let mut manager = TunnelManager::new(profile.clone());
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": ["test.ts.net"]
+                })
+                .to_string());
+            }
+            if args.get(1) == Some(&"status") {
+                return Ok(cfg_ref.lock().unwrap().to_string());
+            }
+            writes_ref.lock().unwrap().push(args.join(" "));
+            if !args.contains(&"off") {
+                *cfg_ref.lock().unwrap() = manual_ref.clone();
+            }
+            Ok(String::new())
+        }));
+        let settings = ProviderSettings {
+            kind: ProviderKind::TailscaleServe,
+            https_port: 8443,
+            ..Default::default()
+        };
+        let obs = manager.start(&settings, 18790, true).await.unwrap();
+        assert!(obs.configured);
+        assert_eq!(obs.effective_https_port, None);
+        assert_eq!(obs.relocated_from, None);
+        assert!(
+            writes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|w| w.contains("--https=8443"))
+        );
+        let _ = std::fs::remove_dir_all(&profile.home);
+    }
+
+    #[tokio::test]
+    async fn pinned_start_surfaces_conflict_instead_of_relocating() {
+        // The confirmed port is foreign-owned: a pinned start must fail
+        // with the conflict error and change nothing, never relocate.
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+        let cfg = Arc::new(Mutex::new(foreign_funnel_cfg(&[8443])));
+        let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (cfg_ref, writes_ref) = (cfg.clone(), writes.clone());
+        let mut manager = TunnelManager::new(profile.clone());
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": ["test.ts.net"]
+                })
+                .to_string());
+            }
+            if args.get(1) == Some(&"status") {
+                return Ok(cfg_ref.lock().unwrap().to_string());
+            }
+            writes_ref.lock().unwrap().push(args.join(" "));
+            Ok(String::new())
+        }));
+        let settings = ProviderSettings {
+            kind: ProviderKind::TailscaleServe,
+            https_port: 8443,
+            ..Default::default()
+        };
+        let err = manager.start(&settings, 18790, true).await.unwrap_err();
+        assert!(err.contains("8443"), "unexpected error: {err}");
+        assert!(manager.configuration_conflict);
+        assert!(writes.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&profile.home);
+    }
+    #[test]
+    fn relocation_errors_when_ladder_exhausted() {
+        // Funnel: the whole valid set is foreign-owned.
+        let cfg = foreign_funnel_cfg(&[443, 8443, 10000]);
+        assert!(relocate_https_port(&cfg, 18796, 443, true).is_err());
+        // Serve: the whole +1 ladder is foreign-owned.
+        let all: Vec<u16> = (8443..=8452).collect();
+        let cfg = foreign_funnel_cfg(&all);
+        assert!(relocate_https_port(&cfg, 18796, 8443, false).is_err());
+    }
+    #[test]
+    fn relocation_metadata_sets_structured_fields_without_touching_note() {
+        // Aenvo R2 finding 2: the relocation notice must come from the
+        // structured fields (one localized banner in the frontend), never
+        // from a hardcoded sentence prepended to the observation note.
+        let mut manager = TunnelManager::new(RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join("muselink-relocation-note-test"),
+        });
+        manager.current = ProviderSettings {
+            kind: ProviderKind::Tailscale,
+            https_port: 10000,
+            ..Default::default()
+        };
+        manager.relocated_from = Some(443);
+        let mut observation = TunnelObservation {
+            exit_detail: None,
+            cloudflare_diagnostic: None,
+            configured: true,
+            online: true,
+            url: Some("https://node.example.ts.net:10000".into()),
+            note: "隧道已配置；公网来源尚未验证".into(),
+            effective_https_port: None,
+            relocated_from: None,
+        };
+        manager.apply_relocation_metadata(&mut observation);
+        assert_eq!(observation.relocated_from, Some(443));
+        assert_eq!(observation.effective_https_port, Some(10000));
+        assert_eq!(observation.note, "隧道已配置；公网来源尚未验证");
+        // No relocation recorded -> fields and note untouched.
+        manager.relocated_from = None;
+        let before = observation.clone();
+        manager.apply_relocation_metadata(&mut observation);
+        assert_eq!(observation.relocated_from, before.relocated_from);
+        assert_eq!(
+            observation.effective_https_port,
+            before.effective_https_port
+        );
+        assert_eq!(observation.note, before.note);
+    }
+    #[tokio::test]
+    async fn start_clears_stale_relocation_metadata_when_configured_port_is_free() {
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+        let own_443 = json!({"Web":{"test:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},
+            "TCP":{"443":{"HTTPS":true}},"AllowFunnel":{"test:443":true}});
+        let cfg = Arc::new(Mutex::new(own_443));
+        let cfg_ref = cfg.clone();
+        let mut manager = TunnelManager::new(profile.clone());
+        // Simulate stale relocation metadata left over from a prior failed/unstopped attempt.
+        manager.relocated_from = Some(443);
+        manager.current.https_port = 8443;
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": ["test.ts.net"]
+                })
+                .to_string());
+            }
+            if args.get(1) == Some(&"status") {
+                return Ok(cfg_ref.lock().unwrap().to_string());
+            }
+            Ok(String::new())
+        }));
+        let settings = ProviderSettings {
+            kind: ProviderKind::Tailscale,
+            https_port: 443,
+            ..Default::default()
+        };
+        let obs = manager.start(&settings, 18790, false).await.unwrap();
+        assert!(obs.configured);
+        assert_eq!(obs.effective_https_port, None);
+        assert_eq!(obs.relocated_from, None);
+        assert_eq!(manager.relocated_from, None);
+        let _ = std::fs::remove_dir_all(&profile.home);
+    }
+    #[test]
+    fn evaluate_tailscale_preflight_distinguishes_login_https_and_ready() {
+        let logged_out = evaluate_tailscale_preflight(&json!({
+            "BackendState": "NeedsLogin",
+            "CertDomains": []
+        }));
+        assert_eq!(logged_out.state, TailscalePreflightState::LoggedOut);
+        assert_eq!(logged_out.backend_state.as_deref(), Some("NeedsLogin"));
+
+        let no_https = evaluate_tailscale_preflight(&json!({
+            "BackendState": "Running",
+            "CertDomains": ["  ", ""]
+        }));
+        assert_eq!(no_https.state, TailscalePreflightState::HttpsDisabled);
+
+        let ready = evaluate_tailscale_preflight(&json!({
+            "BackendState": "Running",
+            "CertDomains": ["my-box.tail99.ts.net"]
+        }));
+        assert_eq!(ready.state, TailscalePreflightState::Ready);
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn tailscale_bundle_path_points_into_the_app() {
@@ -1705,7 +2196,7 @@ mod tests {
                 m
             };
             let mut m = manager();
-            m.start(&settings, 18790).await.unwrap();
+            m.start(&settings, 18790, false).await.unwrap();
             assert!(m.is_borrowed());
             assert_eq!(
                 m.stop().await.unwrap(),
@@ -1713,14 +2204,14 @@ mod tests {
             );
             assert!(writes.lock().unwrap().is_empty());
             *cfg.lock().unwrap() = json!({});
-            m.start(&settings, 18790).await.unwrap();
+            m.start(&settings, 18790, false).await.unwrap();
             assert!(m.is_owned());
             drop(m);
             let mut recovered = manager();
             assert_eq!(recovered.stop().await.unwrap(), TunnelStopOutcome::Stopped);
             assert_eq!(writes.lock().unwrap().len(), 2);
             assert!(writes.lock().unwrap()[1].ends_with("--https=8443 off"));
-            recovered.start(&settings, 18790).await.unwrap();
+            recovered.start(&settings, 18790, false).await.unwrap();
             cfg.lock().unwrap()["Web"]["test:8443"]["Handlers"]["/other"] =
                 json!({"Proxy":"http://127.0.0.1:3333"});
             assert_eq!(
@@ -2147,7 +2638,7 @@ exec /bin/sleep 15
             https_port: 8443,
             ..Default::default()
         };
-        let err = manager.start(&settings, 18790).await.unwrap_err();
+        let err = manager.start(&settings, 18790, false).await.unwrap_err();
         assert!(
             err.contains("HTTPS Certificates"),
             "unexpected error: {err}"
@@ -2200,7 +2691,7 @@ exec /bin/sleep 15
             ..Default::default()
         };
 
-        let obs = manager.start(&settings, 18790).await.unwrap();
+        let obs = manager.start(&settings, 18790, false).await.unwrap();
         assert!(obs.configured);
         assert!(manager.is_borrowed());
         assert!(!manager.configuration_conflict);
@@ -2426,7 +2917,7 @@ exec /bin/sleep 15
             }
             Ok(String::new())
         }));
-        let obs = manager.start(&settings, 18790).await.unwrap();
+        let obs = manager.start(&settings, 18790, false).await.unwrap();
         assert!(obs.configured);
         assert_eq!(obs.url.as_deref(), Some("https://node.tailnet.ts.net"));
         assert!(manager.is_owned());
