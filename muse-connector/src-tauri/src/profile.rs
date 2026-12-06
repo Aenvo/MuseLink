@@ -382,18 +382,11 @@ impl RuntimeProfile {
             return Err("未知运行 profile".into());
         }
         let home = if development {
-            std::env::var_os("MUSE_CONNECTOR_DEV_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    dirs::data_local_dir()
-                        .unwrap_or_else(std::env::temp_dir)
-                        .join("MuseConnector")
-                        .join(if onboarding_qa {
-                            "onboarding-qa"
-                        } else {
-                            "development"
-                        })
-                })
+            development_home_from(
+                std::env::var_os("MUSE_CONNECTOR_DEV_HOME").map(PathBuf::from),
+                dirs::data_local_dir(),
+                onboarding_qa,
+            )
         } else {
             crate::core::config::bridge_home()
         };
@@ -565,6 +558,26 @@ impl RuntimeProfile {
         Ok(())
     }
 }
+fn development_home_from(
+    dev_home_env: Option<PathBuf>,
+    local_data_dir: Option<PathBuf>,
+    onboarding_qa: bool,
+) -> PathBuf {
+    dev_home_env
+        .map(crate::core::config::canonicalize_parent_dir)
+        .unwrap_or_else(|| {
+            crate::core::config::canonical_host_dir(
+                local_data_dir.unwrap_or_else(std::env::temp_dir),
+            )
+            .join("MuseConnector")
+            .join(if onboarding_qa {
+                "onboarding-qa"
+            } else {
+                "development"
+            })
+        })
+}
+
 fn same_location(a: &Path, b: &Path) -> bool {
     let normalize = |p: &Path| {
         crate::core::path_guard::canonical_non_strict(p)

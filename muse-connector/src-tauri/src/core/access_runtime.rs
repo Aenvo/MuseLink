@@ -237,17 +237,22 @@ impl AccessRuntime {
             )
         };
         let (policy, preserve_legacy_read_only, error) = match Self::load_settings(&settings_path) {
-            Ok(settings) => match settings
-                .policy
-                .validate(&protected, development_home.as_deref())
-            {
-                Ok(()) => (
-                    Some(settings.policy),
-                    settings.preserve_legacy_read_only,
-                    None,
-                ),
-                Err(error) => (None, false, Some(format!("文件授权配置需要修复：{error}"))),
-            },
+            Ok(mut settings) => {
+                for root in settings.policy.roots.values_mut() {
+                    *root = super::config::normalize_host_home_prefix(root.clone());
+                }
+                match settings
+                    .policy
+                    .validate(&protected, development_home.as_deref())
+                {
+                    Ok(()) => (
+                        Some(settings.policy),
+                        settings.preserve_legacy_read_only,
+                        None,
+                    ),
+                    Err(error) => (None, false, Some(format!("文件授权配置需要修复：{error}"))),
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (None, false, None),
             Err(_) => (None, false, Some("无法读取本机文件授权配置".into())),
         };
@@ -1086,7 +1091,7 @@ impl AccessRuntime {
         if trimmed.is_empty() {
             return Err("目录路径为空".into());
         }
-        let target = PathBuf::from(trimmed);
+        let target = super::config::normalize_host_home_prefix(PathBuf::from(trimmed));
         reject_reparse_ancestors(&target)
             .map_err(|_| "该目录包含受限链接，无法打开".to_string())?;
         let canonical = super::access::canonicalize_direct(&target)
@@ -1158,7 +1163,7 @@ impl AccessRuntime {
     ) -> Option<AgentDesktopLocation> {
         let path = match &self.development_home {
             Some(home) => home.join("files"),
-            None => dirs::desktop_dir()?,
+            None => super::config::normalize_host_home_prefix(dirs::desktop_dir()?),
         };
         reject_reparse_ancestors(&path).ok()?;
         let desktop = std::fs::canonicalize(&path)

@@ -215,6 +215,11 @@ impl Audit {
         let line = self.redact(&line);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let result = self.rotate_if_needed().and_then(|_| {
+            if let Some(parent) = self.path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -924,5 +929,23 @@ mod tests {
         assert!(after_clear.gap);
         assert!(after_clear.entries.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_log_creates_missing_parent_directory_on_first_write() {
+        let root = std::env::temp_dir().join(format!(
+            "muse-log-missing-parent-{}",
+            crate::core::token::generate()
+        ));
+        let path = root.join(".muse-bridge").join("server.log");
+        assert!(!root.exists());
+        let log = Audit::runtime(path.clone());
+        log.runtime_event(RuntimeLogCategory::Service, "info", "first boot entry");
+        let batch = log.recent(None, 10);
+        assert!(batch.error.is_none());
+        assert_eq!(batch.entries.len(), 1);
+        assert!(batch.entries[0].persisted);
+        assert!(path.is_file());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

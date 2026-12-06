@@ -694,6 +694,9 @@ impl ServiceController {
         {
             return Err("文件权限已变更，请检查后重新保存。".into());
         }
+        for root in policy.roots.values_mut() {
+            *root = crate::core::config::normalize_host_home_prefix(root.clone());
+        }
         self.access.validate(&policy)?;
         if !edit.is_some_and(|edit| edit.enable_all_operations)
             && let Some(saved) = saved.as_ref().filter(|saved| saved.mode != policy.mode)
