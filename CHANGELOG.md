@@ -17,6 +17,9 @@
 ### 问题修复与体验优化
 - **加固内置 API 启动健康探针并输出精确失败诊断日志**（[#39](https://github.com/Aenvo/MuseLink/issues/39)，感谢 [@zzahng87-cell](https://github.com/zzahng87-cell) 反馈）：本机启动与巡检健康检查不再强依赖对端关闭 TCP 连接（按 `Content-Length` / `chunked` 读完即返回，兼容 `HTTP/1.0` 与透明回环代理），并在失败时于 `server.log` 记录具体失败阶段、错误码与脱敏状态行，大幅降低本地启动异常排查成本。
   - 重构 `service.rs` 中的 `probe_owned_api` / `probe_owned_agent_api` 为统一 `probe_local_http_health`，使用 `Host: 127.0.0.1:<port>` 与 5 秒超时；失败时通过 `RuntimeLogCategory::Health` 记录脱敏的 `stage`（`connect` / `write` / `read` / `status` / `body`）、`ErrorKind`、OS 错误码、已读字节数与截断状态行（绝不记录令牌或第三方响应正文），并补齐 6 场景跨平台单元测试。
+- **补齐连接测试、隧道退出与服务启动的失败诊断日志，并修复更新告警筛选漏显**：点按「测试连接」失败、Cloudflare 隧道子进程意外退出、内置 API 后台任务异常中断或端口绑定/启动配置出错时，现都会在 `server.log` 留下脱敏后的阶段与错误码；同时统一更新模块日志级别，修复「错误与警告」筛选漏掉更新告警的问题。
+  - `lib.rs` / `service.rs` 在 `test_public_connection` 失败时通过 `RuntimeLogCategory::Health` 记录脱敏失败阶段、HTTP 状态码与底层 IO 错误码（不记录公网 URL 与响应体）；`service.rs` 同步补记 `api_task` 退出原因、`TcpListener::bind` OS 错误码及启动配置错误，并按 `Health` 状态映射 `publish()` 日志级别（`Down`/`Conflict` 为 `error`、`Degraded` 为 `warning`）。
+  - `tunnel.rs` 捕获 `cloudflared` 退出码与脱敏错误尾行（屏蔽 URL、本机路径与令牌），并将 `edge_ready` 改为 `Host: 127.0.0.1:<port>` 且按 HTTP 响应边界读取；`updater.rs` 统一将 9 处 `"warn"` 改为 `"warning"`，`audit.rs` 消除锁的裸 `.unwrap()` 并在前后端兼容历史 `"warn"` 记录。
 
 ### 工程与测试优化
 - **命令待审批队列防洪泛上限加固**：为 `POST /agent/v1/exec` 的待审批队列增设单令牌与全局硬上限，防止失控或循环重试的客户端刷爆桌面审批弹窗与内存，并避免单个令牌挤占其他 Muse 的审批通道。

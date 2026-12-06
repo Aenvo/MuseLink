@@ -254,25 +254,34 @@ impl Audit {
             return;
         }
         {
-            let mut secrets = self.secrets.write().unwrap();
+            let mut secrets = self.secrets.write().unwrap_or_else(|e| e.into_inner());
             if !secrets.iter().any(|s| s == value) {
                 secrets.push(value.to_string());
             }
         }
-        let mut buffer = self.state.lock().unwrap();
+        let mut buffer = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for record in &mut buffer.entries {
             record.text = self.redact(&record.text);
         }
     }
     pub fn error(&self) -> Option<String> {
-        self.state.lock().unwrap().error.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error
+            .clone()
     }
     pub(crate) fn redact_text(&self, value: &str) -> String {
         self.redact(value)
     }
     fn redact(&self, value: &str) -> String {
         let mut result = value.to_string();
-        for secret in self.secrets.read().unwrap().iter() {
+        for secret in self
+            .secrets
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
             result = result.replace(secret, "[已隐藏令牌]");
         }
         result = redact_agent_tokens(&result);
@@ -704,7 +713,7 @@ pub(crate) fn query_agent_logs(
                 continue;
             }
             let level = obj.get("level").and_then(Value::as_str).unwrap_or("info");
-            if errors_only && !matches!(level, "error" | "warning") {
+            if errors_only && !matches!(level, "error" | "warning" | "warn") {
                 continue;
             }
             let Some(message) = obj.get("message").and_then(Value::as_str) else {

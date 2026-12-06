@@ -200,6 +200,16 @@ impl ServiceController {
                 setup_error = Some("无法读取现有目录配置，请检查 config.json 和开放目录。".into());
             }
         }
+        let config_load_err = loaded
+            .as_ref()
+            .err()
+            .filter(|error| !is_missing(error))
+            .map(format_io_error);
+        let token_load_err = loaded_token
+            .as_ref()
+            .err()
+            .filter(|error| !is_missing(error))
+            .map(format_io_error);
         let config = loaded.unwrap_or_else(|_| BridgeConfig {
             port: profile.default_port(),
             read_only: true,
@@ -241,8 +251,26 @@ impl ServiceController {
         api.attach_remote_approval(remote_approval.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         api.attach_runtime_logs(logs.clone());
+        if let Some(err) = setup_error
+            .as_deref()
+            .filter(|msg| !(fresh_setup && *msg == "请选择开放目录。"))
+        {
+            let mut causes = Vec::new();
+            if let Some(cfg_err) = &config_load_err {
+                causes.push(format!("config={cfg_err}"));
+            }
+            if let Some(tok_err) = &token_load_err {
+                causes.push(format!("token={tok_err}"));
+            }
+            let detail = if causes.is_empty() {
+                format!("启动配置检查失败：{err}")
+            } else {
+                format!("启动配置检查失败：{err}（{}）", causes.join(", "))
+            };
+            logs.runtime_event(RuntimeLogCategory::Service, "error", &detail);
+        }
         if let Some(err) = remote_approval_err {
-            logs.runtime_entry("warning", &err);
+            logs.runtime_event(RuntimeLogCategory::Service, "warning", &err);
         }
         logs.protect_secret(&api.token());
         if let Some(secret) = access.take_migrated_legacy_secret() {
@@ -1091,13 +1119,18 @@ impl ServiceController {
                 }
             }
             if previous.health != next.health || previous.note != next.note {
-                log_note = Some(next.note.clone());
+                let level = match next.health {
+                    Health::Down | Health::Conflict => "error",
+                    Health::Degraded => "warning",
+                    _ => "info",
+                };
+                log_note = Some((level, next.note.clone()));
             }
             *previous = next;
         });
-        if let Some(note) = log_note {
+        if let Some((level, note)) = log_note {
             self.logs
-                .runtime_event(RuntimeLogCategory::Tunnel, "info", &note);
+                .runtime_event(RuntimeLogCategory::Tunnel, level, &note);
         }
     }
     pub fn spawn_supervisor(self: &Arc<Self>) {
@@ -1231,13 +1264,21 @@ impl ServiceController {
         if !self.connection_configured() {
             return Err("请先保存文件授权并启用 Muse 文件工具".into());
         }
-        if runtime.api_task.as_ref().is_some_and(|t| t.is_finished()) {
-            runtime.api_task.take();
+        if runtime.api_task.as_ref().is_some_and(|t| t.is_finished())
+            && let Some(task) = runtime.api_task.take()
+        {
             runtime.shutdown.take();
+            let exit_reason = match task.await {
+                Ok(Ok(())) => "unexpected clean exit".to_string(),
+                Ok(Err(err)) => format!("io error {}", format_io_error(&err)),
+                Err(join_err) if join_err.is_panic() => "task panicked".to_string(),
+                Err(join_err) if join_err.is_cancelled() => "task cancelled".to_string(),
+                Err(_) => "task join failed".to_string(),
+            };
             self.logs.runtime_event(
                 RuntimeLogCategory::Service,
                 "warning",
-                "内置 API 任务已退出，正在恢复",
+                &format!("内置 API 任务已退出（{exit_reason}），正在恢复"),
             );
         }
         if runtime.api_task.is_none() {
@@ -1259,6 +1300,14 @@ impl ServiceController {
             let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
                 Ok(listener) => listener,
                 Err(e) => {
+                    self.logs.runtime_event(
+                        RuntimeLogCategory::Service,
+                        "error",
+                        &format!(
+                            "内置 API 监听绑定失败（127.0.0.1:{port}）：{}",
+                            format_io_error(&e)
+                        ),
+                    );
                     let message = if e.kind() == std::io::ErrorKind::AddrInUse {
                         format!("端口 {port} 被其他进程占用；本应用未取得服务归属")
                     } else {
@@ -1324,6 +1373,13 @@ impl ServiceController {
             if let Some(diagnostic) = &observation.cloudflare_diagnostic {
                 self.logs
                     .runtime_event(RuntimeLogCategory::Tunnel, "warning", diagnostic.message);
+            }
+            if let Some(detail) = &observation.exit_detail {
+                self.logs.runtime_event(
+                    RuntimeLogCategory::Tunnel,
+                    "warning",
+                    &format!("cloudflared 退出诊断：{detail}"),
+                );
             }
         }
         let observed = match observed {
@@ -2055,6 +2111,7 @@ impl ServiceController {
         token_version: Option<&str>,
         policy: &AccessPolicy,
         success: bool,
+        failure_detail: Option<&str>,
     ) -> Result<(), String> {
         let _update = self.access_update.lock().await;
         if self.access.policy().as_ref() != Some(policy)
@@ -2067,14 +2124,17 @@ impl ServiceController {
             status.agent_probe_at = Some(now_iso());
             status.agent_public_verified = Some(success);
         })?;
+        let message = if success {
+            "入口健康检查已通过".to_string()
+        } else if let Some(detail) = failure_detail.filter(|s| !s.is_empty()) {
+            format!("入口健康检查未通过（{detail}）")
+        } else {
+            "入口健康检查未通过".to_string()
+        };
         self.logs.runtime_event(
             RuntimeLogCategory::Health,
             if success { "info" } else { "warning" },
-            if success {
-                "入口健康检查已通过"
-            } else {
-                "入口健康检查未通过"
-            },
+            &message,
         );
         Ok(())
     }
@@ -3265,6 +3325,7 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
+            exit_detail: None,
         };
         controller.publish(
             Health::Up,
@@ -3327,6 +3388,7 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
+            exit_detail: None,
         };
         controller.publish(
             Health::Up,
@@ -3340,7 +3402,7 @@ mod tests {
             .mark_public_result(&expected, false, "legacy failed")
             .unwrap();
         controller
-            .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true)
+            .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true, None)
             .await
             .unwrap();
         controller.publish(Health::Up, true, observation, "configured".into(), 1234);
@@ -3352,13 +3414,105 @@ mod tests {
         assert_eq!(controller.status().agent_public_verified, None);
         assert!(
             controller
-                .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true)
+                .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true, None)
                 .await
                 .is_err()
         );
         controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn runtime_logs_record_health_levels_public_probe_detail_and_setup_errors() {
+        let profile = profile();
+        let home = profile.home.clone();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("desktop-state.json"), "{broken-json").unwrap();
+        let broken = ServiceController::open_inner(profile.clone(), Some(0));
+        let startup_entries = broken.logs.recent(None, 50).entries;
+        assert!(startup_entries.iter().any(|r| {
+            r.text.contains("\"category\":\"service\"")
+                && r.text.contains("\"level\":\"error\"")
+                && r.text.contains("启动配置检查失败")
+        }));
+        drop(broken);
+        std::fs::remove_dir_all(&home).unwrap();
+
+        let clean_profile = super::tests::profile();
+        let clean_home = clean_profile.home.clone();
+        let controller = ServiceController::open_inner(clean_profile, Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("files".into(), clean_home.join("files"))].into(),
+                read: GrantScope::Folders,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        controller.set_agent_access(true).await.unwrap();
+        let (_probe_secret, _probe_guard, token_version, policy) =
+            controller.agent_probe_context().await.unwrap();
+        let observation = TunnelObservation {
+            cloudflare_diagnostic: None,
+            configured: true,
+            online: true,
+            url: Some("https://test.ts.net".into()),
+            note: "configured".into(),
+            exit_detail: None,
+        };
+        controller.publish(
+            Health::Up,
+            true,
+            observation.clone(),
+            "configured".into(),
+            1234,
+        );
+        let expected = controller.status();
+        controller
+            .mark_agent_public_result(
+                &expected,
+                token_version.as_deref(),
+                &policy,
+                false,
+                Some("stage=status http=502"),
+            )
+            .await
+            .unwrap();
+        controller.publish(
+            Health::Degraded,
+            true,
+            Default::default(),
+            "degraded-note".into(),
+            1234,
+        );
+        controller.publish(
+            Health::Down,
+            false,
+            Default::default(),
+            "down-note".into(),
+            1234,
+        );
+        let entries = controller.logs.recent(None, 100).entries;
+        assert!(entries.iter().any(|r| {
+            r.text.contains("\"category\":\"health\"")
+                && r.text.contains("\"level\":\"warning\"")
+                && r.text.contains("stage=status http=502")
+        }));
+        assert!(entries.iter().any(|r| {
+            r.text.contains("\"category\":\"tunnel\"")
+                && r.text.contains("\"level\":\"warning\"")
+                && r.text.contains("degraded-note")
+        }));
+        assert!(entries.iter().any(|r| {
+            r.text.contains("\"category\":\"tunnel\"")
+                && r.text.contains("\"level\":\"error\"")
+                && r.text.contains("down-note")
+        }));
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(clean_home).unwrap();
     }
     #[tokio::test]
     async fn failed_installer_can_restore_the_persisted_connection_intent() {

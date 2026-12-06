@@ -17,6 +17,9 @@
 ### 不具合修正・改善
 - **内蔵 API 起動ヘルスプローブの堅牢化と詳細な失敗診断ログ出力**（[#39](https://github.com/Aenvo/MuseLink/issues/39) · [@zzahng87-cell](https://github.com/zzahng87-cell) 報告）：起動時および定期監視のローカルヘルスチェックで TCP FIN を待たず `Content-Length` / `chunked` 受信完了時点で即座に判定するよう改善（`HTTP/1.0` および透過ループバックプロキシ対応）し、失敗時の正確な段階・OS エラーコード・伏せ字済みステータス行を `server.log` に記録するようにしました。
   - `service.rs` の `probe_owned_api` / `probe_owned_agent_api` を `probe_local_http_health` へ統合し、`Host: 127.0.0.1:<port>` と 5 秒タイムアウトを採用。失敗時は `RuntimeLogCategory::Health` で `stage`（`connect` / `write` / `read` / `status` / `body`）・`ErrorKind`・OS エラー番号・受信バイト数・短縮ステータス行のみを記録（トークンや外部本文は非記録）し、6 シナリオのクロスプラットフォーム単体テストを追加しました。
+- **接続テスト・Cloudflare トンネル終了・起動エラーの失敗診断ログを拡充し、更新警告フィルタ漏れを修正**：接続テスト失敗、`cloudflared` 異常終了、内蔵 API タスク中断、ポートバインド／起動設定エラー時の伏せ字済み診断詳細を `server.log` へ記録するようにし、更新チェック警告が「エラーと警告」フィルタから漏れる不具合を修正しました。
+  - `lib.rs` / `service.rs` で `test_public_connection` 失敗時の段階・HTTP ステータス・下位 IO エラー番号を `RuntimeLogCategory::Health` へ記録（URL や応答本文は非記録）。さらに `service.rs` で `api_task` 終了理由・`TcpListener::bind` の OS エラー番号・起動設定エラーを記録し、`publish()` のログレベルを `Health` 状態に応じて分類（`Down`/`Conflict` は `error`、`Degraded` は `warning`）しました。
+  - `tunnel.rs` で `cloudflared` の終了コードと伏せ字済みエラー末尾行（URL・ホストパス・トークンをマスク）を収集し、`edge_ready` も `Host: 127.0.0.1:<port>` と HTTP 応答境界読み取りへ堅牢化。`updater.rs` の 9 箇所の `"warn"` を `"warning"` に統一し、`audit.rs` のロック `.unwrap()` を解消しつつ過去ログの `"warn"` 互換を維持しました。
 
 ### エンジニアリング・テスト改善
 - **コマンド承認待ちキューのフラッド防止上限を追加**：`POST /agent/v1/exec` の承認待ちキューにトークン別・全体ハード上限を設け、暴走や再試行ループによるデスクトップ承認ダイアログの溢れや他トークンの枯渇を防止しました。

@@ -138,7 +138,7 @@ export function filterLogRows(
     if (!matchesLogScope(row, scope)) return false;
     if (search && !row.searchText.includes(search)) return false;
     if (startMs !== null && (!row.time || !Number.isFinite(row.timeMs) || row.timeMs < startMs)) return false;
-    const failure = Number(row.code) >= 400 || row.code === "error" || row.code === "warning";
+    const failure = Number(row.code) >= 400 || row.code === "error" || row.code === "warning" || row.code === "warn";
     return resultFilter === "all" || (resultFilter === "errors" ? failure : !failure);
   });
 }

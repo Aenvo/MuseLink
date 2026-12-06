@@ -17,6 +17,9 @@
 ### 수정 및 개선
 - **내장 API 시작 상태 프로브 강화 및 상세 실패 진단 로그 기록**([#39](https://github.com/Aenvo/MuseLink/issues/39), [@zzahng87-cell](https://github.com/zzahng87-cell) 제보): 시작 및 주기 점검 상태 확인이 TCP FIN 종료를 기다리지 않고 `Content-Length` / `chunked` 본문 수신 완료 즉시 반환하도록 개선(`HTTP/1.0` 및 투명 루프백 프록시 대응)하고, 실패 시 정확한 단계·OS 오류 코드·마스킹된 상태 줄을 `server.log`에 기록합니다.
   - `service.rs`의 `probe_owned_api` / `probe_owned_agent_api`를 `probe_local_http_health`로 통합하고 `Host: 127.0.0.1:<port>` 및 5초 제한 시간을 적용했습니다. 실패 시 `RuntimeLogCategory::Health`로 `stage`(`connect` / `write` / `read` / `status` / `body`), `ErrorKind`, OS 오류 코드, 수신 바이트 수, 축약 상태 줄만 기록(토큰 및 타 서비스 본문 비노출)하며 6개 시나리오의 크로스 플랫폼 단위 테스트를 추가했습니다.
+- **연결 테스트·Cloudflare 터널 종료·시작 오류의 실패 진단 로그 보강 및 업데이트 경고 필터 누락 수정**: 연결 테스트 실패, `cloudflared` 비정상 종료, 내장 API 작업 중단, 포트 바인딩 및 시작 구성 오류 시 마스킹된 실패 단계와 오류 코드를 `server.log`에 기록하도록 보강하고, 업데이트 경고가 **오류 및 경고** 필터에서 누락되던 문제를 수정했습니다.
+  - `lib.rs` / `service.rs`에서 `test_public_connection` 실패 시 실패 단계·HTTP 상태 코드·하위 IO 오류 코드를 `RuntimeLogCategory::Health`로 기록(URL 및 응답 본문 비노출)하고, `service.rs`에 `api_task` 종료 사유·`TcpListener::bind` OS 오류 코드·시작 구성 오류 기록 및 `Health` 상태별 `publish()` 로그 레벨 매핑(`Down`/`Conflict`는 `error`, `Degraded`는 `warning`)을 반영했습니다.
+  - `tunnel.rs`에서 `cloudflared` 종료 코드와 마스킹된 오류 출력(URL·호스트 경로·토큰 차단)을 수집하고 `edge_ready`를 `Host: 127.0.0.1:<port>` 및 HTTP 응답 경계 읽기 방식으로 강화했으며, `updater.rs`의 9곳 `"warn"`을 `"warning"`으로 통일하고 `audit.rs`의 잠금 `.unwrap()` 제거 및 기존 `"warn"` 로그 필터 호환성을 추가했습니다.
 
 ### 엔지니어링 및 테스트 개선
 - **명령 승인 대기열 플러딩 방지 상한 강화**: `POST /agent/v1/exec` 승인 대기열에 토큰별·전역 하드 상한을 추가하여 폭주하거나 재시도 루프에 빠진 에이전트가 데스크톱 승인 창을 도배하거나 다른 Muse의 승인 흐름을 막는 상황을 방지했습니다.

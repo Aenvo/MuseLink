@@ -490,7 +490,7 @@ async fn check_static_manifest_from_endpoint(
         .build()
         .map_err(|_| "更新检查暂时不可用，请稍后重试".to_string())?;
     let mut response = client.get(endpoint).send().await.map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新检查失败：{error}"));
+        logs.runtime_entry("warning", &format!("更新检查失败：{error}"));
         "更新检查失败，请检查网络连接后重试".to_string()
     })?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -510,24 +510,24 @@ async fn check_static_manifest_from_endpoint(
     }
     if response.status() != reqwest::StatusCode::OK {
         logs.runtime_entry(
-            "warn",
+            "warning",
             &format!("更新检查返回异常状态码：{}", response.status()),
         );
         return Err("更新检查暂时不可用，请稍后重试".into());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新清单读取中断：{error}"));
+        logs.runtime_entry("warning", &format!("更新清单读取中断：{error}"));
         "更新检查失败，请检查网络连接后重试".to_string()
     })? {
         if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
-            logs.runtime_entry("warn", "更新清单响应超出允许大小");
+            logs.runtime_entry("warning", "更新清单响应超出允许大小");
             return Err("更新检查暂时不可用，请稍后重试".into());
         }
         bytes.extend_from_slice(&chunk);
     }
     let manifest: StaticReleaseManifest = serde_json::from_slice(&bytes).map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新清单解析失败：{error}"));
+        logs.runtime_entry("warning", &format!("更新清单解析失败：{error}"));
         "更新检查暂时不可用，请稍后重试".to_string()
     })?;
     let remote_version = manifest
@@ -754,7 +754,7 @@ async fn run_update_check(
             Err(error) => {
                 service
                     .logs
-                    .runtime_entry("warn", &format!("更新检查失败：{error}"));
+                    .runtime_entry("warning", &format!("更新检查失败：{error}"));
                 Err(check_error_message(&error))
             }
         }
@@ -920,7 +920,7 @@ pub async fn install_update(
         Err(error) => {
             state
                 .logs
-                .runtime_entry("warn", &format!("更新下载或校验失败：{error}"));
+                .runtime_entry("warning", &format!("更新下载或校验失败：{error}"));
             return Err(install_error_message(&error));
         }
     };
@@ -938,7 +938,7 @@ pub async fn install_update(
     if let Err(error) = state.suspend_for_update().await {
         state
             .logs
-            .runtime_entry("warn", &format!("更新前停服失败：{error}"));
+            .runtime_entry("warning", &format!("更新前停服失败：{error}"));
         return Err("更新前停止本地服务失败，请稍后重试".into());
     }
 
@@ -961,7 +961,7 @@ pub async fn install_update(
             state.exiting.store(false, Ordering::SeqCst);
             state
                 .logs
-                .runtime_entry("warn", &format!("更新安装器启动失败：{error}"));
+                .runtime_entry("warning", &format!("更新安装器启动失败：{error}"));
             state.resume_after_update_failure().await;
             Err("更新安装失败，已尝试恢复原连接；也可前往 GitHub Releases 手动更新".into())
         }
@@ -1153,6 +1153,8 @@ mod tests {
         assert!(written.contains("发现新版本 v9.9.9"));
         assert!(written.contains("更新检查返回异常状态码：503"));
         assert!(written.contains("更新清单解析失败："));
+        assert!(written.contains("\"level\":\"warning\""));
+        assert!(!written.contains("\"level\":\"warn\""));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
