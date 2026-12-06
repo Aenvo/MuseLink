@@ -276,9 +276,15 @@ impl ServiceController {
         api.attach_remote_approval(remote_approval.clone());
         let logs = Arc::new(Audit::runtime(profile.home.join("server.log")));
         api.attach_runtime_logs(logs.clone());
+        let select_open_dir = msg(
+            "请选择开放目录。",
+            "Choose a shared folder.",
+            "Choose a shared folder.",
+            "Choose a shared folder.",
+        );
         if let Some(err) = setup_error
             .as_deref()
-            .filter(|msg| !(fresh_setup && *msg == "请选择开放目录。"))
+            .filter(|m| !(fresh_setup && *m == select_open_dir.as_str()))
         {
             let mut causes = Vec::new();
             if let Some(cfg_err) = &config_load_err {
@@ -288,9 +294,21 @@ impl ServiceController {
                 causes.push(format!("token={tok_err}"));
             }
             let detail = if causes.is_empty() {
-                format!("启动配置检查失败：{err}")
+                msgf(
+                    "启动配置检查失败：{}",
+                    "Startup configuration check failed: {}",
+                    "起動構成チェックに失敗しました：{}",
+                    "시작 구성 검사에 실패했습니다: {}",
+                    &[&err],
+                )
             } else {
-                format!("启动配置检查失败：{err}（{}）", causes.join(", "))
+                msgf(
+                    "启动配置检查失败：{}（{}）",
+                    "Startup configuration check failed: {} ({})",
+                    "起動構成チェックに失敗しました：{}（{}）",
+                    "시작 구성 검사에 실패했습니다: {}({})",
+                    &[&err, &causes.join(", ")],
+                )
             };
             logs.runtime_event(RuntimeLogCategory::Service, "error", &detail);
         }
@@ -1611,9 +1629,12 @@ impl ServiceController {
                     self.logs.runtime_event(
                         RuntimeLogCategory::Service,
                         "error",
-                        &format!(
-                            "内置 API 监听绑定失败（127.0.0.1:{port}）：{}",
-                            format_io_error(&e)
+                        &msgf(
+                            "内置 API 监听绑定失败（127.0.0.1:{}）：{}",
+                            "Failed to bind the built-in API listener (127.0.0.1:{}): {}",
+                            "組み込み API リスナーのバインドに失敗しました（127.0.0.1:{}）：{}",
+                            "기본 제공 API 리스너를 바인딩하지 못했습니다(127.0.0.1:{}): {}",
+                            &[&port, &format_io_error(&e)],
                         ),
                     );
                     let message = if e.kind() == std::io::ErrorKind::AddrInUse {
@@ -1711,7 +1732,13 @@ impl ServiceController {
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,
                     "warning",
-                    &format!("cloudflared 退出诊断：{detail}"),
+                    &msgf(
+                        "cloudflared 退出诊断：{}",
+                        "cloudflared exit diagnostic: {}",
+                        "cloudflared の終了診断：{}",
+                        "cloudflared 종료 진단: {}",
+                        &[&detail],
+                    ),
                 );
             }
         }
