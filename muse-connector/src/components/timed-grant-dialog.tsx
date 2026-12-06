@@ -341,14 +341,9 @@ export default function TimedGrantDialog({
           </Button>
           <Button
             type="button"
-            variant="outline"
+            variant={isFull ? "danger" : "warning"}
             disabled={!tokenId || !acknowledged || !longConfirmOk || countdown > 0 || submitting}
             onClick={() => void submit()}
-            className={
-              isFull
-                ? "border-danger-border bg-danger-surface text-danger-foreground hover:bg-danger-surface-hover hover:text-banner-full-fg disabled:opacity-45"
-                : "border-border bg-transparent text-warning-foreground hover:bg-accent hover:text-warning-foreground disabled:opacity-45"
-            }
           >
             <AlertTriangle data-icon="inline-start" className="size-4" />
             {countdown > 0 ? t("确认（{0}s）", countdown) : t("确认开启")}

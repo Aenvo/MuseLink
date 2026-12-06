@@ -21,12 +21,12 @@ function formatProviderDisplay(
 ) {
   const base =
     provider === "tailscale_serve"
-      ? t("Tailscale Serve（仅 Tailnet 内网）")
+      ? "Tailscale Serve"
       : provider === "cloudflare_named"
         ? t("Cloudflare 命名隧道")
-        : t("Tailscale Funnel");
+        : "Tailscale Funnel";
   if (provider !== "cloudflare_named" && typeof port === "number" && port !== 443) {
-    return `${base} (:${port})`;
+    return `${base} :${port}`;
   }
   return base;
 }
@@ -93,7 +93,7 @@ export default function ConnectionSwitchDialog({ bridge }: { bridge: BridgeModel
 
         <div className="flex flex-col gap-3.5 text-sm">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={expandingPublic ? "destructive" : "secondary"}>
+            <Badge variant={expandingPublic ? "danger" : "warning"}>
               {expandingPublic
                 ? t("暴露面扩大：内网 → 公网")
                 : narrowingTailnet
@@ -116,7 +116,7 @@ export default function ConnectionSwitchDialog({ bridge }: { bridge: BridgeModel
                 {current.muse_name ?? t("未上报名称")}
               </span>
               {current.token_note ? (
-                <Badge variant="secondary">{t("备注：{0}", current.token_note)}</Badge>
+                <Badge variant="secondary">{current.token_note}</Badge>
               ) : null}
               <code className="font-mono text-caption text-muted-foreground">{current.token_hint}</code>
             </div>
@@ -127,50 +127,55 @@ export default function ConnectionSwitchDialog({ bridge }: { bridge: BridgeModel
             ) : null}
           </div>
 
-          <div className="flex flex-col gap-2 rounded-md border bg-muted/40 p-3">
+          <div className="flex flex-col gap-1.5 rounded-md border bg-muted/40 p-3">
             <span className="text-caption text-muted-foreground">{t("切换变更")}</span>
             <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
               <span>{formatProviderDisplay(t, current.from_provider, current.from_https_port)}</span>
               <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
               <span>{formatProviderDisplay(t, current.to_provider, current.to_https_port)}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-caption text-muted-foreground">
-              <Badge variant="outline">
-                {current.from_exposure === "tailnet" ? t("仅 Tailnet 内网") : t("公网 HTTPS")}
-              </Badge>
-              <span>→</span>
-              <Badge variant={current.to_exposure === "public" ? "destructive" : "secondary"}>
-                {current.to_exposure === "tailnet" ? t("仅 Tailnet 内网") : t("公网 HTTPS")}
-              </Badge>
-            </div>
           </div>
 
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-md border border-status-warning/45 bg-banner-sandbox-bg/30 p-3 text-caption text-foreground"
+            className={
+              expandingPublic
+                ? "flex items-start gap-2 rounded-md border border-danger-border bg-danger-surface/65 p-3 text-caption text-danger-foreground"
+                : "flex items-start gap-2 rounded-md border border-status-warning/45 bg-banner-sandbox-bg/30 p-3 text-caption text-foreground"
+            }
           >
-            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-status-warning" />
+            <AlertTriangle
+              className={
+                expandingPublic
+                  ? "mt-0.5 size-4 shrink-0 text-status-error"
+                  : "mt-0.5 size-4 shrink-0 text-status-warning"
+              }
+            />
             <div className="flex flex-col gap-1">
               <span>
                 {expandingPublic
-                  ? t("切换后入口将从仅 Tailnet 内网变为公网 HTTPS 可达（仍需令牌鉴权）；若启用了远程审批，请确保已设置独立 PIN。")
+                  ? t("切换后将转为公网入口（仍需有效令牌）；如开启了远程审批，请保持独立 PIN 开启。")
                   : narrowingTailnet
-                    ? t("切换后公网入口将关闭，仅同一 Tailnet 内设备可访问；若 Muse 运行在云端（不在同一 Tailnet），切换后会立即断开连接。")
-                    : t("切换将在确认后短暂中断当前连接并重新建立隧道。")}
+                    ? t("切换后将关闭公网入口，仅同一 Tailnet 内设备可访问；云端 Muse 若不在同一 Tailnet 将会断开。")
+                    : t("切换期间当前连接会短暂中断并重新建立。")}
               </span>
-              <span className="text-muted-foreground">
+              <span className={expandingPublic ? "text-danger-foreground/85" : "text-muted-foreground"}>
                 {current.address_will_change
-                  ? t("注意：本次切换会导致旧 HTTPS 地址失效，切换完成后需在 Muse 中更新连接器地址。")
-                  : t("说明：HTTPS 域名与端口保持不变，仅调整公网/内网可达范围，切换期间连接会短暂中断。")}
+                  ? t("切换后连接地址会改变，请前往「连接」页复制新地址并更新到 Muse。")
+                  : t("连接地址不变，切换期间连接会短暂中断。")}
               </span>
             </div>
           </div>
 
-          <Separator />
-          <div className="flex flex-col gap-1 text-caption">
-            <span className="text-muted-foreground">{t("来自 Muse 的说明（仅供参考）")}</span>
-            <p className="break-words text-foreground">{current.reason}</p>
-          </div>
+          {current.reason.trim() ? (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-1 text-caption">
+                <span className="text-muted-foreground">{t("切换原因")}</span>
+                <p className="break-words text-foreground">{current.reason}</p>
+              </div>
+            </>
+          ) : null}
         </div>
 
         <DialogFooter className="gap-2">
@@ -179,7 +184,7 @@ export default function ConnectionSwitchDialog({ bridge }: { bridge: BridgeModel
           </Button>
           <Button
             type="button"
-            variant={expandingPublic ? "destructive" : "default"}
+            variant={expandingPublic ? "danger" : "warning"}
             disabled={disabled}
             onClick={() => void resolve(true)}
           >

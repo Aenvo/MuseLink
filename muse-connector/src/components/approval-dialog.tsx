@@ -175,7 +175,7 @@ export default function ApprovalDialog({ bridge }: { bridge: BridgeModel }) {
                 {current.muse_name ?? t("未上报名称")}
               </span>
               {current.token_note ? (
-                <Badge variant="secondary">{t("备注：{0}", current.token_note)}</Badge>
+                <Badge variant="secondary">{current.token_note}</Badge>
               ) : null}
               <code className="font-mono text-caption text-muted-foreground">{current.token_hint}</code>
             </div>
