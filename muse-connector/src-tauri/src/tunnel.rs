@@ -2439,6 +2439,7 @@ exec /bin/sleep 15
 
     #[tokio::test]
     async fn cloudflare_output_redacts_exit_detail_and_edge_ready_handles_keepalive() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let mut output = CloudflareOutput::default();
