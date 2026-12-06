@@ -321,8 +321,8 @@ pub(crate) fn sanitize_note(raw: &str) -> Result<String, String> {
         return Err(crate::profile::msg(
             "备注长度不能超过 48 个字符",
             "The note cannot exceed 48 characters",
-            "The note cannot exceed 48 characters",
-            "The note cannot exceed 48 characters",
+            "備考は48文字以内にしてください",
+            "메모는 48자를 초과할 수 없습니다",
         ));
     }
     if trimmed
@@ -332,8 +332,8 @@ pub(crate) fn sanitize_note(raw: &str) -> Result<String, String> {
         return Err(crate::profile::msg(
             "备注包含不允许的控制字符",
             "The note contains disallowed control characters",
-            "The note contains disallowed control characters",
-            "The note contains disallowed control characters",
+            "備考に使用できない制御文字が含まれています",
+            "메모에 허용되지 않은 제어 문자가 포함되어 있습니다",
         ));
     }
     Ok(trimmed.to_owned())
@@ -346,8 +346,8 @@ pub(crate) fn sanitize_muse_name(raw: &str) -> Result<String, String> {
         return Err(crate::profile::msg(
             "Muse 名称长度须为 1 至 32 个字符",
             "The Muse name must be 1 to 32 characters",
-            "The Muse name must be 1 to 32 characters",
-            "The Muse name must be 1 to 32 characters",
+            "Muse 名は1〜32文字でなければなりません",
+            "Muse 이름은 1~32자여야 합니다",
         ));
     }
     if trimmed
@@ -357,8 +357,8 @@ pub(crate) fn sanitize_muse_name(raw: &str) -> Result<String, String> {
         return Err(crate::profile::msg(
             "Muse 名称包含不允许的控制字符",
             "The Muse name contains disallowed control characters",
-            "The Muse name contains disallowed control characters",
-            "The Muse name contains disallowed control characters",
+            "Muse 名に使用できない制御文字が含まれています",
+            "Muse 이름에 허용되지 않은 제어 문자가 포함되어 있습니다",
         ));
     }
     Ok(trimmed.to_owned())
@@ -381,8 +381,8 @@ pub(crate) fn sanitize_roots(
         return Err(crate::profile::msg(
             "请至少选择一个授权目录，或设为跟随全局授权",
             "Select at least one authorized folder, or set it to follow the global authorization",
-            "Select at least one authorized folder, or set it to follow the global authorization",
-            "Select at least one authorized folder, or set it to follow the global authorization",
+            "認可済みフォルダーを少なくとも1つ選択するか、グローバル認可に従うよう設定してください",
+            "권한이 부여된 폴더를 하나 이상 선택하거나 전역 권한을 따르도록 설정하세요",
         ));
     }
     let mut normalized = Vec::new();
@@ -398,8 +398,8 @@ pub(crate) fn sanitize_roots(
             return Err(crate::profile::msg(
                 "目录范围无效",
                 "The folder scope is invalid",
-                "The folder scope is invalid",
-                "The folder scope is invalid",
+                "フォルダーのスコープが無効です",
+                "폴더 범위가 올바르지 않습니다",
             ));
         }
         let mut segments = Vec::new();
@@ -408,8 +408,8 @@ pub(crate) fn sanitize_roots(
                 return Err(crate::profile::msg(
                     "目录范围无效",
                     "The folder scope is invalid",
-                    "The folder scope is invalid",
-                    "The folder scope is invalid",
+                    "フォルダーのスコープが無効です",
+                    "폴더 범위가 올바르지 않습니다",
                 ));
             }
             segments.push(seg);
@@ -418,8 +418,8 @@ pub(crate) fn sanitize_roots(
             return Err(crate::profile::msg(
                 "目录别名无效",
                 "The folder alias is invalid",
-                "The folder alias is invalid",
-                "The folder alias is invalid",
+                "フォルダーのエイリアスが無効です",
+                "폴더 별칭이 올바르지 않습니다",
             ));
         }
         normalized.push(segments.join("/"));
@@ -446,8 +446,8 @@ pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32
         return Err(crate::profile::msg(
             "无效的令牌 ID",
             "Invalid token ID",
-            "Invalid token ID",
-            "Invalid token ID",
+            "トークン ID が無効です",
+            "토큰 ID가 올바르지 않습니다",
         ));
     }
     if let Some(name) = record.muse_name.as_deref() {
@@ -461,8 +461,8 @@ pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32
     decode_hex_digest(&record.token_hash).ok_or(crate::profile::msg(
         "无效的令牌哈希",
         "Invalid token hash",
-        "Invalid token hash",
-        "Invalid token hash",
+        "トークン ハッシュが無効です",
+        "토큰 해시가 올바르지 않습니다",
     ))
 }
 

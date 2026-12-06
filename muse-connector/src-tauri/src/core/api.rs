@@ -470,8 +470,8 @@ impl ApiState {
             return Err(crate::profile::msg(
                 "至少保留一个开放目录",
                 "Keep at least one shared folder",
-                "Keep at least one shared folder",
-                "Keep at least one shared folder",
+                "共有フォルダーを少なくとも1つ残してください",
+                "공유 폴더를 하나 이상 유지하세요",
             ));
         }
         cfg.ensure_roots().map_err(|e| e.to_string())?;
@@ -479,8 +479,8 @@ impl ApiState {
             crate::profile::msg(
                 "保存文件配置失败，原配置已保留",
                 "Saving the file configuration failed; the original configuration was kept",
-                "Saving the file configuration failed; the original configuration was kept",
-                "Saving the file configuration failed; the original configuration was kept",
+                "ファイル設定の保存に失敗しました。元の設定が保持されています",
+                "파일 구성 저장에 실패했습니다. 원래 구성은 유지되었습니다",
             )
         })?;
         *self.inner.config.write().unwrap() = cfg;
@@ -495,8 +495,8 @@ impl ApiState {
             crate::profile::msg(
                 "令牌更新锁不可用",
                 "The token update lock is unavailable",
-                "The token update lock is unavailable",
-                "The token update lock is unavailable",
+                "トークン更新ロックは利用できません",
+                "토큰 업데이트 잠금을 사용할 수 없습니다",
             )
         })?;
         if !authorized(&self.inner.token.read().unwrap()) {
@@ -507,8 +507,8 @@ impl ApiState {
             crate::profile::msg(
                 "保存令牌失败，原令牌仍有效",
                 "Saving the token failed; the original token is still valid",
-                "Saving the token failed; the original token is still valid",
-                "Saving the token failed; the original token is still valid",
+                "トークンの保存に失敗しました。元のトークンは引き続き有効です",
+                "토큰 저장에 실패했습니다. 원래 토큰은 계속 유효합니다",
             )
         })?;
         self.inner.audit.protect_secret(&new_token);
