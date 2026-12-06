@@ -298,7 +298,7 @@ fn expand_path(path: &Path) -> PathBuf {
         }
     }
     out.push_str(rest);
-    PathBuf::from(out)
+    normalize_host_home_prefix(PathBuf::from(out))
 }
 
 #[cfg(test)]

@@ -133,6 +133,7 @@ pub struct ServiceController {
     fresh_setup: bool,
     setup_error: RwLock<Option<String>>,
     tools: std::sync::Mutex<Option<(Instant, Value)>>,
+    tailscale_preflight: std::sync::Mutex<Option<(Instant, crate::tunnel::TailscalePreflight)>>,
     run_id: String,
     port_override: Option<u16>,
     pub exiting: AtomicBool,
@@ -318,6 +319,7 @@ impl ServiceController {
             fresh_setup,
             setup_error: RwLock::new(setup_error),
             tools: std::sync::Mutex::new(None),
+            tailscale_preflight: std::sync::Mutex::new(None),
             run_id: format!(
                 "{}-{}",
                 std::process::id(),
@@ -1068,6 +1070,30 @@ impl ServiceController {
     }
     pub(crate) fn invalidate_tool_status(&self) {
         *self.tools.lock().unwrap() = None;
+        *self.tailscale_preflight.lock().unwrap() = None;
+    }
+    pub async fn tailscale_preflight(
+        &self,
+        force: bool,
+    ) -> Option<crate::tunnel::TailscalePreflight> {
+        if self.profile.is_development() {
+            return None;
+        }
+        if force {
+            self.invalidate_tool_status();
+        } else if let Some((checked, cached)) = self.tailscale_preflight.lock().unwrap().clone() {
+            let ttl = if cached.state == crate::tunnel::TailscalePreflightState::Ready {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_secs(10)
+            };
+            if checked.elapsed() < ttl {
+                return Some(cached);
+            }
+        }
+        let result = crate::tunnel::probe_tailscale_preflight().await;
+        *self.tailscale_preflight.lock().unwrap() = Some((Instant::now(), result.clone()));
+        Some(result)
     }
     fn tool_status(&self) -> Value {
         let mut tools = self.tools.lock().unwrap();
@@ -1585,12 +1611,14 @@ impl ServiceController {
         if runtime.api_task.is_some() {
             self.stop_locked(&mut runtime).await?;
         }
+        let next_exec_limit = config.exec_concurrency_limit();
         if let Err(e) = self.api.update_config(config) {
             if resume {
                 let _ = self.start_locked(&mut runtime).await;
             }
             return Err(e);
         }
+        self.exec.set_exec_concurrency_limit(next_exec_limit);
         self.legacy_config_loaded.store(true, Ordering::Relaxed);
         if !self.initialized.load(Ordering::Relaxed) {
             if !self.profile.token_path().exists() {
@@ -1605,7 +1633,9 @@ impl ServiceController {
         }
         if resume && let Err(e) = self.start_locked(&mut runtime).await {
             let _ = self.stop_locked(&mut runtime).await;
+            let old_exec_limit = old.exec_concurrency_limit();
             if self.api.update_config(old).is_ok() {
+                self.exec.set_exec_concurrency_limit(old_exec_limit);
                 let _ = self.start_locked(&mut runtime).await;
             }
             return Err(format!("新配置未能启用，已尝试恢复旧配置：{e}"));

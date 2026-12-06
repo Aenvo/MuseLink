@@ -107,9 +107,13 @@ export function parseLog(record: LogRecord): ParsedLog {
     const errorSuffix = typeof object.error === "string" && object.error.trim()
       ? `· ${object.error.trim()}`
       : null;
+    const endpointStr = typeof object.endpoint === "string" ? object.endpoint : "";
+    const pathPart = typeof object.path === "string" && object.path && !endpointStr.endsWith(`/${object.path}`)
+      ? object.path
+      : null;
     return {
       record, time, timeMs, searchText, object,
-      summary: [tokenPrefix, object.method, object.endpoint, object.root, object.path, errorSuffix, object.message, actorSuffix].filter(Boolean).join(" "),
+      summary: [tokenPrefix, object.method, object.endpoint, object.root, pathPart, errorSuffix, object.message, actorSuffix].filter(Boolean).join(" "),
       code: String(object.code ?? object.level ?? "—"),
     };
   } catch {

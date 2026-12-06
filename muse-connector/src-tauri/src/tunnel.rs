@@ -141,6 +141,9 @@ pub fn discover_executable(name: &str) -> Option<PathBuf> {
     }
     if let Some(program) = std::env::var_os("ProgramFiles") {
         let program = PathBuf::from(program);
+        if name == "tailscale.exe" {
+            candidates.push(program.join("Tailscale").join(name));
+        }
         candidates.push(program.join("cloudflared").join(name));
         candidates.push(program.join("WinGet/Links").join(name));
         if name == "cloudflared.exe" {
@@ -161,6 +164,11 @@ pub fn discover_executable(name: &str) -> Option<PathBuf> {
                 }
             }
         }
+    }
+    if name == "tailscale.exe"
+        && let Some(program_x86) = std::env::var_os("ProgramFiles(x86)")
+    {
+        candidates.push(PathBuf::from(program_x86).join("Tailscale").join(name));
     }
     if cfg!(unix) {
         if let Some(home) = dirs::home_dir() {
@@ -680,12 +688,14 @@ impl TunnelManager {
         pin_https_port: bool,
     ) -> Result<TunnelObservation, String> {
         if self.profile.is_development() {
+            self.relocated_from = None;
             self.current = settings.clone();
             self.port = port;
             self.usage = TunnelUse::ManagedChild;
             return self.observe().await;
         }
         self.configuration_conflict = false;
+        self.relocated_from = None;
         validate_provider(settings).inspect_err(|_| self.configuration_conflict = true)?;
         let mut created_here = false;
         let mut relocated_port: Option<u16> = None;
@@ -762,7 +772,9 @@ impl TunnelManager {
             }
         }
         let mut observed = self.observe().await;
-        if let (Ok(observation), Some(chosen)) = (&mut observed, relocated_port) {
+        if let (Ok(observation), Some(chosen)) = (&mut observed, relocated_port)
+            && observation.configured
+        {
             observation.effective_https_port = Some(chosen);
         }
         if observed.is_err() && created_here {
@@ -1081,21 +1093,84 @@ fn relocate_https_port(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailscalePreflightState {
+    NotInstalled,
+    LoggedOut,
+    HttpsDisabled,
+    Ready,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailscalePreflight {
+    pub state: TailscalePreflightState,
+    pub backend_state: Option<String>,
+    pub checked_at: String,
+}
+
+fn has_valid_cert_domain(node: &Value) -> bool {
+    node.get("CertDomains")
+        .and_then(Value::as_array)
+        .is_some_and(|domains| {
+            domains
+                .iter()
+                .any(|entry| entry.as_str().is_some_and(|d| !d.trim().is_empty()))
+        })
+}
+
+pub fn evaluate_tailscale_preflight(node: &Value) -> TailscalePreflight {
+    let backend_state = node
+        .get("BackendState")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let state = if backend_state.as_deref().is_some_and(|s| s != "Running") {
+        TailscalePreflightState::LoggedOut
+    } else if !has_valid_cert_domain(node) {
+        TailscalePreflightState::HttpsDisabled
+    } else {
+        TailscalePreflightState::Ready
+    };
+    TailscalePreflight {
+        state,
+        backend_state,
+        checked_at: crate::core::audit::now_iso(),
+    }
+}
+
+pub async fn probe_tailscale_preflight() -> TailscalePreflight {
+    let Some(exe) = discover_executable(&exe_file_name("tailscale")) else {
+        return TailscalePreflight {
+            state: TailscalePreflightState::NotInstalled,
+            backend_state: None,
+            checked_at: crate::core::audit::now_iso(),
+        };
+    };
+    let Ok(raw) = run_cli(&exe, &["status", "--json"]).await else {
+        return TailscalePreflight {
+            state: TailscalePreflightState::Unknown,
+            backend_state: None,
+            checked_at: crate::core::audit::now_iso(),
+        };
+    };
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(node) => evaluate_tailscale_preflight(&node),
+        Err(_) => TailscalePreflight {
+            state: TailscalePreflightState::Unknown,
+            backend_state: None,
+            checked_at: crate::core::audit::now_iso(),
+        },
+    }
+}
+
 fn check_tailscale_https_ready(node: &Value) -> Result<(), String> {
     if let Some(state) = node.get("BackendState").and_then(Value::as_str)
         && state != "Running"
     {
         return Err("Tailscale 尚未登录或未运行，请先在 Tailscale 客户端完成登录后重试".into());
     }
-    let has_cert_domain = node
-        .get("CertDomains")
-        .and_then(Value::as_array)
-        .is_some_and(|domains| {
-            domains
-                .iter()
-                .any(|entry| entry.as_str().is_some_and(|d| !d.trim().is_empty()))
-        });
-    if !has_cert_domain {
+    if !has_valid_cert_domain(node) {
         return Err(
             "Tailnet 尚未启用 HTTPS Certificates，无法为 Serve/Funnel 签发证书；请先在 Tailscale 管理控制台 DNS 页面开启 HTTPS Certificates 后重试"
                 .into(),
@@ -1672,6 +1747,69 @@ mod tests {
             before.effective_https_port
         );
         assert_eq!(observation.note, before.note);
+    }
+    #[tokio::test]
+    async fn start_clears_stale_relocation_metadata_when_configured_port_is_free() {
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: std::env::temp_dir().join(crate::core::token::generate()),
+        };
+        std::fs::create_dir(&profile.home).unwrap();
+        let own_443 = json!({"Web":{"test:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:18790"}}}},
+            "TCP":{"443":{"HTTPS":true}},"AllowFunnel":{"test:443":true}});
+        let cfg = Arc::new(Mutex::new(own_443));
+        let cfg_ref = cfg.clone();
+        let mut manager = TunnelManager::new(profile.clone());
+        // Simulate stale relocation metadata left over from a prior failed/unstopped attempt.
+        manager.relocated_from = Some(443);
+        manager.current.https_port = 8443;
+        manager.test_cli = Some(Box::new(move |args| {
+            if args == ["status", "--json"] {
+                return Ok(json!({
+                    "BackendState": "Running",
+                    "Self": { "Online": true },
+                    "CertDomains": ["test.ts.net"]
+                })
+                .to_string());
+            }
+            if args.get(1) == Some(&"status") {
+                return Ok(cfg_ref.lock().unwrap().to_string());
+            }
+            Ok(String::new())
+        }));
+        let settings = ProviderSettings {
+            kind: ProviderKind::Tailscale,
+            https_port: 443,
+            ..Default::default()
+        };
+        let obs = manager.start(&settings, 18790, false).await.unwrap();
+        assert!(obs.configured);
+        assert_eq!(obs.effective_https_port, None);
+        assert_eq!(obs.relocated_from, None);
+        assert_eq!(manager.relocated_from, None);
+        let _ = std::fs::remove_dir_all(&profile.home);
+    }
+    #[test]
+    fn evaluate_tailscale_preflight_distinguishes_login_https_and_ready() {
+        let logged_out = evaluate_tailscale_preflight(&json!({
+            "BackendState": "NeedsLogin",
+            "CertDomains": []
+        }));
+        assert_eq!(logged_out.state, TailscalePreflightState::LoggedOut);
+        assert_eq!(logged_out.backend_state.as_deref(), Some("NeedsLogin"));
+
+        let no_https = evaluate_tailscale_preflight(&json!({
+            "BackendState": "Running",
+            "CertDomains": ["  ", ""]
+        }));
+        assert_eq!(no_https.state, TailscalePreflightState::HttpsDisabled);
+
+        let ready = evaluate_tailscale_preflight(&json!({
+            "BackendState": "Running",
+            "CertDomains": ["my-box.tail99.ts.net"]
+        }));
+        assert_eq!(ready.state, TailscalePreflightState::Ready);
     }
     #[cfg(target_os = "macos")]
     #[test]

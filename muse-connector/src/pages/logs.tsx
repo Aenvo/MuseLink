@@ -13,6 +13,7 @@ import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Notice } from "@/components/feedback";
 import LogExportDialog, {
   filterLogRows,
@@ -25,7 +26,7 @@ import LogExportDialog, {
   type LogScope,
   type ParsedLog,
 } from "@/components/log-export-dialog";
-import { formatTime, type BridgeModel, type LogRecord, type LogBatch } from "@/lib/use-bridge";
+import { formatBytes, formatTime, type BridgeModel, type LogRecord, type LogBatch } from "@/lib/use-bridge";
 
 const kinds = ["audit", "runtime"] as const;
 const logLimit = 1000;
@@ -169,12 +170,6 @@ function formatDisplaySummary(entry: ParsedLog, foldedHealthCount: number, t: Re
   return entry.summary;
 }
 
-function sourceBadgeLabel(entry: ParsedLog, t: ReturnType<typeof useLanguage>["t"]) {
-  if (entry.record.kind === "runtime") return t("运行");
-  if (isApprovalEntry(entry)) return t("审批");
-  return t("访问");
-}
-
 function runtimeCategoryLabel(entry: ParsedLog, t: ReturnType<typeof useLanguage>["t"]): string | null {
   if (entry.record.kind !== "runtime") return null;
   const category = typeof entry.object?.category === "string" ? entry.object.category : null;
@@ -188,7 +183,21 @@ function runtimeCategoryLabel(entry: ParsedLog, t: ReturnType<typeof useLanguage
   }
 }
 
-function resultBadgeVariant(code: string): "danger" | "warning" | "outline" {
+function rowTag(
+  entry: ParsedLog,
+  showScopeTag: boolean,
+  t: ReturnType<typeof useLanguage>["t"],
+): { label: string; variant: "secondary" | "outline" } | null {
+  if (entry.record.kind === "runtime") {
+    const category = runtimeCategoryLabel(entry, t);
+    if (category) return { label: category, variant: "secondary" };
+    return showScopeTag ? { label: t("运行"), variant: "secondary" } : null;
+  }
+  if (!showScopeTag) return null;
+  return { label: isApprovalEntry(entry) ? t("审批") : t("访问"), variant: "outline" };
+}
+
+function resultBadgeVariant(code: string): "danger" | "warning" | null {
   if (code === "error") return "danger";
   if (code === "warning" || code === "warn") return "warning";
   const num = Number(code);
@@ -196,7 +205,69 @@ function resultBadgeVariant(code: string): "danger" | "warning" | "outline" {
     if (num >= 500 || num === 401 || num === 403) return "danger";
     if (num >= 400 && num < 500) return "warning";
   }
-  return "outline";
+  return null;
+}
+
+function formatResultLabel(code: string, t: ReturnType<typeof useLanguage>["t"]): string {
+  if (code === "info") return t("正常");
+  if (code === "warning" || code === "warn") return t("警告");
+  if (code === "error") return t("失败");
+  const num = Number(code);
+  if (Number.isFinite(num) && num >= 200 && num < 300) return t("正常");
+  return code;
+}
+
+function formatDetailResult(code: string, t: ReturnType<typeof useLanguage>["t"]): string {
+  const num = Number(code);
+  if (Number.isFinite(num)) {
+    if (num >= 200 && num < 300) return `${t("正常")} (${num})`;
+    if (num >= 500 || num === 401 || num === 403) return `${t("失败")} (${num})`;
+    if (num >= 400 && num < 500) return `${t("警告")} (${num})`;
+    return String(num);
+  }
+  return formatResultLabel(code, t);
+}
+
+function buildDetailFields(entry: ParsedLog, t: ReturnType<typeof useLanguage>["t"]): {
+  headline: string;
+  errorText: string | null;
+  items: Array<{ label: string; value: string; mono?: boolean; full?: boolean }>;
+} {
+  const obj = entry.object ?? {};
+  const tag = rowTag(entry, true, t);
+  const headline = typeof obj.message === "string" && obj.message.trim()
+    ? obj.message.trim()
+    : formatDisplaySummary(entry, 0, t);
+  const errorText = typeof obj.error === "string" && obj.error.trim() ? obj.error.trim() : null;
+  const items: Array<{ label: string; value: string; mono?: boolean; full?: boolean }> = [];
+  if (tag) items.push({ label: t("类型"), value: tag.label });
+  items.push({ label: t("结果"), value: formatDetailResult(entry.code, t) });
+
+  const tokenName = typeof obj.token_name === "string" && obj.token_name.trim() ? obj.token_name.trim() : null;
+  const actor = typeof obj.actor === "string" && obj.actor.trim() ? obj.actor.trim() : null;
+  if (tokenName) items.push({ label: t("来源"), value: tokenName });
+  else if (actor) items.push({ label: t("来源"), value: actor });
+
+  const method = typeof obj.method === "string" && obj.method.trim() ? obj.method.trim() : null;
+  const endpoint = typeof obj.endpoint === "string" && obj.endpoint.trim() ? obj.endpoint.trim() : null;
+  if (endpoint) {
+    items.push({ label: t("接口"), value: method ? `${method} ${endpoint}` : endpoint, mono: true, full: true });
+  }
+
+  const root = typeof obj.root === "string" && obj.root.trim() ? obj.root.trim() : null;
+  const rawPath = typeof obj.path === "string" && obj.path.trim() ? obj.path.trim() : null;
+  const path = rawPath && !(endpoint && endpoint.endsWith(`/${rawPath}`)) ? rawPath : null;
+  const location = [root, path].filter(Boolean).join(" / ");
+  if (location) {
+    items.push({ label: t("路径"), value: location, mono: true, full: true });
+  }
+
+  const bytes = typeof obj.bytes === "number" && Number.isFinite(obj.bytes) && obj.bytes > 0 ? obj.bytes : null;
+  if (bytes !== null) {
+    items.push({ label: t("大小"), value: formatBytes(bytes) });
+  }
+
+  return { headline, errorText, items };
 }
 
 const LogTableRow = memo(function LogTableRow({
@@ -208,28 +279,26 @@ const LogTableRow = memo(function LogTableRow({
   row: DisplayLogRow;
   showScopeTag: boolean;
   todayStartMs: number;
-  show: (entry: ParsedLog, trigger: HTMLButtonElement) => void;
+  show: (entry: ParsedLog, trigger: HTMLButtonElement | null) => void;
 }) {
   const { language, t } = useLanguage();
+  const detailButton = useRef<HTMLButtonElement>(null);
   const { entry, foldedHealthCount } = row;
   const text = formatDisplaySummary(entry, foldedHealthCount, t);
-  const categoryLabel = runtimeCategoryLabel(entry, t);
+  const tag = rowTag(entry, showScopeTag, t);
+  const resultVariant = resultBadgeVariant(entry.code);
+  const resultLabel = formatResultLabel(entry.code, t);
   const formattedTime = entry.time && Number.isFinite(entry.timeMs)
     ? (entry.timeMs >= todayStartMs ? clock[language].format(entry.timeMs) : dateClock[language].format(entry.timeMs))
     : "—";
   return (
-    <TableRow className="log-row">
-      <TableCell className="whitespace-nowrap text-sm tabular-nums">{formattedTime}</TableCell>
-      <TableCell className="max-w-72 text-sm">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {showScopeTag ? (
-            <Badge variant={entry.record.kind === "runtime" ? "secondary" : "outline"} className="shrink-0 text-[11px]">
-              {sourceBadgeLabel(entry, t)}
-            </Badge>
-          ) : null}
-          {categoryLabel ? (
-            <Badge variant="outline" className="shrink-0 text-[11px]">
-              {categoryLabel}
+    <TableRow className="log-row cursor-pointer" onClick={() => show(entry, detailButton.current)}>
+      <TableCell className="w-[1%] whitespace-nowrap text-sm tabular-nums text-muted-foreground">{formattedTime}</TableCell>
+      <TableCell className="w-full max-w-0 text-sm">
+        <div className="flex min-w-0 items-center gap-2">
+          {tag ? (
+            <Badge variant={tag.variant} className="min-w-11 shrink-0 justify-center text-[11px]">
+              {tag.label}
             </Badge>
           ) : null}
           <Tooltip>
@@ -238,13 +307,31 @@ const LogTableRow = memo(function LogTableRow({
           </Tooltip>
         </div>
       </TableCell>
-      <TableCell>
+      <TableCell className="w-[1%] whitespace-nowrap">
         <div className="flex items-center gap-1.5">
-          <Badge variant={resultBadgeVariant(entry.code)}>{entry.code}</Badge>
+          {resultVariant ? (
+            <Badge variant={resultVariant}>{resultLabel}</Badge>
+          ) : (
+            <span className="text-caption tabular-nums text-muted-foreground">{resultLabel}</span>
+          )}
           {foldedHealthCount > 1 ? <Badge variant="secondary">×{foldedHealthCount}</Badge> : null}
         </div>
       </TableCell>
-      <TableCell><Button variant="ghost" size="sm" onClick={event => show(entry, event.currentTarget)} aria-label={t("查看日志 {0} 详情", entry.record.seq)}>{t("详情")}</Button></TableCell>
+      <TableCell className="w-[1%] whitespace-nowrap">
+        <Button
+          ref={detailButton}
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={event => {
+            event.stopPropagation();
+            show(entry, event.currentTarget);
+          }}
+          aria-label={t("查看日志 {0} 详情", entry.record.seq)}
+        >
+          {t("详情")}
+        </Button>
+      </TableCell>
     </TableRow>
   );
 });
@@ -328,7 +415,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
     if (scope === "runtime") return countKind("runtime");
     return countKind("audit");
   }, [frozen, feed.records, scope]);
-  const show = useCallback((entry: ParsedLog, trigger: HTMLButtonElement) => { detailTrigger.current = trigger; setDetail(entry); }, []);
+  const show = useCallback((entry: ParsedLog, trigger: HTMLButtonElement | null) => { detailTrigger.current = trigger; setDetail(entry); }, []);
   const showHealthToggle = scope === "all" || scope === "audit";
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -457,10 +544,10 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>{t("时间")}</TableHead>
-                  <TableHead>{t("操作或消息")}</TableHead>
-                  <TableHead>{t("结果")}</TableHead>
-                  <TableHead><span className="sr-only">{t("详情操作")}</span></TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">{t("时间")}</TableHead>
+                  <TableHead>{t("事件")}</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">{t("结果")}</TableHead>
+                  <TableHead className="w-[1%] whitespace-nowrap">{t("操作")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>{pagedRows.map(row => <LogTableRow key={row.key} row={row} showScopeTag={scope === "all" || scope === "exec" || scope === "approvals"} todayStartMs={todayStartMs} show={show} />)}</TableBody>
@@ -534,32 +621,61 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
           <DialogTitle>{t("日志详情")}</DialogTitle>
           <DialogDescription>{detail?.time ? formatTime(detail.time, language) : t("尚无记录")} · {detail?.record.persisted ? t("已写入日志文件") : t("尚未写入文件，请检查存储")}</DialogDescription>
         </DialogHeader>
-        <div className="relative">
-          <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 pr-11 text-caption">{detail?.object ? JSON.stringify(detail.object, null, 2) : detail?.record.text}</pre>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={copied ? t("已复制") : t("复制日志")}
-                className="absolute right-2 top-2 bg-muted/80 text-muted-foreground hover:bg-background/80 hover:text-foreground"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(detail?.record.text ?? "");
-                    setCopied(true);
-                    toast.success(t("日志已复制"));
-                  } catch {
-                    toast.error(t("日志复制失败，请选择内容后手动复制。"));
-                  }
-                }}
-              >
-                {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{copied ? t("已复制") : t("复制日志")}</TooltipContent>
-          </Tooltip>
-        </div>
+        {detail ? (() => {
+          const summary = buildDetailFields(detail, t);
+          const detailResultVariant = resultBadgeVariant(detail.code);
+          return (
+            <div className="flex flex-col gap-3">
+              <p className="break-words text-sm leading-6 text-foreground">{summary.headline}</p>
+              {summary.errorText ? (
+                <div className="rounded-md border border-danger-border/60 bg-danger-surface/60 px-3 py-2 text-caption text-danger-foreground">
+                  <span className="font-medium">{t("失败原因")}：</span>
+                  <span className="break-words">{summary.errorText}</span>
+                </div>
+              ) : null}
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t pt-3 text-caption">
+                {summary.items.map(item => (
+                  <div key={item.label} className={item.full ? "col-span-2 min-w-0" : "min-w-0"}>
+                    <dt className="text-muted-foreground">{item.label}</dt>
+                    <dd className={`mt-0.5 break-all text-foreground ${item.mono ? "font-mono text-xs" : ""}`}>
+                      {item.label === t("结果") && detailResultVariant ? (
+                        <Badge variant={detailResultVariant}>{item.value}</Badge>
+                      ) : item.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="relative">
+                <ScrollArea className="overflow-hidden rounded-md bg-muted [&>[data-slot=scroll-area-viewport]]:max-h-[30vh]" type="hover">
+                  <pre className="whitespace-pre-wrap break-all p-3 pr-14 text-caption">{detail.object ? JSON.stringify(detail.object, null, 2) : detail.record.text}</pre>
+                </ScrollArea>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={copied ? t("已复制") : t("复制日志")}
+                      className="absolute right-4 top-2 bg-muted/80 text-muted-foreground hover:bg-background/80 hover:text-foreground"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(detail.record.text ?? "");
+                          setCopied(true);
+                          toast.success(t("日志已复制"));
+                        } catch {
+                          toast.error(t("日志复制失败，请选择内容后手动复制。"));
+                        }
+                      }}
+                    >
+                      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{copied ? t("已复制") : t("复制日志")}</TooltipContent>
+                </Tooltip>
+              </div>
+            </div>
+          );
+        })() : null}
         <DialogFooter>
           <Button ref={closeDetailButton} onClick={() => setDetail(null)}>{t("关闭")}</Button>
         </DialogFooter>

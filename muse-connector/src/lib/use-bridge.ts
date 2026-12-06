@@ -186,6 +186,12 @@ export interface RemoteApprovalSnapshot {
   devices: RemoteApprovalDeviceView[];
   pending_pairing: PendingPairingView | null;
 }
+export type TailscalePreflightState = "not_installed" | "logged_out" | "https_disabled" | "ready" | "unknown";
+export interface TailscalePreflight {
+  state: TailscalePreflightState;
+  backend_state: string | null;
+  checked_at: string;
+}
 export interface Snapshot {
   run_id: string; profile: "development" | "production"; initialized: boolean; fresh_setup: boolean; setup_error: string | null;
   file_token_version: string | null;
@@ -237,10 +243,13 @@ export function useBridge() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [legacy, setLegacy] = useState<LegacyState | null>(null);
+  const [tailscalePreflight, setTailscalePreflight] = useState<TailscalePreflight | null>(null);
+  const [preflightChecking, setPreflightChecking] = useState(false);
   const [nativeVisible, setNativeVisible] = useState(false);
   const [documentVisible, setDocumentVisible] = useState(() => !document.hidden);
   const windowVisible = nativeVisible && documentVisible;
   const legacyRequest = useRef(0);
+  const preflightRequest = useRef(0);
   const request = useRef(0);
   const operationId = useRef(0);
   const operations = useRef(new Map<number, string>());
@@ -252,6 +261,20 @@ export function useBridge() {
     catch (e) { if (id === request.current) setError(`读取连接器状态失败：${String(e)}`); }
   }, []);
   const refreshNow = useCallback(() => refresh(true), [refresh]);
+  const checkTailscalePreflight = useCallback(async (force = false): Promise<TailscalePreflight | null> => {
+    if (!isTauri()) return null;
+    const id = ++preflightRequest.current;
+    setPreflightChecking(true);
+    try {
+      const result = await invoke<TailscalePreflight | null>("check_tailscale_preflight", { force });
+      if (id === preflightRequest.current) setTailscalePreflight(result);
+      return result;
+    } catch {
+      return null;
+    } finally {
+      if (id === preflightRequest.current) setPreflightChecking(false);
+    }
+  }, []);
   const checkLegacy = useCallback(async () => {
     if (!isTauri()) return;
     const id = ++legacyRequest.current;
@@ -302,12 +325,27 @@ export function useBridge() {
     || Boolean(snapshot?.pending_approvals?.length)
     || Boolean(snapshot?.timed_grants?.length)
     || Boolean(snapshot?.remote_approval?.pending_pairing);
+  const toolMissing = Boolean(
+    snapshot
+    && snapshot.profile === "production"
+    && (snapshot.desktop.provider.kind === "cloudflare_named"
+      ? !snapshot.dependencies.cloudflared
+      : !snapshot.dependencies.tailscale),
+  );
+  const preflightNeedsRecheck = Boolean(
+    snapshot
+    && snapshot.profile === "production"
+    && snapshot.dependencies.tailscale
+    && tailscalePreflight
+    && tailscalePreflight.state !== "ready",
+  );
   useEffect(() => {
     if (!windowVisible) return;
-    void refresh();
-    const timer = setInterval(refresh, fastPoll ? 1500 : 15000);
+    void refresh(toolMissing);
+    if (preflightNeedsRecheck) void checkTailscalePreflight(true);
+    const timer = setInterval(() => void refresh(toolMissing), fastPoll ? 1500 : 15000);
     return () => clearInterval(timer);
-  }, [refresh, windowVisible, fastPoll]);
+  }, [refresh, windowVisible, fastPoll, toolMissing, preflightNeedsRecheck, checkTailscalePreflight]);
   const run = useCallback(async <T,>(label: string, command: string, args?: Record<string, unknown>, success?: string, reportError = true): Promise<{ ok: true; data: T } | { ok: false; error: string }> => {
     const id = ++operationId.current;
     operations.current.set(id, label); setBusy(label); setError(null);
@@ -320,7 +358,19 @@ export function useBridge() {
     } catch (e) { const message = String(e); if (reportError) setError(message); return { ok: false, error: message }; }
     finally { operations.current.delete(id); setBusy([...operations.current.values()][operations.current.size - 1] ?? null); }
   }, [refresh, checkLegacy]);
-  return { snapshot, error, setError, busy, run, refresh: refreshNow, legacy, windowVisible };
+  return {
+    snapshot,
+    error,
+    setError,
+    busy,
+    run,
+    refresh: refreshNow,
+    legacy,
+    windowVisible,
+    tailscalePreflight,
+    preflightChecking,
+    checkTailscalePreflight,
+  };
 }
 export type BridgeModel = ReturnType<typeof useBridge>;
 export const providerLabels = {

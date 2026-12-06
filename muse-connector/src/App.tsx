@@ -1,6 +1,6 @@
 import { useLanguage } from "@/lib/i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { AlertTriangle, Play, Pause, X } from "lucide-react";
+import { AlertTriangle, ExternalLink, Play, Pause, X } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -322,7 +322,17 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
         <div className="app-shell app-page flex flex-col gap-4">
           {error && !confirmation && !(needsAttention && error === s?.status.note) ? <Notice title={t("操作未完成")} error><p>{diagnostic(error)}</p><Button variant="ghost" size="sm" onClick={() => bridge.setError(null)}><X data-icon="inline-start" />{t("收起提示")}</Button></Notice> : null}
           {s?.setup_error && !s.fresh_setup ? <Notice title={t("配置需要修复")} tone="warning">{diagnostic(s.setup_error)}</Notice> : null}
-          {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</Notice> : null}
+          {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" && !s.status.api_up ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>
+            <p>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</p>
+            {s.status.note.includes("HTTPS Certificates") ? (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void bridge.run(t("正在打开 Tailscale DNS 设置"), "open_tool_setup", { tool: "tailscale_dns" })}>
+                  <ExternalLink data-icon="inline-start" />
+                  {t("打开 Tailscale DNS 设置")}
+                </Button>
+              </div>
+            ) : null}
+          </Notice> : null}
           {s?.log_errors?.length ? <Notice title={t("日志未能完整保存")} error>{s.log_errors.map(diagnostic).join(" · ")}</Notice> : null}
           {s ? <>
             <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} guideCanContinue={guideCanContinue} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onOpenRemoteApproval={() => navigate("roots", "exec-and-remote-approval")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>

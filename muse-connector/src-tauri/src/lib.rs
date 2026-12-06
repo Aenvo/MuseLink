@@ -818,6 +818,13 @@ async fn restore_legacy(state: tauri::State<'_, Services>) -> Result<(), String>
     Ok(())
 }
 #[tauri::command]
+async fn check_tailscale_preflight(
+    force: Option<bool>,
+    state: tauri::State<'_, Services>,
+) -> Result<Option<tunnel::TailscalePreflight>, String> {
+    Ok(state.tailscale_preflight(force == Some(true)).await)
+}
+#[tauri::command]
 fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
     let url = match tool.as_str() {
         "tailscale" => {
@@ -1550,6 +1557,7 @@ pub fn run() {
             check_legacy,
             takeover_legacy,
             restore_legacy,
+            check_tailscale_preflight,
             open_tool_setup,
             cloudflare_action,
             test_public_connection,
