@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+## [v0.5.3] - 2026-12-06
+
 ### Added
 - **Isolated diagnostic logs (`GET /agent/v1/logs`)**: While keeping `~/.muse-bridge` raw log files protected, every active authenticated Muse can directly inspect its own sanitized audit entries and tunnel/index/health runtime events (with zero extra toggles) for faster remote troubleshooting.
   - `GET /agent/v1/logs` accepts only active authenticated Agent tokens (rejecting unauthenticated requests, legacy tokens, and health-probe credentials); audit queries strictly filter by calling `token_id`, exclude other tokens, `/approval/*`, legacy `/api/*`, and `/internal/timed-grant`, and strip remote approval device IDs/labels from `actor`.

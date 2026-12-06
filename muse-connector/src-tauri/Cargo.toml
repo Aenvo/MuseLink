@@ -1,6 +1,6 @@
 [package]
 name = "muse-connector"
-version = "0.5.2"
+version = "0.5.3"
 description = "MuseLink securely connects multiple Muses to Windows, Linux, and macOS devices with Tailnet-only/HTTPS tunnels, per-Muse folder-tree tokens, Windows write-restricted command sandboxing, and out-of-band cross-device remote approval."
 license = "MIT"
 repository = "https://github.com/Aenvo/MuseLink"
