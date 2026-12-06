@@ -1428,7 +1428,8 @@ impl ServiceController {
             }
         };
         match observed {
-            Ok(observation) => {
+            Ok(mut observation) => {
+                runtime.tunnel.apply_relocation_metadata(&mut observation);
                 let health = if observation.configured && observation.online {
                     Health::Up
                 } else {
@@ -3274,6 +3275,56 @@ mod tests {
         controller.toggle(false).await.unwrap();
         controller.supervise().await;
         assert_eq!(controller.status().health, Health::Paused);
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn supervisor_tick_preserves_relocation_metadata() {
+        use crate::profile::ProviderKind;
+
+        // Aenvo R2 finding 1: a supervisor tick must not reset the
+        // relocation fields the manager's observe() published at startup.
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        controller
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::Tailscale,
+                    https_port: 10000,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        controller.toggle(true).await.unwrap();
+        {
+            let mut runtime = controller.runtime.lock().await;
+            runtime.tunnel.set_relocation_for_test(443, 10000);
+        }
+        // The standalone supervisor probe returns both relocation fields
+        // as None, exactly like observe_tailscale_target does.
+        controller
+            .supervise_with(|_, _, _| async {
+                Some(Ok(TunnelObservation {
+                    cloudflare_diagnostic: None,
+                    configured: true,
+                    online: true,
+                    url: Some("https://test.ts.net".into()),
+                    note: "configured".into(),
+                    effective_https_port: None,
+                    relocated_from: None,
+                    exit_detail: None,
+                }))
+            })
+            .await;
+        let status = controller.status();
+        assert_eq!(status.effective_https_port, Some(10000));
+        assert_eq!(status.relocated_from, Some(443));
+        assert_eq!(status.health, Health::Up);
         controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();

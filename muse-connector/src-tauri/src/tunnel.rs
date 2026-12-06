@@ -71,13 +71,13 @@ pub struct TunnelObservation {
     pub url: Option<String>,
     pub note: String,
     /// Set only when start() relocated the HTTPS port: the port the
-    /// running mapping actually serves. The service persists it into
-    /// the provider settings so the snapshot and the setup guide show
-    /// the effective port.
+    /// running mapping actually serves. Runtime-only: it is published
+    /// through the status channel and never persisted into the provider
+    /// settings or desktop.json.
     pub effective_https_port: Option<u16>,
     /// The user-configured port a relocation moved away from, when the
-    /// running mapping sits on a different (effective) port. observe()
-    /// folds it into the note so the relocation is stated plainly.
+    /// running mapping sits on a different (effective) port. The
+    /// frontend renders one localized banner from these fields.
     pub relocated_from: Option<u16>,
     #[serde(skip_serializing)]
     pub(crate) exit_detail: Option<String>,
@@ -894,11 +894,11 @@ impl TunnelManager {
         self.relocated_from = None;
         Ok(outcome)
     }
-    /// When the running mapping sits on a relocated port, fold the fact
-    /// into the observation note (rendered by the setup guide, the
-    /// Connection page, and the tray tooltip): configured port,
-    /// effective port, and that the switch was automatic.
-    fn apply_relocation_note(&self, observation: &mut TunnelObservation) {
+    /// Apply the manager's active relocation metadata onto an observation
+    /// built elsewhere (e.g. the supervisor's standalone probe): the
+    /// structured fields only. The note is never rewritten here; the
+    /// frontend renders one localized banner from these fields.
+    pub(crate) fn apply_relocation_metadata(&self, observation: &mut TunnelObservation) {
         let Some(from) = self.relocated_from else {
             return;
         };
@@ -908,11 +908,12 @@ impl TunnelManager {
         }
         observation.relocated_from = Some(from);
         observation.effective_https_port = Some(effective);
-        let original = std::mem::take(&mut observation.note);
-        observation.note = format!(
-            "HTTPS 端口 {} 不可用，已自动切换到端口 {} 继续运行。{}",
-            from, effective, original
-        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_relocation_for_test(&mut self, from: u16, effective_port: u16) {
+        self.relocated_from = Some(from);
+        self.current.https_port = effective_port;
     }
 
     pub async fn observe(&mut self) -> Result<TunnelObservation, String> {
@@ -932,7 +933,7 @@ impl TunnelManager {
                 self.current.effective_https_port(),
                 funnel,
             );
-            self.apply_relocation_note(&mut observation);
+            self.apply_relocation_metadata(&mut observation);
             return Ok(observation);
         }
         let https_port = self.current.effective_https_port();
@@ -990,7 +991,7 @@ impl TunnelManager {
             }
         };
         if let Ok(observation) = &mut result {
-            self.apply_relocation_note(observation);
+            self.apply_relocation_metadata(observation);
         }
         result
     }
@@ -1632,9 +1633,10 @@ mod tests {
         assert!(relocate_https_port(&cfg, 18796, 8443, false).is_err());
     }
     #[test]
-    fn relocation_note_states_configured_and_effective_ports() {
-        // The observation note must tell the user plainly that a
-        // relocation happened and which port is actually serving.
+    fn relocation_metadata_sets_structured_fields_without_touching_note() {
+        // Aenvo R2 finding 2: the relocation notice must come from the
+        // structured fields (one localized banner in the frontend), never
+        // from a hardcoded sentence prepended to the observation note.
         let mut manager = TunnelManager::new(RuntimeProfile {
             kind: crate::profile::ProfileKind::Production,
             onboarding_qa: false,
@@ -1655,21 +1657,20 @@ mod tests {
             effective_https_port: None,
             relocated_from: None,
         };
-        manager.apply_relocation_note(&mut observation);
+        manager.apply_relocation_metadata(&mut observation);
         assert_eq!(observation.relocated_from, Some(443));
         assert_eq!(observation.effective_https_port, Some(10000));
-        assert!(
-            observation
-                .note
-                .starts_with("HTTPS 端口 443 不可用，已自动切换到端口 10000 继续运行。"),
-            "note was: {}",
-            observation.note
-        );
-        // No relocation recorded -> note untouched.
+        assert_eq!(observation.note, "隧道已配置；公网来源尚未验证");
+        // No relocation recorded -> fields and note untouched.
         manager.relocated_from = None;
-        let before = observation.note.clone();
-        manager.apply_relocation_note(&mut observation);
-        assert_eq!(observation.note, before);
+        let before = observation.clone();
+        manager.apply_relocation_metadata(&mut observation);
+        assert_eq!(observation.relocated_from, before.relocated_from);
+        assert_eq!(
+            observation.effective_https_port,
+            before.effective_https_port
+        );
+        assert_eq!(observation.note, before.note);
     }
     #[cfg(target_os = "macos")]
     #[test]
