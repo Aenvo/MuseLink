@@ -460,7 +460,7 @@ mod tests {
 
         use crate::core::access::{AccessPolicy, GrantScope, ScopeMode};
 
-        let root = std::env::temp_dir().join(format!(
+        let root = canonical_host_dir(std::env::temp_dir()).join(format!(
             "muse-home-prefix-{}",
             crate::core::token::generate()
         ));
