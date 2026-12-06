@@ -1119,19 +1119,24 @@ impl ServiceController {
     }
     /// 归属探针与当前启用的表面对齐：有 Agent 令牌时探 /agent/v1/health，
     /// 否则仅当旧版 /api 已开启时探 /api/health?compact=1。
-    async fn probe_owned(&self, port: u16) -> bool {
+    async fn probe_owned(&self, port: u16) -> Result<(), String> {
         if self.access.agent_enabled() {
             let (probe_secret, _guard) = self.access.begin_health_probe();
-            probe_owned_agent_api(port, &probe_secret).await
+            probe_owned_agent_api_detail(port, &probe_secret).await
         } else if self.api.legacy_api_enabled() {
-            probe_owned_api(port, &self.api.token()).await
+            probe_owned_api_detail(port, &self.api.token()).await
         } else {
-            false
+            Err("no local API surface enabled (agent=false, legacy=false)".into())
         }
     }
     async fn supervise(&self) {
         self.supervise_with(|port, kind, https_port| async move {
-            if !self.probe_owned(port).await {
+            if let Err(reason) = self.probe_owned(port).await {
+                self.logs.runtime_event(
+                    RuntimeLogCategory::Health,
+                    "warning",
+                    &format!("内置 API 巡检健康检查失败（127.0.0.1:{port}）：{reason}"),
+                );
                 return None;
             }
             Some(if self.profile.is_development() {
@@ -1281,7 +1286,15 @@ impl ServiceController {
             }));
             runtime.shutdown = Some(tx);
         }
-        if !self.probe_owned(runtime.actual_port).await {
+        if let Err(reason) = self.probe_owned(runtime.actual_port).await {
+            self.logs.runtime_event(
+                RuntimeLogCategory::Health,
+                "error",
+                &format!(
+                    "内置 API 鉴权健康检查失败（127.0.0.1:{}）：{reason}",
+                    runtime.actual_port
+                ),
+            );
             self.stop_api(runtime).await;
             self.publish(
                 Health::Down,
@@ -2112,42 +2125,249 @@ fn initialization_files_absent(profile: &RuntimeProfile) -> bool {
         .all(|path| matches!(path.try_exists(), Ok(false)))
 }
 
-async fn probe_owned_api(port: u16, token: &str) -> bool {
-    tokio::time::timeout(Duration::from_secs(3),async{
-        let mut connection=tokio::net::TcpStream::connect(("127.0.0.1",port)).await?;
-        connection.write_all(format!("GET /api/health?compact=1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
-        let mut bytes=Vec::new();connection.take(16384).read_to_end(&mut bytes).await?;
-        let response=String::from_utf8_lossy(&bytes);
-        let body=response.split_once("\r\n\r\n").map(|(_,b)|b).unwrap_or("");
-        let valid=serde_json::from_str::<Value>(body).ok().is_some_and(|v|v["ok"]==true&&v["version"]=="0.3");
-        Ok::<bool,std::io::Error>(response.starts_with("HTTP/1.1 200")&&valid)
-    }).await.ok().and_then(Result::ok).unwrap_or(false)
+const LOCAL_API_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const LOCAL_API_PROBE_MAX_BYTES: usize = 16384;
+
+fn find_header_end(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|pos| pos + 4)
 }
 
-async fn probe_owned_agent_api(port: u16, token: &str) -> bool {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mut connection = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
-        connection
-            .write_all(
-                format!(
-                    "GET /agent/v1/health HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-                )
-                .as_bytes(),
-            )
-            .await?;
-        let mut bytes = Vec::new();
-        connection.take(16384).read_to_end(&mut bytes).await?;
-        let response = String::from_utf8_lossy(&bytes);
-        let body = response.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-        let valid = serde_json::from_str::<Value>(body)
-            .ok()
-            .is_some_and(|v| api::matches_agent_health(&v));
-        Ok::<bool, std::io::Error>(response.starts_with("HTTP/1.1 200") && valid)
+fn parse_content_length(header_text: &str) -> Option<usize> {
+    header_text.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().ok())
+            .flatten()
     })
+}
+
+fn is_chunked_transfer(header_text: &str) -> bool {
+    header_text.lines().skip(1).any(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        name.trim().eq_ignore_ascii_case("transfer-encoding")
+            && value.to_ascii_lowercase().contains("chunked")
+    })
+}
+
+fn decode_chunked_body(mut raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end = raw.windows(2).position(|w| w == b"\r\n")?;
+        let size_str = std::str::from_utf8(&raw[..line_end]).ok()?;
+        let size_hex = size_str.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        raw = &raw[line_end + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if raw.len() < size + 2 || &raw[size..size + 2] != b"\r\n" {
+            return None;
+        }
+        out.extend_from_slice(&raw[..size]);
+        raw = &raw[size + 2..];
+    }
+}
+
+fn sanitize_probe_status_line(bytes: &[u8]) -> String {
+    let first_line = bytes
+        .split(|&b| b == b'\r' || b == b'\n')
+        .next()
+        .unwrap_or(&[]);
+    let cleaned: String = String::from_utf8_lossy(first_line)
+        .chars()
+        .filter(|ch| ch.is_ascii_graphic() || *ch == ' ')
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        "<empty>".into()
+    } else {
+        cleaned
+    }
+}
+
+fn format_io_error(err: &std::io::Error) -> String {
+    match err.raw_os_error() {
+        Some(code) => format!("{:?} (os={code})", err.kind()),
+        None => format!("{:?}", err.kind()),
+    }
+}
+
+async fn probe_local_http_health<F>(
+    port: u16,
+    path: &str,
+    token: &str,
+    timeout: Duration,
+    validator: F,
+) -> Result<(), String>
+where
+    F: Fn(&Value) -> bool,
+{
+    let mut stage = "connect";
+    let mut bytes: Vec<u8> = Vec::with_capacity(512);
+    let io_result: Result<Result<(), String>, _> = tokio::time::timeout(timeout, async {
+        let mut connection = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .map_err(|e| format!("stage=connect error={}", format_io_error(&e)))?;
+        stage = "write";
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        connection
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| format!("stage=write error={}", format_io_error(&e)))?;
+        connection
+            .flush()
+            .await
+            .map_err(|e| format!("stage=write error={}", format_io_error(&e)))?;
+
+        stage = "read";
+        let mut chunk = [0u8; 2048];
+        let mut header_end: Option<usize> = None;
+        let mut expected_total: Option<usize> = None;
+        let mut chunked = false;
+
+        while bytes.len() < LOCAL_API_PROBE_MAX_BYTES {
+            let remaining = LOCAL_API_PROBE_MAX_BYTES - bytes.len();
+            let to_read = remaining.min(chunk.len());
+            let n = connection
+                .read(&mut chunk[..to_read])
+                .await
+                .map_err(|e| {
+                    format!(
+                        "stage=read received={}B error={}",
+                        bytes.len(),
+                        format_io_error(&e)
+                    )
+                })?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+                && let Some(end) = find_header_end(&bytes)
+            {
+                header_end = Some(end);
+                let header_text = String::from_utf8_lossy(&bytes[..end]);
+                chunked = is_chunked_transfer(&header_text);
+                if let Some(len) = parse_content_length(&header_text) {
+                    expected_total = end.checked_add(len);
+                }
+            }
+            if let Some(total) = expected_total
+                && bytes.len() >= total
+            {
+                break;
+            }
+            if chunked
+                && let Some(end) = header_end
+                && decode_chunked_body(&bytes[end..]).is_some()
+            {
+                break;
+            }
+        }
+        Ok(())
+    })
+    .await;
+
+    match io_result {
+        Err(_) => {
+            let status_hint = if bytes.is_empty() {
+                String::new()
+            } else {
+                format!(", status=\"{}\"", sanitize_probe_status_line(&bytes))
+            };
+            return Err(format!(
+                "timeout after {}ms at stage={stage} (path={path}, received={}B{status_hint})",
+                timeout.as_millis(),
+                bytes.len()
+            ));
+        }
+        Ok(Err(detail)) => {
+            return Err(format!("{detail} (path={path})"));
+        }
+        Ok(Ok(())) => {}
+    }
+
+    let Some(end) = find_header_end(&bytes) else {
+        return Err(format!(
+            "stage=status incomplete HTTP response (path={path}, received={}B, status=\"{}\")",
+            bytes.len(),
+            sanitize_probe_status_line(&bytes)
+        ));
+    };
+    let header_text = String::from_utf8_lossy(&bytes[..end]);
+    let status_line = sanitize_probe_status_line(&bytes[..end]);
+    if !status_line.starts_with("HTTP/1.1 200") && !status_line.starts_with("HTTP/1.0 200") {
+        return Err(format!(
+            "stage=status unexpected HTTP status \"{status_line}\" (path={path})"
+        ));
+    }
+    let raw_body = &bytes[end..];
+    let body_slice: std::borrow::Cow<'_, [u8]> = if is_chunked_transfer(&header_text) {
+        match decode_chunked_body(raw_body) {
+            Some(decoded) => std::borrow::Cow::Owned(decoded),
+            None => {
+                return Err(format!(
+                    "stage=body incomplete chunked payload ({}B, path={path})",
+                    raw_body.len()
+                ));
+            }
+        }
+    } else if let Some(len) = parse_content_length(&header_text) {
+        if raw_body.len() < len {
+            return Err(format!(
+                "stage=body truncated payload (got {}B, expected {len}B, path={path})",
+                raw_body.len()
+            ));
+        }
+        std::borrow::Cow::Borrowed(&raw_body[..len])
+    } else {
+        std::borrow::Cow::Borrowed(raw_body)
+    };
+    let valid = serde_json::from_slice::<Value>(&body_slice)
+        .ok()
+        .is_some_and(|v| validator(&v));
+    if !valid {
+        return Err(format!(
+            "stage=body invalid health payload ({}B, path={path})",
+            body_slice.len()
+        ));
+    }
+    Ok(())
+}
+
+async fn probe_owned_api_detail(port: u16, token: &str) -> Result<(), String> {
+    probe_local_http_health(
+        port,
+        "/api/health?compact=1",
+        token,
+        LOCAL_API_PROBE_TIMEOUT,
+        |v| v["ok"] == true && v["version"] == "0.3",
+    )
     .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or(false)
+}
+
+#[cfg(test)]
+async fn probe_owned_api(port: u16, token: &str) -> bool {
+    probe_owned_api_detail(port, token).await.is_ok()
+}
+
+async fn probe_owned_agent_api_detail(port: u16, token: &str) -> Result<(), String> {
+    probe_local_http_health(
+        port,
+        "/agent/v1/health",
+        token,
+        LOCAL_API_PROBE_TIMEOUT,
+        api::matches_agent_health,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -5524,5 +5744,181 @@ mod tests {
         controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_health_probe_handles_keepalive_chunked_and_reports_diagnostic_stages() {
+        // 1. Keep-alive server that sends full Content-Length body without closing TCP FIN
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let body = r#"{"ok":true,"version":"1"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            // Intentionally keep socket open until client finishes
+            let _ = hold_rx.await;
+        });
+        let started = std::time::Instant::now();
+        let res = probe_local_http_health(
+            port,
+            "/agent/v1/health",
+            "secret-probe-token-never-log",
+            Duration::from_secs(3),
+            api::matches_agent_health,
+        )
+        .await;
+        assert!(
+            res.is_ok(),
+            "keep-alive Content-Length response failed: {res:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "probe should not wait for TCP FIN when Content-Length is satisfied"
+        );
+        let _ = hold_tx.send(());
+        let _ = server.await;
+
+        // 2. HTTP/1.0 + Transfer-Encoding: chunked without TCP FIN
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let body = r#"{"ok":true,"version":"1"}"#;
+            let resp = format!(
+                "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = hold_rx.await;
+        });
+        let res = probe_local_http_health(
+            port,
+            "/agent/v1/health",
+            "secret-probe-token-never-log",
+            Duration::from_secs(3),
+            api::matches_agent_health,
+        )
+        .await;
+        assert!(res.is_ok(), "chunked HTTP/1.0 response failed: {res:?}");
+        let _ = hold_tx.send(());
+        let _ = server.await;
+
+        // 3. Stalled server produces stage=read timeout diagnostic with received=0B
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (hold_tx, hold_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            let _ = hold_rx.await;
+        });
+        let err = probe_local_http_health(
+            port,
+            "/agent/v1/health",
+            "secret-probe-token-never-log",
+            Duration::from_millis(200),
+            api::matches_agent_health,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("timeout"), "unexpected error: {err}");
+        assert!(err.contains("stage=read"), "unexpected error: {err}");
+        assert!(err.contains("received=0B"), "unexpected error: {err}");
+        assert!(!err.contains("secret-probe-token"));
+        let _ = hold_tx.send(());
+        let _ = server.await;
+
+        // 4. Non-200 status produces stage=status diagnostic without leaking token
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}")
+                .await;
+        });
+        let err = probe_local_http_health(
+            port,
+            "/agent/v1/health",
+            "secret-probe-token-never-log",
+            Duration::from_secs(2),
+            api::matches_agent_health,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("stage=status"), "unexpected error: {err}");
+        assert!(err.contains("HTTP/1.1 401"), "unexpected error: {err}");
+        assert!(!err.contains("secret-probe-token"));
+        let _ = server.await;
+
+        // 5. Invalid payload produces stage=body diagnostic without leaking foreign body content
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let body = r#"{"secret_foreign_service":"do-not-leak"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+        let err = probe_local_http_health(
+            port,
+            "/agent/v1/health",
+            "secret-probe-token-never-log",
+            Duration::from_secs(2),
+            api::matches_agent_health,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("stage=body"), "unexpected error: {err}");
+        assert!(!err.contains("do-not-leak"));
+        let _ = server.await;
+
+        // 6. Unbound port produces stage=connect diagnostic
+        let temp_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let closed_port = temp_listener.local_addr().unwrap().port();
+        drop(temp_listener);
+        let err = probe_local_http_health(
+            closed_port,
+            "/agent/v1/health",
+            "secret-probe-token-never-log",
+            Duration::from_secs(2),
+            api::matches_agent_health,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("stage=connect"), "unexpected error: {err}");
     }
 }

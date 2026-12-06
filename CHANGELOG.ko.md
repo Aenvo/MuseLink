@@ -14,6 +14,10 @@
   - 유효한 `POST /agent/v1/connection/switch-request`는 현재 터널을 끊지 않고 `202 Accepted`를 반환하며 동일 토큰에서 `GET /agent/v1/connection/switch-request/{id}`로 결과를 조회할 수 있습니다. 로컬 확인 모달은 요청 Muse(이전 이름·로컬 메모 포함), 현재→대상 방식, 노출 범위 변화, 기존 URL 만료 경고를 표시하며 원격 `/approval` 대리 승인은 차단됩니다.
   - Cloudflare 미구성 상태에서는 즉시 `409 cloudflare_not_configured`와 구조화된 단계별 안내를 반환해 사용자가 로컬 **연결** 탭의 네임드 터널 마법사로 설정하도록 안내합니다(자격 증명을 AI로 전달 금지). 또한 `DesktopState`에 `saved_cloudflare`를 보존해 Tailscale 전환 후에도 설정이 유지됩니다.
 
+### 수정 및 개선
+- **내장 API 시작 상태 프로브 강화 및 상세 실패 진단 로그 기록**([#39](https://github.com/Aenvo/MuseLink/issues/39), [@zzahng87-cell](https://github.com/zzahng87-cell) 제보): 시작 및 주기 점검 상태 확인이 TCP FIN 종료를 기다리지 않고 `Content-Length` / `chunked` 본문 수신 완료 즉시 반환하도록 개선(`HTTP/1.0` 및 투명 루프백 프록시 대응)하고, 실패 시 정확한 단계·OS 오류 코드·마스킹된 상태 줄을 `server.log`에 기록합니다.
+  - `service.rs`의 `probe_owned_api` / `probe_owned_agent_api`를 `probe_local_http_health`로 통합하고 `Host: 127.0.0.1:<port>` 및 5초 제한 시간을 적용했습니다. 실패 시 `RuntimeLogCategory::Health`로 `stage`(`connect` / `write` / `read` / `status` / `body`), `ErrorKind`, OS 오류 코드, 수신 바이트 수, 축약 상태 줄만 기록(토큰 및 타 서비스 본문 비노출)하며 6개 시나리오의 크로스 플랫폼 단위 테스트를 추가했습니다.
+
 ### 엔지니어링 및 테스트 개선
 - **명령 승인 대기열 플러딩 방지 상한 강화**: `POST /agent/v1/exec` 승인 대기열에 토큰별·전역 하드 상한을 추가하여 폭주하거나 재시도 루프에 빠진 에이전트가 데스크톱 승인 창을 도배하거나 다른 Muse의 승인 흐름을 막는 상황을 방지했습니다.
   - `core/exec_runtime.rs`에 토큰당 최대 8건(`MAX_PENDING_APPROVALS_PER_TOKEN`)·전역 최대 24건(`MAX_PENDING_APPROVALS`) 상한을 적용해 초과 시 HTTP `429`(`too many pending approvals; wait for approval or expiry`)를 반환하도록 하고 단위 테스트를 추가했습니다.

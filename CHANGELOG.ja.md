@@ -14,6 +14,10 @@
   - 有効な `POST /agent/v1/connection/switch-request` は現在のトンネルを切らずに `202 Accepted` を返し、同一トークンから `GET /agent/v1/connection/switch-request/{id}` で結果照会が可能。確認ダイアログには発信元 Muse（旧名・メモ含む）・切替前後方式・公開範囲変化・旧 URL 無効化警告を表示し、リモート `/approval` からの代理承認は禁止しています。
   - Cloudflare 未設定時は直ちに `409 cloudflare_not_configured` と段階的なローカル設定案内を返し（AI 経由で認証情報を渡さない）、`DesktopState` に `saved_cloudflare` を保持して Tailscale へ戻した後も再切替できるようにしました。
 
+### 不具合修正・改善
+- **内蔵 API 起動ヘルスプローブの堅牢化と詳細な失敗診断ログ出力**（[#39](https://github.com/Aenvo/MuseLink/issues/39) · [@zzahng87-cell](https://github.com/zzahng87-cell) 報告）：起動時および定期監視のローカルヘルスチェックで TCP FIN を待たず `Content-Length` / `chunked` 受信完了時点で即座に判定するよう改善（`HTTP/1.0` および透過ループバックプロキシ対応）し、失敗時の正確な段階・OS エラーコード・伏せ字済みステータス行を `server.log` に記録するようにしました。
+  - `service.rs` の `probe_owned_api` / `probe_owned_agent_api` を `probe_local_http_health` へ統合し、`Host: 127.0.0.1:<port>` と 5 秒タイムアウトを採用。失敗時は `RuntimeLogCategory::Health` で `stage`（`connect` / `write` / `read` / `status` / `body`）・`ErrorKind`・OS エラー番号・受信バイト数・短縮ステータス行のみを記録（トークンや外部本文は非記録）し、6 シナリオのクロスプラットフォーム単体テストを追加しました。
+
 ### エンジニアリング・テスト改善
 - **コマンド承認待ちキューのフラッド防止上限を追加**：`POST /agent/v1/exec` の承認待ちキューにトークン別・全体ハード上限を設け、暴走や再試行ループによるデスクトップ承認ダイアログの溢れや他トークンの枯渇を防止しました。
   - `core/exec_runtime.rs` にトークン別最大 8 件（`MAX_PENDING_APPROVALS_PER_TOKEN`）・全体最大 24 件（`MAX_PENDING_APPROVALS`）の上限を実装し、超過時は HTTP `429`（`too many pending approvals; wait for approval or expiry`）を返す単体テストを追加しました。

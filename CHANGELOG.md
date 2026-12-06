@@ -14,6 +14,10 @@
   - `POST /agent/v1/connection/switch-request` 合法请求返回 `202 Accepted` 且不立即断开现有连接，并支持同令牌通过 `GET /agent/v1/connection/switch-request/{id}` 查询切换结果；本机确认弹窗清晰展示发起 Muse（含曾用名与备注）、当前→目标方式、暴露面变化与旧地址失效提示，且仅限本机桌面确认（不经远程 `/approval` 代点）。
   - 目标为 Cloudflare 且本机尚未配置时，直接返回 `409 cloudflare_not_configured` 及结构化分步指引，引导用户在本机「连接」页使用命名隧道向导配置（绝不经 AI 传递凭据）；`DesktopState` 同步保留已填写过的 `saved_cloudflare` 命名隧道参数，避免切回 Tailscale 后丢失配置。
 
+### 问题修复与体验优化
+- **加固内置 API 启动健康探针并输出精确失败诊断日志**（[#39](https://github.com/Aenvo/MuseLink/issues/39)，感谢 [@zzahng87-cell](https://github.com/zzahng87-cell) 反馈）：本机启动与巡检健康检查不再强依赖对端关闭 TCP 连接（按 `Content-Length` / `chunked` 读完即返回，兼容 `HTTP/1.0` 与透明回环代理），并在失败时于 `server.log` 记录具体失败阶段、错误码与脱敏状态行，大幅降低本地启动异常排查成本。
+  - 重构 `service.rs` 中的 `probe_owned_api` / `probe_owned_agent_api` 为统一 `probe_local_http_health`，使用 `Host: 127.0.0.1:<port>` 与 5 秒超时；失败时通过 `RuntimeLogCategory::Health` 记录脱敏的 `stage`（`connect` / `write` / `read` / `status` / `body`）、`ErrorKind`、OS 错误码、已读字节数与截断状态行（绝不记录令牌或第三方响应正文），并补齐 6 场景跨平台单元测试。
+
 ### 工程与测试优化
 - **命令待审批队列防洪泛上限加固**：为 `POST /agent/v1/exec` 的待审批队列增设单令牌与全局硬上限，防止失控或循环重试的客户端刷爆桌面审批弹窗与内存，并避免单个令牌挤占其他 Muse 的审批通道。
   - 在 `core/exec_runtime.rs` 强制执行单令牌最多 8 条（`MAX_PENDING_APPROVALS_PER_TOKEN`）、全局最多 24 条（`MAX_PENDING_APPROVALS`）待审批上限，超限时直接返回 HTTP `429`（`too many pending approvals; wait for approval or expiry`）并补齐单元测试。
