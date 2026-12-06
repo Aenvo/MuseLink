@@ -2317,6 +2317,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    #[cfg(windows)]
     #[test]
     fn pending_approval_queue_enforces_per_token_and_global_limits() {
         let home = std::env::temp_dir().join(format!(

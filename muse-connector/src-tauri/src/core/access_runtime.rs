@@ -2379,6 +2379,7 @@ mod tests {
     #[tokio::test]
     async fn cleared_index_stays_cleared_on_restart_and_policy_change() {
         let fixture = Fixture::new();
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut access = fixture.open();
         #[cfg(windows)]
         {
