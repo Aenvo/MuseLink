@@ -1,7 +1,7 @@
 //! 真正监听临时端口验证 HTTP 契约，不加载 ~/.muse-bridge。
 use muse_connector_lib::core::{
     api::{self, ApiOptions, ApiState, BridgePaths},
-    config::BridgeConfig,
+    config::{BridgeConfig, DEFAULT_EXEC_CONCURRENCY_LIMIT},
     token,
 };
 use serde_json::{Value, json};
@@ -45,6 +45,7 @@ async fn real_http_preserves_encoding_and_audits_wrong_methods() {
     std::fs::create_dir_all(&root).unwrap();
     let cfg = BridgeConfig {
         port: 0,
+        exec_concurrency_limit: DEFAULT_EXEC_CONCURRENCY_LIMIT,
         read_only: false,
         roots: [("r".into(), root.clone())].into(),
     };
