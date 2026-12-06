@@ -46,7 +46,6 @@ export interface AgentTokenScopes {
   read: boolean;
   write: boolean;
   exec: boolean;
-  logs: boolean;
 }
 export interface AgentTokenView {
   id: string;
@@ -64,7 +63,6 @@ export interface AgentTokenView {
   effective_read: boolean;
   effective_write: boolean;
   effective_exec: boolean;
-  effective_logs: boolean;
   effective_roots: string[];
   has_effective_grant: boolean;
   has_pending_secret: boolean;

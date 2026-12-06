@@ -7,8 +7,8 @@
 ## [Unreleased]
 
 ### 新機能
-- **トークン別設定による隔離診断ログ API（`GET /agent/v1/logs`）**：`~/.muse-bridge` 配下の生ログファイル保護を維持したまま、「接続」画面で Muse トークンごとに診断ログ読み取りを個別有効化（既定オフ）でき、そのトークン自身の伏せ字済み監査ログとトンネル／インデックス／状態イベントだけを安全に参照できます。
-  - `AgentTokenScopes` に `logs: bool`（既定 `false`・既存 `agent-tokens.json` と後方互換）を追加し、無効時は `403 logs_disabled` を返却。監査ログは呼び出し元 `token_id` に厳格限定し、他トークン・`/approval/*`・旧 `/api/*`・`/internal/timed-grant` を除外し、`actor` 内のリモート承認端末 ID・名称も除去します。
+- **隔離された Muse 向け診断ログ API（`GET /agent/v1/logs`）**：`~/.muse-bridge` 配下の生ログファイル保護を維持したまま、有効な認証済み Muse は追加設定なしで自身の伏せ字済み監査ログとトンネル／インデックス／状態イベントだけを安全に参照でき、リモート診断を迅速化します。
+  - `GET /agent/v1/logs` は有効な認証済み Agent トークンのみ許可（未認証・旧トークン・ヘルスプローブ資格情報は拒否）。監査ログは呼び出し元 `token_id` に厳格限定し、他トークン・`/approval/*`・旧 `/api/*`・`/internal/timed-grant` を除外し、`actor` 内のリモート承認端末 ID・名称も除去します。
   - `Audit` にホワイトリスト制の `RuntimeLogCategory`（`tunnel` / `index` / `health` / `service`）を導入して未分類や内部管理ログを不可視化。URL・ローカルポート・ホスト絶対パス・トークンを伏せ字化し、既定 30 件（最大 50 件）・32 KiB 以下のハード上限（`truncated` 付き）で返却します。
 - **Muse 起点・本機確認型のトンネル切替と Cloudflare 手順案内**：認証済み Muse は `GET /agent/v1/connection` で `tailscale_cli_ready` / `cloudflare_configured` 準備フラグ（ドメインや認証情報は非公開）を確認し、`POST /agent/v1/connection/switch-request` で Serve / Funnel / Cloudflare 切替を要求できます。AI による無断切替は不可で、全方向（Funnel → Serve を含む）が PC 側の専用確認ダイアログを経て、確認後約 500ms 遅延で切替を実行します。
   - 有効な `POST /agent/v1/connection/switch-request` は現在のトンネルを切らずに `202 Accepted` を返し、同一トークンから `GET /agent/v1/connection/switch-request/{id}` で結果照会が可能。確認ダイアログには発信元 Muse（旧名・メモ含む）・切替前後方式・公開範囲変化・旧 URL 無効化警告を表示し、リモート `/approval` からの代理承認は禁止しています。

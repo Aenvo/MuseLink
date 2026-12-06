@@ -94,7 +94,6 @@ function defaultScopesFromPolicy(snapshot: Snapshot): AgentTokenScopes {
     read: !!policy && policy.read !== "off",
     write: !!policy && policy.write !== "off",
     exec: !!snapshot.exec_supported && !!snapshot.desktop.exec_enabled,
-    logs: false,
   };
 }
 
@@ -348,9 +347,9 @@ export default function AgentConnection({
   const openCreateDialog = () => {
     setEditorError(null);
     const defaults = defaultScopesFromPolicy(snapshot);
-    const ensured = defaults.search || defaults.read || defaults.write || defaults.exec || defaults.logs
+    const ensured = defaults.search || defaults.read || defaults.write || defaults.exec
       ? defaults
-      : { search: true, read: true, write: false, exec: false, logs: false };
+      : { search: true, read: true, write: false, exec: false };
     setEditor({
       mode: "create",
       token: null,
@@ -369,7 +368,7 @@ export default function AgentConnection({
       token,
       note: token.note,
       enabled: token.enabled,
-      scopes: { ...token.scopes, logs: Boolean(token.scopes.logs) },
+      scopes: { ...token.scopes },
       rootMode: token.roots ? "selected" : "global",
       selectedRoots: token.roots ? [...token.roots] : [],
     });
@@ -444,14 +443,12 @@ export default function AgentConnection({
       read: globalAllows.read ? editor.scopes.read : false,
       write: globalAllows.write ? editor.scopes.write : false,
       exec: globalAllows.exec ? editor.scopes.exec : false,
-      logs: Boolean(editor.scopes.logs),
     };
     if (
       !effectiveSubmittedScopes.search &&
       !effectiveSubmittedScopes.read &&
       !effectiveSubmittedScopes.write &&
-      !effectiveSubmittedScopes.exec &&
-      !effectiveSubmittedScopes.logs
+      !effectiveSubmittedScopes.exec
     ) {
       setEditorError(t("请至少勾选一项令牌权限"));
       return;
@@ -720,7 +717,6 @@ export default function AgentConnection({
                   if (token.effective_read) caps.push(t("读取"));
                   if (token.effective_write) caps.push(t("写入"));
                   if (token.effective_exec) caps.push(t("命令"));
-                  if (token.effective_logs) caps.push(t("诊断日志"));
 
                   const copyInstrButton = (
                     <Button
@@ -947,20 +943,6 @@ export default function AgentConnection({
                     return rowContent;
                   })}
                 </div>
-                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border px-3 py-2.5 text-sm">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate text-foreground">{t("读取隔离诊断日志")}</span>
-                    <span className="text-caption text-muted-foreground">
-                      {t("默认关闭；开启后仅返回此令牌自身的脱敏访问日志与连接/索引状态，不含审批台、其他令牌或原始日志文件。")}
-                    </span>
-                  </div>
-                  <Switch
-                    checked={Boolean(editor.scopes.logs)}
-                    onCheckedChange={(checked) => {
-                      setEditor(prev => prev ? { ...prev, scopes: { ...prev.scopes, logs: checked } } : null);
-                    }}
-                  />
-                </label>
               </div>
 
               <Field className="gap-2">

@@ -2355,7 +2355,6 @@ mod tests {
                 write: true,
                 search: true,
                 exec: true,
-                logs: false,
             },
         };
         let submit_approval = |principal: &AgentPrincipal, idx: usize| {

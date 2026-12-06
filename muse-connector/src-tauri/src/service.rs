@@ -4035,7 +4035,6 @@ mod tests {
                     read: true,
                     write: true,
                     exec: false,
-                    logs: false,
                 },
                 roots: None,
             })
@@ -4224,7 +4223,6 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
-                    logs: false,
                 },
                 roots: None,
             })
@@ -4582,7 +4580,6 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
-                    logs: false,
                 },
                 roots: None,
             })
@@ -4781,7 +4778,6 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
-                    logs: false,
                 },
                 roots: None,
             })
@@ -4795,7 +4791,6 @@ mod tests {
                     read: true,
                     write: true,
                     exec: true,
-                    logs: false,
                 },
                 roots: None,
             })

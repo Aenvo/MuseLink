@@ -7,8 +7,8 @@
 ## [Unreleased]
 
 ### 추가됨
-- **토큰별 독립 스위치 기반 격리 진단 로그 API(`GET /agent/v1/logs`)**: `~/.muse-bridge` 원본 로그 파일 보호를 유지한 채 **연결** 화면에서 Muse 토큰별로 진단 로그 읽기를 개별 활성화(기본 꺼짐)할 수 있으며, 해당 토큰 자신의 마스킹된 감사 로그와 터널·인덱스·상태 런타임 이벤트만 안전하게 조회할 수 있습니다.
-  - `AgentTokenScopes`에 `logs: bool`(기본 `false`, 기존 `agent-tokens.json` 하위 호환)을 추가해 비활성화 시 `403 logs_disabled`를 반환합니다. 감사 로그는 호출 `token_id`로 엄격 격리해 다른 토큰·`/approval/*`·레거시 `/api/*`·`/internal/timed-grant`를 제외하고 `actor`의 원격 승인 기기 ID와 이름을 제거합니다.
+- **격리된 Muse 진단 로그 API(`GET /agent/v1/logs`)**: `~/.muse-bridge` 원본 로그 파일 보호를 유지한 채 유효한 인증 Muse가 별도 설정 없이 자신의 마스킹된 감사 로그와 터널·인덱스·상태 런타임 이벤트만 안전하게 조회하여 원격 장애를 빠르게 진단할 수 있습니다.
+  - `GET /agent/v1/logs`는 활성화된 인증 Agent 토큰만 허용합니다(미인증·레거시 토큰·헬스 프로브 자격 증명 거부). 감사 로그는 호출 `token_id`로 엄격 격리해 다른 토큰·`/approval/*`·레거시 `/api/*`·`/internal/timed-grant`를 제외하고 `actor`의 원격 승인 기기 ID와 이름을 제거합니다.
   - `Audit`에 화이트리스트 기반 `RuntimeLogCategory`(`tunnel` / `index` / `health` / `service`)를 도입해 미분류·내부 관리 이벤트를 차단하고, URL·로컬 포트·호스트 절대 경로·토큰을 마스킹하며 기본 30건(최대 50건)·32 KiB 이하 하드 상한(`truncated` 플래그 포함)으로 반환합니다.
 - **Muse 요청·로컬 확인 기반 터널 전환 및 Cloudflare 단계별 안내**: 인증된 Muse가 `GET /agent/v1/connection`으로 `tailscale_cli_ready` / `cloudflare_configured` 준비 플래그(도메인·자격 증명 비노출)를 확인하고 `POST /agent/v1/connection/switch-request`로 Serve / Funnel / Cloudflare 전환을 요청할 수 있습니다. AI 임의 전환은 금지되며 모든 방향(Funnel → Serve 포함)이 PC 전용 확인 창에서 승인된 뒤 약 500ms 지연 후 전환을 실행합니다.
   - 유효한 `POST /agent/v1/connection/switch-request`는 현재 터널을 끊지 않고 `202 Accepted`를 반환하며 동일 토큰에서 `GET /agent/v1/connection/switch-request/{id}`로 결과를 조회할 수 있습니다. 로컬 확인 모달은 요청 Muse(이전 이름·로컬 메모 포함), 현재→대상 방식, 노출 범위 변화, 기존 URL 만료 경고를 표시하며 원격 `/approval` 대리 승인은 차단됩니다.

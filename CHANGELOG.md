@@ -7,8 +7,8 @@
 ## [Unreleased]
 
 ### 新增功能
-- **受控隔离的 Muse 排障诊断日志（`GET /agent/v1/logs`）与每令牌独立开关**：可在「连接」页为单个 Muse 令牌按需开启诊断日志读取（默认关闭），在严守 `~/.muse-bridge` 原始日志文件保护的前提下，让指定 Muse 仅查看自身脱敏后的访问审计与连接/索引/健康事件，大幅提升远程排障效率。
-  - `AgentTokenScopes` 新增 `logs: bool`（默认 `false`，兼容已有 `agent-tokens.json`），未开启返回 `403 logs_disabled`；审计日志严格按当前 `token_id` 过滤并剔除其他令牌、`/approval/*`、旧版 `/api/*` 与 `/internal/timed-grant`，同时剥离 `actor` 中的远程审批设备 ID 与昵称。
+- **受控隔离的 Muse 排障诊断日志（`GET /agent/v1/logs`）**：在严守 `~/.muse-bridge` 原始日志文件保护的前提下，任意已认证 Muse 均可直接查询自身脱敏后的访问审计与连接/索引/健康事件（无需额外配置），大幅提升远程排障效率。
+  - `GET /agent/v1/logs` 仅放行已认证且启用中的 Agent 令牌（拒绝未认证、旧令牌与健康探针）；审计日志严格按当前 `token_id` 过滤并剔除其他令牌、`/approval/*`、旧版 `/api/*` 与 `/internal/timed-grant`，同时剥离 `actor` 中的远程审批设备 ID 与昵称。
   - `Audit` 新增结构化 `RuntimeLogCategory` 白名单（`tunnel` / `index` / `health` / `service`），默认未分类或内部管理事件一律不可见；对外返回进一步脱敏 URL、本地端口、宿主机绝对路径与令牌，默认限 30 条（上限 50 条）且整包硬截断 ≤ 32 KiB（附 `truncated` 标记）。
 - **由 Muse 发起、本机确认的受控通道切换与 Cloudflare 分步引导**：已认证的 Muse 现可通过 `GET /agent/v1/connection` 读取 `tailscale_cli_ready` / `cloudflare_configured` 可用性标记（不泄露域名或凭据），并通过 `POST /agent/v1/connection/switch-request` 请求切换 Serve / Funnel / Cloudflare；严禁 AI 静默切换，全部方向（含 Funnel → Serve）均在电脑端弹出专用本机确认窗，确认后延迟约 500ms 执行切换。
   - `POST /agent/v1/connection/switch-request` 合法请求返回 `202 Accepted` 且不立即断开现有连接，并支持同令牌通过 `GET /agent/v1/connection/switch-request/{id}` 查询切换结果；本机确认弹窗清晰展示发起 Muse（含曾用名与备注）、当前→目标方式、暴露面变化与旧地址失效提示，且仅限本机桌面确认（不经远程 `/approval` 代点）。

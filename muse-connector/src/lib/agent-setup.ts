@@ -6,7 +6,6 @@ export interface ConnectorCapabilities {
   read: boolean;
   write: boolean;
   exec: boolean;
-  logs?: boolean;
 }
 
 export function formatTokenLabel(token: Pick<AgentTokenView, "muse_name" | "note" | "token_hint">) {
@@ -24,7 +23,6 @@ export function tokenCapabilities(token: AgentTokenView): ConnectorCapabilities 
     read: token.effective_read,
     write: token.effective_write,
     exec: token.effective_exec,
-    logs: Boolean(token.effective_logs),
   };
 }
 
@@ -182,7 +180,7 @@ export function connectorBrief(
   tailnetOnly = false,
 ) {
   const caps: ConnectorCapabilities = typeof capabilities === "boolean"
-    ? { search: true, read: true, write: true, exec: capabilities, logs: false }
+    ? { search: true, read: true, write: true, exec: capabilities }
     : capabilities;
   const trimmedNote = tokenNote.trim();
 
@@ -203,6 +201,7 @@ export function connectorBrief(
       "- GET /agent/v1/roots는 roots.search, roots.read, roots.write(및 exec 허용 여부)를 반환하며, 이 토큰에 허용된 별칭 목록을 제공합니다.",
       "- GET /agent/v1/connection은 현재 터널 방식(provider), 노출 범위(exposure: \"tailnet\" 또는 \"public\"), https_port, tailscale_cli_ready, cloudflare_configured, 원격 승인 활성/PIN 설정 여부 등 읽기 전용 연결 상태를 반환합니다(도메인이나 토큰은 반환하지 않음).",
       "- POST /agent/v1/connection/switch-request는 {\"provider\":\"tailscale_serve\"|\"tailscale_funnel\"|\"cloudflare_named\",\"https_port\":443,\"reason\":\"전환 사유\"}를 받습니다. AI가 임의로 전환할 수 없으며 HTTP 202를 반환한 뒤 PC에 전용 확인 창을 띄웁니다(사용자 확인 후 약 500ms 뒤 전환 실행; GET /agent/v1/connection/switch-request/<request_id>로 결과 조회 가능). HTTP 409 cloudflare_not_configured가 반환되면 채팅으로 Cloudflare 자격 증명이나 토큰을 요구하지 말고, 사용자가 직접 MuseLink 「연결」 탭에서 Cloudflare 네임드 터널 마법사를 완료하도록 단계별로 안내해 주세요.",
+      "- GET /agent/v1/logs?kind=all&limit=30&errors_only=0은 문제 진단용으로 이 토큰 자신의 요청 감사 로그와 마스킹된 터널/인덱스/상태 런타임 이벤트만 반환합니다(최대 50건, 32 KiB 이하, 다른 토큰·원격 승인·원본 로그 파일 제외).",
       "- POST /agent/v1/client/identity는 {\"name\":\"현재 당신의 이름\"}을 받습니다. 최초 연결 검증 시 한 번 호출해 현재 Muse 이름을 MuseLink에 동기화해 주세요. 이후 대화에서 제가 이름을 변경한 경우 MuseLink의 표시 이름도 동기화할지 먼저 확인을 받고, 동의한 뒤에만 이 엔드포인트로 업데이트하세요(동의 없이 변경하지 마세요).",
     ];
     if (caps.read || caps.search) {
@@ -225,9 +224,6 @@ export function connectorBrief(
     }
     if (caps.exec) {
       lines.push("- POST /agent/v1/exec는 허용된 프로젝트 하위 폴더 내에서 명령을 실행합니다(드라이브 루트 직접 실행 불가). {\"root\":\"alias\",\"cwd\":\"프로젝트 폴더 상대 경로\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"실행 목적 요약\"} 형식을 우선 사용하세요. 셸 파이프라인이나 스크립트가 필요하면 program/args 대신 mode를 \"powershell\" 또는 \"cmd\"로 지정하고 \"command\"를 전달하세요. 명령은 기본적으로 Windows 쓰기 제한 샌드박스에서 실행됩니다. 빠르고 자동 허용되는 명령은 HTTP 200을 즉시 반환합니다. 시간이 오래 걸리거나 승인이 필요한 작업은 job_id, status(\"running\" 또는 \"awaiting_approval\"), retry_after_ms와 함께 HTTP 202를 반환합니다. status가 \"awaiting_approval\" 또는 \"running\"인 동안에는 멈춰서 채팅 답변을 기다리지 마세요. 승인 요청은 대상 Windows 또는 페어링된 원격 승인 콘솔에 자동으로 표시됩니다(180초 제한). status가 종료 상태(\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", \"expired\")가 될 때까지 GET /agent/v1/exec/<job_id>?wait_ms=20000을 즉시 반복 폴링하세요. 제가 승인/거부하거나 작업이 끝나면 엔드포인트가 즉시 응답합니다. status가 \"expired\" 또는 \"denied\"이면 자동 재시도하지 말고 그 사실을 명확히 보고하세요. 폴링은 \"awaiting_approval\" 최대 연속 12회, \"running\" 최대 연속 18회까지 시도하고, 그래도 끝나지 않으면 job_id와 현재 status를 보고한 뒤 POST /agent/v1/exec/<job_id>/cancel로 취소할지 물어봐 주세요.");
-    }
-    if (caps.logs) {
-      lines.push("- GET /agent/v1/logs?kind=all&limit=30&errors_only=0은 문제 진단용으로 이 토큰 자신의 요청 감사 로그와 마스킹된 터널/인덱스/상태 런타임 이벤트만 반환합니다(최대 50건, 32 KiB 이하, 다른 토큰·원격 승인·원본 로그 파일 제외).");
     }
     return `${introduction}
 전용 agent-token은 보안 카드로 수집해 주세요. 각 요청에는 Authorization: Bearer <token>을 포함하세요. 토큰은 별도로 보관하고 ${origin}/agent/v1/ 요청에만 사용하며, 대화에는 결과만 표시하세요.${serveHint}
@@ -255,6 +251,7 @@ ${lines.join("\n")}
       "- GET /agent/v1/roots は roots.search、roots.read、roots.write（および exec の可否）を返し、このトークンに許可された別名を列挙します。",
       "- GET /agent/v1/connection は現在のトンネル方式（provider）、公開範囲（exposure: \"tailnet\" または \"public\"）、https_port、tailscale_cli_ready、cloudflare_configured、リモート承認と PIN 設定状況など読み取り専用の接続状態を返します（ドメインやトークンは返しません）。",
       "- POST /agent/v1/connection/switch-request は {\"provider\":\"tailscale_serve\"|\"tailscale_funnel\"|\"cloudflare_named\",\"https_port\":443,\"reason\":\"切替理由\"} を受け付けます。AI による無断切替は不可で、HTTP 202 を返して PC 側に専用の確認ダイアログを表示します（確認後約 500ms で切替を実行し、GET /agent/v1/connection/switch-request/<request_id> で状態確認可能）。HTTP 409 cloudflare_not_configured が返った場合は、チャットで Cloudflare の認証情報やトークンを送らせず、MuseLink の「接続」タブでローカルの Cloudflare 名前付きトンネル設定を完了するよう手順を案内してください。",
+      "- GET /agent/v1/logs?kind=all&limit=30&errors_only=0 は、トラブルシューティング用にこのトークン自身の監査ログとマスク済みのトンネル／インデックス／状態イベントのみを返します（最大 50 件・32 KiB 以下、他トークンやリモート承認、生ログファイルは対象外）。",
       "- POST /agent/v1/client/identity は {\"name\":\"現在のあなたの名前\"} を受け付けます。初回接続の検証時に 1 回呼び出し、現在の Muse 名を MuseLink へ同期してください。今後、会話内で私から名前を変更された場合は、MuseLink 側の表示名も同期してよいか先に私へ確認し、同意を得てからこのエンドポイントで更新してください（無断で変更しないでください）。",
     ];
     if (caps.read || caps.search) {
@@ -277,9 +274,6 @@ ${lines.join("\n")}
     }
     if (caps.exec) {
       lines.push("- POST /agent/v1/exec は、許可済みプロジェクトのサブフォルダー内でコマンドを実行します（ドライブのルート直下は不可）。{\"root\":\"alias\",\"cwd\":\"プロジェクトフォルダーの相対パス\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"意図の要約\"} の形式を優先してください。シェルのパイプラインやスクリプトには、program/args の代わりに mode を \"powershell\" または \"cmd\" にして \"command\" を渡してください。コマンドは既定で Windows の書き込み制限付きサンドボックス内で実行されます。高速で自動許可されるコマンドは HTTP 200 を直接返します。長時間かかるジョブや承認が必要なジョブは、job_id、status（\"running\" または \"awaiting_approval\"）、retry_after_ms とともに HTTP 202 を返します。status が \"awaiting_approval\" または \"running\" の間は、止まってチャットでの私の返信を待たないでください。承認要求は対象 Windows またはペアリング済みのリモート承認コンソールへ自動で届きます（180 秒でタイムアウト）。status が終端状態（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）になるまで、GET /agent/v1/exec/<job_id>?wait_ms=20000 をすぐにポーリングし続けてください。私が承認または拒否するか、ジョブが終われば、エンドポイントは即座に返ります。status が \"expired\" または \"denied\" になった場合は、自動で再試行せず、その旨を明確に報告してください。ポーリングの上限は \"awaiting_approval\" で連続 12 回、\"running\" で連続 18 回までとし、それでも終わらない場合は job_id と現在の status を報告し、POST /agent/v1/exec/<job_id>/cancel で中止するか尋ねてください。");
-    }
-    if (caps.logs) {
-      lines.push("- GET /agent/v1/logs?kind=all&limit=30&errors_only=0 は、トラブルシューティング用にこのトークン自身の監査ログとマスク済みのトンネル／インデックス／状態イベントのみを返します（最大 50 件・32 KiB 以下、他トークンやリモート承認、生ログファイルは対象外）。");
     }
     return `${introduction}
 専用の agent-token はセキュリティカードで収集してください。各リクエストには Authorization: Bearer <token> を送ってください。トークンは別々に保管し、${origin}/agent/v1/ へのリクエストにだけ使ってください。会話には結果だけを表示してください。${serveHint}
@@ -307,6 +301,7 @@ This connector serves only “${deviceName}”. Ask me which device to use if I 
       "- GET /agent/v1/roots returns roots.search, roots.read, roots.write (and exec availability), listing the aliases authorized for this token.",
       "- GET /agent/v1/connection returns read-only connection posture (provider, exposure \"tailnet\" or \"public\", https_port, tailscale_cli_ready, cloudflare_configured, and remote_approval status/pin_configured) without exposing hostnames or tokens.",
       "- POST /agent/v1/connection/switch-request accepts {\"provider\":\"tailscale_serve\"|\"tailscale_funnel\"|\"cloudflare_named\",\"https_port\":443,\"reason\":\"brief reason\"}. It never switches silently: it returns HTTP 202 and opens a dedicated local confirmation dialog on the computer (switching ~500ms after local confirmation; poll GET /agent/v1/connection/switch-request/<request_id> if reachable). If HTTP 409 cloudflare_not_configured is returned, NEVER ask me to send Cloudflare credentials or tokens in chat—guide me step-by-step to configure the Named Tunnel locally in MuseLink's Connection tab.",
+      "- GET /agent/v1/logs?kind=all&limit=30&errors_only=0 returns isolated diagnostic logs for troubleshooting: only this token's own audit entries plus sanitized tunnel/index/health runtime events (max 50 entries, <= 32 KiB; excludes other tokens, /approval records, and raw log files).",
       "- POST /agent/v1/client/identity accepts {\"name\":\"your current name\"}. Call it once during initial setup verification to register your current Muse name in MuseLink. If I later ask you to change your name in chat, ask me first whether to sync the new name to MuseLink, and call this endpoint only after I confirm (never rename silently).",
     ];
     if (caps.read || caps.search) {
@@ -329,9 +324,6 @@ This connector serves only “${deviceName}”. Ask me which device to use if I 
     }
     if (caps.exec) {
       lines.push("- POST /agent/v1/exec runs a command inside an authorized project subfolder (never a bare drive root). Prefer {\"root\":\"alias\",\"cwd\":\"relative project folder\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"brief intent\"}. For shell pipelines or scripts, set mode to \"powershell\" or \"cmd\" and pass \"command\" instead of program/args. Commands run inside a Windows write-restricted sandbox by default. Fast auto-allowed commands return HTTP 200 directly; long-running or approval-required jobs return HTTP 202 with job_id, status (\"running\" or \"awaiting_approval\"), and retry_after_ms. When status is \"awaiting_approval\" or \"running\", do NOT stop and wait for me to reply in chat—the approval prompt is delivered automatically to Windows or my paired remote approval console (180s timeout). Immediately keep polling GET /agent/v1/exec/<job_id>?wait_ms=20000 until status reaches a terminal state (\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", or \"expired\"). The endpoint returns immediately once I approve/deny or the job finishes. If status becomes \"expired\" or \"denied\", report it clearly instead of retrying automatically. Cap polling at 12 consecutive calls for \"awaiting_approval\" and 18 consecutive calls for \"running\"; if still unfinished, report the job_id and current status and ask whether to cancel via POST /agent/v1/exec/<job_id>/cancel.");
-    }
-    if (caps.logs) {
-      lines.push("- GET /agent/v1/logs?kind=all&limit=30&errors_only=0 returns isolated diagnostic logs for troubleshooting: only this token's own audit entries plus sanitized tunnel/index/health runtime events (max 50 entries, <= 32 KiB; excludes other tokens, /approval records, and raw log files).");
     }
     return `${introduction}
 Use a security card to collect the dedicated agent-token. Send Authorization: Bearer <token> on each request. Store it separately and use it only for requests to ${origin}/agent/v1/. Show only the results in the conversation.${serveHint}
@@ -358,6 +350,7 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
     "- GET /agent/v1/roots 返回 roots.search、roots.read、roots.write（以及 exec 是否可用），各自列出此令牌实际获授权的目录别名。",
     "- GET /agent/v1/connection 返回只读连接姿态（provider、exposure 为 \"tailnet\" 或 \"public\"、https_port、tailscale_cli_ready、cloudflare_configured，以及 remote_approval 启用与 PIN 配置状态），绝不返回域名或凭据。",
     "- POST /agent/v1/connection/switch-request 接收 {\"provider\":\"tailscale_serve\"|\"tailscale_funnel\"|\"cloudflare_named\",\"https_port\":443,\"reason\":\"简要原因\"}。绝不静默切换：返回 HTTP 202 并在本机弹出专用确认窗（我本机点确认后约 500ms 再执行切换；同域名下可通过 GET /agent/v1/connection/switch-request/<request_id> 查询状态）。若返回 HTTP 409 cloudflare_not_configured，切勿索要 Cloudflare 凭据或 Token，请分步引导我在本机 MuseLink「连接」页通过命名隧道向导完成配置。",
+    "- GET /agent/v1/logs?kind=all&limit=30&errors_only=0 返回受控隔离的排障诊断日志：仅包含此令牌自身的访问审计与脱敏后的连接/隧道/索引/健康事件（单次上限 50 条、≤ 32 KiB，不含其他令牌、/approval 审批记录或原始日志文件）。",
     "- POST /agent/v1/client/identity 接收 {\"name\":\"你的当前名称\"}。首次接入验证时请先调用一次此接口，把你当前的 Muse 名字同步给 MuseLink 便于识别；之后若我在对话中为你改了名字，请先询问我是否同步更新到 MuseLink，得到我明确同意后再调用此接口同步（未经同意切勿擅自改名）。",
   ];
   if (caps.read || caps.search) {
@@ -380,9 +373,6 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
   }
   if (caps.exec) {
     lines.push("- POST /agent/v1/exec 在已授权的具体项目子目录内执行命令（不可直接传盘符根目录）。优先使用直调模式：{\"root\":\"目录别名\",\"cwd\":\"项目相对路径\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"简要意图\"}；需要管道或脚本时把 mode 设为 \"powershell\" 或 \"cmd\" 并传 \"command\"。命令默认运行在 Windows 写受限沙箱中。快速且免审批的命令会直接返回 HTTP 200 与完整输出；耗时或需人工审批的任务返回 HTTP 202（含 job_id、status 为 \"running\" 或 \"awaiting_approval\"、retry_after_ms）。若状态为 \"awaiting_approval\" 或 \"running\"，不要中断当前工作流或停下来等我在聊天里回复——审批请求会自动推送至本机弹窗或我已配对的远程审批控制台（统一 180 秒 / 3 分钟有效），请直接持续轮询 GET /agent/v1/exec/<job_id>?wait_ms=20000 直到进入终态（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）；我一旦点允许/拒绝或任务结束，该接口会立刻返回，无需我回聊天报备。若状态变为 \"expired\"（审批超时）或 \"denied\"（已拒绝），请直接告知我，不要自动重试。轮询请设上限：\"awaiting_approval\" 最多连续 12 次，\"running\" 最多连续 18 次；达到上限仍未结束时，汇报 job_id 与当前状态，并询问是否通过 POST /agent/v1/exec/<job_id>/cancel 中止。");
-  }
-  if (caps.logs) {
-    lines.push("- GET /agent/v1/logs?kind=all&limit=30&errors_only=0 返回受控隔离的排障诊断日志：仅包含此令牌自身的访问审计与脱敏后的连接/隧道/索引/健康事件（单次上限 50 条、≤ 32 KiB，不含其他令牌、/approval 审批记录或原始日志文件）。");
   }
   return `${introduction}
 请用安全卡片收集此连接专用的 agent-token，每次请求发送 Authorization: Bearer <令牌>。使用独立的凭证项，只在请求 ${origin}/agent/v1/ 下的接口时使用。对话中只显示调用结果。${serveHint}
