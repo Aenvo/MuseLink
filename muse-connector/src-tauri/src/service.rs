@@ -1696,7 +1696,7 @@ impl ServiceController {
                 .runtime_event(RuntimeLogCategory::Tunnel, "warning", &observation.note);
             if let Some(diagnostic) = &observation.cloudflare_diagnostic {
                 self.logs
-                    .runtime_event(RuntimeLogCategory::Tunnel, "warning", diagnostic.message);
+                    .runtime_event(RuntimeLogCategory::Tunnel, "warning", &diagnostic.message);
             }
             if let Some(detail) = &observation.exit_detail {
                 self.logs.runtime_event(
