@@ -850,13 +850,21 @@ impl ServiceController {
                 "tailscale_funnel",
                 "public",
                 false,
-                Some(desktop.provider.effective_https_port()),
+                Some(
+                    status
+                        .effective_https_port
+                        .unwrap_or_else(|| desktop.provider.effective_https_port()),
+                ),
             ),
             ProviderKind::TailscaleServe => (
                 "tailscale_serve",
                 "tailnet",
                 true,
-                Some(desktop.provider.effective_https_port()),
+                Some(
+                    status
+                        .effective_https_port
+                        .unwrap_or_else(|| desktop.provider.effective_https_port()),
+                ),
             ),
             ProviderKind::CloudflareNamed => ("cloudflare_named", "public", false, None),
         };
@@ -989,7 +997,7 @@ impl ServiceController {
                 let controller = Arc::clone(self);
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(SWITCH_APPLY_DELAY_MS)).await;
-                    let result = controller.set_provider(target).await;
+                    let result = controller.set_provider(target, true).await;
                     match &result {
                         Ok(()) => controller.logs.runtime_event(
                             RuntimeLogCategory::Tunnel,
@@ -1106,6 +1114,8 @@ impl ServiceController {
             api_port: port,
             public_verified: None,
             agent_public_verified: None,
+            effective_https_port: observation.effective_https_port,
+            relocated_from: observation.relocated_from,
         };
         let mut log_note = None;
         self.status.send_modify(|previous| {
@@ -1117,6 +1127,8 @@ impl ServiceController {
                 && previous.api_port == next.api_port
                 && previous.health == next.health
                 && previous.enabled == next.enabled
+                && previous.effective_https_port == next.effective_https_port
+                && previous.relocated_from == next.relocated_from
             {
                 next.public_verified = previous.public_verified;
                 next.agent_public_verified = previous.agent_public_verified;
@@ -1253,7 +1265,7 @@ impl ServiceController {
                     .as_ref()
                     .is_some_and(|task| !task.is_finished()) =>
             {
-                self.reconcile_tunnel(&mut runtime, observed).await
+                self.reconcile_tunnel(&mut runtime, observed, false).await
             }
             _ => self.start_locked(&mut runtime).await,
         };
@@ -1267,6 +1279,13 @@ impl ServiceController {
         }
     }
     async fn start_locked(&self, runtime: &mut Runtime) -> Result<(), String> {
+        self.start_locked_pinned(runtime, false).await
+    }
+    async fn start_locked_pinned(
+        &self,
+        runtime: &mut Runtime,
+        pin_https_port: bool,
+    ) -> Result<(), String> {
         runtime.generation = runtime.generation.wrapping_add(1);
         if !self.connection_configured() {
             return Err("请先保存文件授权并启用 Muse 文件工具".into());
@@ -1362,12 +1381,14 @@ impl ServiceController {
             return Err("内置 API 健康检查失败".into());
         }
         let observed = runtime.tunnel.observe().await;
-        self.reconcile_tunnel(runtime, observed).await
+        self.reconcile_tunnel(runtime, observed, pin_https_port)
+            .await
     }
     async fn reconcile_tunnel(
         &self,
         runtime: &mut Runtime,
         observed: Result<TunnelObservation, String>,
+        pin_https_port: bool,
     ) -> Result<(), String> {
         let provider = self.desktop_state().provider;
         if provider.kind == ProviderKind::CloudflareNamed
@@ -1399,10 +1420,16 @@ impl ServiceController {
                 Ok(o)
             }
             Err(error) if runtime.tunnel.is_borrowed() => Err(error),
-            _ => runtime.tunnel.start(&provider, runtime.actual_port).await,
+            _ => {
+                runtime
+                    .tunnel
+                    .start(&provider, runtime.actual_port, pin_https_port)
+                    .await
+            }
         };
         match observed {
-            Ok(observation) => {
+            Ok(mut observation) => {
+                runtime.tunnel.apply_relocation_metadata(&mut observation);
                 let health = if observation.configured && observation.online {
                     Health::Up
                 } else {
@@ -1584,7 +1611,11 @@ impl ServiceController {
             .runtime_entry("info", "文件配置已保存；开放目录未被删除");
         Ok(())
     }
-    pub async fn set_provider(&self, provider: ProviderSettings) -> Result<(), String> {
+    pub async fn set_provider(
+        &self,
+        provider: ProviderSettings,
+        pin_https_port: bool,
+    ) -> Result<(), String> {
         crate::tunnel::validate_provider(&provider)?;
         let mut runtime = self.runtime.lock().await;
         let previous = self.desktop.read().unwrap().clone();
@@ -1610,7 +1641,7 @@ impl ServiceController {
             return Err(e);
         }
         if previous.desired_enabled
-            && let Err(e) = self.start_locked(&mut runtime).await
+            && let Err(e) = self.start_locked_pinned(&mut runtime, pin_https_port).await
         {
             let _ = self.stop_locked(&mut runtime).await;
             self.update_desktop(|state| {
@@ -3250,6 +3281,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn supervisor_tick_preserves_relocation_metadata() {
+        use crate::profile::ProviderKind;
+
+        // Aenvo R2 finding 1: a supervisor tick must not reset the
+        // relocation fields the manager's observe() published at startup.
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        controller
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::Tailscale,
+                    https_port: 10000,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        controller.toggle(true).await.unwrap();
+        {
+            let mut runtime = controller.runtime.lock().await;
+            runtime.tunnel.set_relocation_for_test(443, 10000);
+        }
+        // The standalone supervisor probe returns both relocation fields
+        // as None, exactly like observe_tailscale_target does.
+        controller
+            .supervise_with(|_, _, _| async {
+                Some(Ok(TunnelObservation {
+                    cloudflare_diagnostic: None,
+                    configured: true,
+                    online: true,
+                    url: Some("https://test.ts.net".into()),
+                    note: "configured".into(),
+                    effective_https_port: None,
+                    relocated_from: None,
+                    exit_detail: None,
+                }))
+            })
+            .await;
+        let status = controller.status();
+        assert_eq!(status.effective_https_port, Some(10000));
+        assert_eq!(status.relocated_from, Some(443));
+        assert_eq!(status.health, Health::Up);
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
     async fn slow_observation_does_not_delay_controls_or_restore_old_state() {
         use crate::profile::ProviderKind;
 
@@ -3259,7 +3340,7 @@ mod tests {
 
         for action in ["pause", "switch", "exit"] {
             controller
-                .set_provider(ProviderSettings::default())
+                .set_provider(ProviderSettings::default(), false)
                 .await
                 .unwrap();
             controller.toggle(true).await.unwrap();
@@ -3289,12 +3370,15 @@ mod tests {
                     }
                     "switch" => {
                         controller
-                            .set_provider(ProviderSettings {
-                                kind: ProviderKind::CloudflareNamed,
-                                tunnel_id: "test-tunnel".into(),
-                                hostname: "muse.example.com".into(),
-                                ..ProviderSettings::default()
-                            })
+                            .set_provider(
+                                ProviderSettings {
+                                    kind: ProviderKind::CloudflareNamed,
+                                    tunnel_id: "test-tunnel".into(),
+                                    hostname: "muse.example.com".into(),
+                                    ..ProviderSettings::default()
+                                },
+                                false,
+                            )
                             .await
                             .unwrap();
                     }
@@ -3333,6 +3417,8 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         };
         controller.publish(
@@ -3396,6 +3482,8 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         };
         controller.publish(
@@ -3463,6 +3551,8 @@ mod tests {
         let (_probe_secret, _probe_guard, token_version, policy) =
             controller.agent_probe_context().await.unwrap();
         let observation = TunnelObservation {
+            effective_https_port: None,
+            relocated_from: None,
             cloudflare_diagnostic: None,
             configured: true,
             online: true,
@@ -3575,7 +3665,7 @@ mod tests {
         let logs_before = controller.logs.recent(None, 1000).last_seq;
         let state_before = std::fs::read(controller.profile.state_path()).unwrap();
         controller
-            .set_provider(controller.snapshot().desktop.provider)
+            .set_provider(controller.snapshot().desktop.provider, false)
             .await
             .unwrap();
         assert_eq!(controller.status().api_port, port);
@@ -5747,11 +5837,14 @@ mod tests {
 
         // 默认 Tailscale Funnel + 远程审批关闭
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::Tailscale,
-                https_port: 8443,
-                ..Default::default()
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::Tailscale,
+                    https_port: 8443,
+                    ..Default::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         controller.toggle(true).await.unwrap();
@@ -5779,11 +5872,14 @@ mod tests {
 
         // 切换为 Tailscale Serve（Windows 下同步开启远程审批与 PIN）
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::TailscaleServe,
-                https_port: 443,
-                ..Default::default()
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::TailscaleServe,
+                    https_port: 443,
+                    ..Default::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         #[cfg(windows)]
@@ -5827,12 +5923,15 @@ mod tests {
 
         // 切换为 Cloudflare 命名隧道（公网，无 https_port）
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::CloudflareNamed,
-                tunnel_id: "cf_secret_tunnel_id".into(),
-                hostname: "private.example.com".into(),
-                ..Default::default()
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::CloudflareNamed,
+                    tunnel_id: "cf_secret_tunnel_id".into(),
+                    hostname: "private.example.com".into(),
+                    ..Default::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
@@ -6079,21 +6178,27 @@ mod tests {
 
         // 7. Configuring Cloudflare once and switching back to Serve preserves saved_cloudflare
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::CloudflareNamed,
-                tunnel_id: "cf_saved_tunnel_01".into(),
-                hostname: "muse-secret.example.com".into(),
-                https_port: 443,
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::CloudflareNamed,
+                    tunnel_id: "cf_saved_tunnel_01".into(),
+                    hostname: "muse-secret.example.com".into(),
+                    https_port: 443,
+                },
+                false,
+            )
             .await
             .unwrap();
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::TailscaleServe,
-                tunnel_id: String::new(),
-                hostname: String::new(),
-                https_port: 443,
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::TailscaleServe,
+                    tunnel_id: String::new(),
+                    hostname: String::new(),
+                    https_port: 443,
+                },
+                false,
+            )
             .await
             .unwrap();
         let origin = format!("http://127.0.0.1:{}", controller.status().api_port);

@@ -34,6 +34,8 @@ export interface TunnelStatus {
   cloudflare_diagnostic?: { message: string; time: string } | null;
   agent_probe_at?: string | null;
   public_verified: boolean | null; agent_public_verified: boolean | null;
+  effective_https_port?: number | null;
+  relocated_from?: number | null;
 }
 export type DeviceNameUpdate = { id: string; pending: boolean };
 export type ExecMode = "direct" | "powershell" | "cmd";

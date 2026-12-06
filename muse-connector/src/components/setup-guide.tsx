@@ -339,6 +339,7 @@ export default function SetupGuide({
             ? installed ? t("登录本机 Tailscale，并确认发起 Muse 请求的设备可以访问此 Tailnet。") : t("先下载安装 Tailscale，完成后重新检测。")
             : installed ? t("当前使用 {0}。请先在连接页配置域名与命名隧道。", t(providerLabels[kind])) : t("先安装 Cloudflare 的 cloudflared 工具，完成后重新检测。")}</p>
         {desktop.desired_enabled && status.note !== actionError?.message ? <p className="break-words" role="status">{diagnostic(status.note)}</p> : null}
+        {status.relocated_from != null && status.effective_https_port != null ? <p className="break-words" role="status">{t("HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。", status.relocated_from, status.effective_https_port)}</p> : null}
         <div className="flex flex-wrap gap-2">
           {!installed ? <Button size="sm" variant="outline" disabled={busy || refreshing} onClick={() => void refreshTools()}>
             <RefreshCw data-icon="inline-start" />{refreshing ? t("正在检测…") : t("重新检测")}
