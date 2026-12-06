@@ -1649,6 +1649,7 @@ mod tests {
         };
         manager.relocated_from = Some(443);
         let mut observation = TunnelObservation {
+            exit_detail: None,
             cloudflare_diagnostic: None,
             configured: true,
             online: true,

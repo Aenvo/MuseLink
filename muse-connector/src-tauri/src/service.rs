@@ -3551,6 +3551,8 @@ mod tests {
         let (_probe_secret, _probe_guard, token_version, policy) =
             controller.agent_probe_context().await.unwrap();
         let observation = TunnelObservation {
+            effective_https_port: None,
+            relocated_from: None,
             cloudflare_diagnostic: None,
             configured: true,
             online: true,
