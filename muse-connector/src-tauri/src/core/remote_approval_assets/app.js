@@ -40,7 +40,7 @@
       sessionsRevokeAll: "全部撤销",
       sessionsEmpty: "暂无活跃的 4 小时目录授权。",
       tokensTitle: "紧急停用 Muse",
-      tokensSub: "发现异常时可一键停用 Muse 并中止其全部命令；停用后需在被控电脑的 Muse连接器「连接」页重新启用。",
+      tokensSub: "发现异常时可一键停用 Muse 并中止其全部命令；停用后需在被控电脑的 MuseLink「连接」页重新启用。",
       tokensEmpty: "暂无 Muse 专用令牌。",
       btnDeny: "拒绝",
       btnAllowOnce: "仅允许本次",

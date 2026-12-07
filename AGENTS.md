@@ -1,7 +1,7 @@
 # MuseLink 协作指南
 
 - `muse-connector/src/` 是 React 界面，`muse-connector/src-tauri/` 是 Tauri 和 Rust 后端。优先复用现有组件、状态模型和命令；禁止在业务组件中硬编码重复颜色或长样式串。风险分层统一复用 `components/ui/button.tsx` 与 `components/ui/badge.tsx` 的 `danger`（高风险红，如完全放行、暴露面扩大至公网）和 `warning`（常规警示黄，如沙箱免审批、其他通道切换）变体，并遵循 `src/index.css` 语义 token（暗色主题下 `--destructive` 为中性浅灰，红色警示必须使用 `danger` 变体）。从可能运行于非 Tokio 线程的 Rust 路径或 Tauri 命令派生后台任务时，必须使用 `tauri::async_runtime::spawn`（并将相关 `#[tauri::command]` 声明为 `async fn`），避免直接调用 `tokio::spawn` 引发 `no reactor running` 崩溃。
-- 界面文案通过 `muse-connector/src/lib/i18n.tsx` 和 `muse-connector/src/lib/messages.ts` 管理。更新页面、引导、托盘或反馈文案时同步中、英、日、韩四语（含 Rust 侧 `Language::text`）。面向用户的文案必须采用自然、克制、符合产品实际机制的表述，避免堆砌内部术语、括号叠括号、重复状态标签或「（仅供参考）」等易引起误解的免责式措辞；徽标（`Badge`）保持信息极简、不加冗余前缀（如令牌备注徽标直接展示备注文字，不加「备注：」）。对外使用英文名 MuseLink 和中文名 Muse连接器。
+- 界面文案通过 `muse-connector/src/lib/i18n.tsx` 和 `muse-connector/src/lib/messages.ts` 管理。更新页面、引导、托盘或反馈文案时同步中、英、日、韩四语（含 Rust 侧 `Language::text`）。面向用户的文案必须采用自然、克制、符合产品实际机制的表述，避免堆砌内部术语、括号叠括号、重复状态标签或「（仅供参考）」等易引起误解的免责式措辞；徽标（`Badge`）保持信息极简、不加冗余前缀（如令牌备注徽标直接展示备注文字，不加「备注：」）。全语种对外统一使用产品名 MuseLink，不在产品界面、窗口标题、托盘、通知、远程审批页或后端文案中使用「Muse连接器」。
 - 维护文件授权与令牌边界。新版 `/agent/v1` 使用独立令牌，文件访问受已保存的授权范围和当前系统账户权限约束。变更权限、路径解析或令牌处理时，用隔离测试目录和测试凭证验证。
 - 文件操作经 `muse-connector/src-tauri/src/core/handle/`（`windows.rs` / `unix.rs`）：打开句柄后核对对象实际路径与属性，读取只通过该句柄完成，写入以已验证目录中的临时文件替换并在重命名前后复核。校验后对象发生变化时返回 409 `path changed; retry`，不要退回只按路径字符串操作。
 - 本地开发使用 `pnpm -C muse-connector tauri dev` 的隔离配置；若 Agent 在非交互后台终端中直接启动该命令，原生 GUI 窗口可能无法显示在用户可见桌面且会占用 `1420` 端口，需人工预览界面时应提供命令或临时启动脚本由用户在交互桌面拉起，并确认无残留后台 dev 进程。界面变更运行 `pnpm -C muse-connector build`。Rust 变更运行 `cargo test --manifest-path muse-connector/src-tauri/Cargo.toml --locked`。原生窗口、隧道或文件操作的验收需要在对应入口验证。

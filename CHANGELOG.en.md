@@ -12,9 +12,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - Localized all 24 production backend source files (including `v0.5.4` additions in `core/everything.rs` degradation logs and `tunnel.rs` port-relocation errors) with complete Japanese and Korean translations while preserving placeholder order and redaction boundaries.
 
 ### Fixed & Improved
+- **Unify product branding as MuseLink across all locales**: Simplified Chinese UI headers, window titles, tray tooltips, Settings/About descriptions, update notifications, and the remote approval console now display `MuseLink` consistently.
 - **Fix Muse security card registration failure caused by `404` on root `GET /`** ([#41](https://github.com/Aenvo/MuseLink/issues/41), reported by [@KenNakanaka](https://github.com/KenNakanaka)): Added a minimal, non-sensitive status response at the root path `/` so Muse's security-card connectivity check succeeds and proceeds to token validation under `/agent/v1`.
   - Mounted `GET /` (also answering `HEAD /` via Axum) on the root router in `core/api.rs`, returning `200 {"ok":true}` with `Cache-Control: no-store` regardless of the legacy `/api/*` toggle, revealing no version, paths, or token state while keeping `allow_unauth` rate limiting (`429` on abuse); `POST /` and unknown paths still fall back to `404`.
-  - Tracked public root checks via `Stats::hit_public` (avoiding false auth-failure increments or file-activity noise), covered by unit tests and a real TCP loopback contract test in `tests/tcp_contract.rs`.
+  - Tracked public root checks via `Stats::hit_public` (avoiding false auth-failure increments or file-activity noise), reused `health_probe_audit_states` to log the first `200` while deduplicating repeated steady `200`s (resetting on errors or reconnect), and added unit tests plus a real TCP loopback contract test in `tests/tcp_contract.rs`.
+  - Seeded runtime language earlier in `lib.rs` and `service.rs` (from OS locale, then `desktop-state.json` before `AccessRuntime::open`) so early cold-start configuration errors match the user's language.
 
 ## [v0.5.4] - 2026-12-06
 

@@ -1,4 +1,4 @@
-//! Muse 连接器桌面壳：所有生命周期操作委托给同一服务监督层。
+//! MuseLink 桌面壳：所有生命周期操作委托给同一服务监督层。
 pub mod capabilities;
 mod clipboard;
 pub mod core;
@@ -1578,6 +1578,7 @@ mod updater_tests {
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    profile::set_current_language(Language::detect_system());
     let profile = match RuntimeProfile::discover() {
         Ok(p) => p,
         Err(e) => {

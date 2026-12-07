@@ -133,7 +133,7 @@ impl Language {
     }
 
     pub fn product_name(self) -> &'static str {
-        self.text("Muse连接器", "MuseLink", "MuseLink", "MuseLink")
+        "MuseLink"
     }
 
     pub fn code(self) -> &'static str {
@@ -1182,7 +1182,7 @@ mod tests {
         assert_eq!(reopened_zh.language, Language::Chinese);
         assert_eq!(
             profile.window_title(reopened_zh.language),
-            "Muse连接器 · 开发隔离"
+            "MuseLink · 开发隔离"
         );
         state.language = Language::Japanese;
         profile.save_desktop(&state).unwrap();

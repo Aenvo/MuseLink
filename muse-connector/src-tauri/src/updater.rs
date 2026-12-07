@@ -781,7 +781,7 @@ fn update_notification_copy(
 ) -> (String, String) {
     let title = crate::profile::msgf_for(
         language,
-        "Muse连接器发现新版本 v{}",
+        "MuseLink 发现新版本 v{}",
         "MuseLink v{} available",
         "MuseLink 新バージョン v{}",
         "MuseLink 새 버전 v{}",

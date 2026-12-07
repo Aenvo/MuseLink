@@ -716,9 +716,12 @@ fn record_response(
             .query()
             .is_some_and(|q| q.split('&').any(|pair| pair == "compact=1"));
     let is_agent_health = endpoint == "/agent/v1/health";
-    if is_agent_health || is_compact_legacy_health {
+    let is_root_status = endpoint == "/";
+    if is_agent_health || is_compact_legacy_health || is_root_status {
         let probe_key = if is_compact_legacy_health {
             Some("__legacy_compact__".to_owned())
+        } else if is_root_status {
+            Some(format!("__root_{}__", parts.method.as_str()))
         } else if token_id.is_some() {
             token_id.clone()
         } else if authed {
@@ -3228,6 +3231,88 @@ mod tests {
         assert_eq!(stats["authed"], 0);
         assert_eq!(stats["auth_failures"], 2);
         assert_eq!(stats["file_activity"]["total"], 0);
+    }
+
+    #[tokio::test]
+    async fn root_status_deduplicates_consecutive_200_audits_but_records_first_and_recovery() {
+        let mut opts = default_opts();
+        opts.rate_limit = 10;
+        let e = setup(false, opts);
+        e.state.set_legacy_api_enabled(false);
+
+        let root_audit_entries = || -> Vec<Value> {
+            e.state
+                .audit()
+                .recent(None, 50)
+                .entries
+                .into_iter()
+                .filter_map(|r| serde_json::from_str::<Value>(&r.text).ok())
+                .filter(|v| v["endpoint"] == "/")
+                .collect()
+        };
+
+        // 连续 3 次 GET / 200 只写 1 条审计记录，避免外部监控持续刷屏日志。
+        for _ in 0..3 {
+            let res = e
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let after_gets = root_audit_entries();
+        assert_eq!(after_gets.len(), 1);
+        assert_eq!(after_gets[0]["method"], "GET");
+        assert_eq!(after_gets[0]["code"], 200);
+
+        // 首次 HEAD / 200 独立记录 1 条，连续重复同样去重。
+        for _ in 0..2 {
+            let res = e
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("HEAD")
+                        .uri("/")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        assert_eq!(root_audit_entries().len(), 2);
+
+        // 出现非 200（如 POST / -> 404）会记入审计并重置去重状态，后续恢复的 GET / 200 会重新记 1 条。
+        let (post_code, _, _) = call(&e.app, "POST", "/", None, "{}").await;
+        assert_eq!(post_code, 404);
+        let res = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let entries = root_audit_entries();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[2]["method"], "POST");
+        assert_eq!(entries[2]["code"], 404);
+        assert_eq!(entries[3]["method"], "GET");
+        assert_eq!(entries[3]["code"], 200);
     }
 
     #[tokio::test]

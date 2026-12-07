@@ -90,7 +90,7 @@ export default function Settings({
                     ? t("开发模式不修改正式自启项。")
                     : s.autostart === null
                       ? t("无法读取系统注册状态，请稍后重试。")
-                      : t("开启后 Muse连接器 会在你登录电脑后自动启动")}
+                      : t("开启后 MuseLink 会在你登录电脑后自动启动")}
                 </FieldDescription>
               </FieldContent>
               <Switch
@@ -103,7 +103,7 @@ export default function Settings({
             <Field orientation="horizontal">
               <FieldContent>
                 <FieldLabel htmlFor="close-to-tray">{t("关闭时最小化到托盘")}</FieldLabel>
-                <FieldDescription>{t("关闭 Muse连接器 时自动最小化到托盘，不会退出。")}</FieldDescription>
+                <FieldDescription>{t("关闭 MuseLink 时自动最小化到托盘，不会退出。")}</FieldDescription>
               </FieldContent>
               <Switch
                 id="close-to-tray"
@@ -274,7 +274,7 @@ export default function Settings({
             <FieldContent>
               <FieldLabel htmlFor="legacy-api-enabled">{t("旧版 /api 接口")}</FieldLabel>
               <FieldDescription>
-                {t("仅用于兼容早期 File Bridge（/api/*），需先在「文件权限」保存指定文件夹后才可开启；Muse连接器 v0.1.0 及以上用户无需开启。")}
+                {t("仅用于兼容早期 File Bridge（/api/*），需先在「文件权限」保存指定文件夹后才可开启；MuseLink v0.1.0 及以上用户无需开启。")}
               </FieldDescription>
             </FieldContent>
             <Switch

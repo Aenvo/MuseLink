@@ -2,7 +2,7 @@
 
 [简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [한국어](CHANGELOG.ko.md) · [返回 README](README.md)
 
-本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
+本文件记录 MuseLink 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
 ## [Unreleased]
 
@@ -12,9 +12,11 @@
   - 全量覆盖 24 个后端生产源文件（含 `v0.5.4` 新增的 `core/everything.rs` 降级日志与 `tunnel.rs` 端口重定位提示），补齐全部日文与韩文翻译并保持占位符顺序与脱敏边界一致。
 
 ### 问题修复与体验优化
+- **统一全语种产品名称为 MuseLink**：简体中文界面主标题、窗口标题、系统托盘、关于页、设置说明、更新通知与远程审批控制台现统一显示为 `MuseLink`，不再出现「Muse连接器」字样。
 - **修复 Muse 安全卡片提交令牌时根路径 `GET /` 返回 404 导致接入失败的问题**（[#41](https://github.com/Aenvo/MuseLink/issues/41)，感谢 [@KenNakanaka](https://github.com/KenNakanaka) 反馈）：为公网入口根路径 `/` 增加不含敏感信息的最小连通状态响应，使 Muse 安全卡片的前置连通检查能够通过并顺利进入 `/agent/v1` 令牌校验。
   - 在 `core/api.rs` 的根路由挂载 `GET /`（Axum 同时支持 `HEAD /`），独立于旧版 `/api/*` 开关返回 `200 {"ok":true}` 与 `Cache-Control: no-store`，不暴露版本号、授权路径或令牌状态，且仍受 `allow_unauth` 未鉴权限流保护（超限返回 `429`）；`POST /` 与其余未定义路径仍回退至 `404`。
-  - 公开状态探测改由 `Stats::hit_public` 单独计数（不误记为鉴权失败，也不污染文件活动统计），并补充单元测试与真实 TCP 环回契约测试（`tests/tcp_contract.rs`）。
+  - 公开状态探测改由 `Stats::hit_public` 单独计数（不误记为鉴权失败，也不污染文件活动统计），复用 `health_probe_audit_states` 保留首次 `200` 记录并对连续重复 `200` 去重（异常与重连后重新记录），并补充单元测试与真实 TCP 环回契约测试（`tests/tcp_contract.rs`）。
+  - 在 `lib.rs` 与 `service.rs` 提前按系统语言和 `desktop-state.json` 初始化运行语言，确保冷启动早期的配置或权限存储报错同样遵循用户语言。
 
 ## [v0.5.4] - 2026-12-06
 

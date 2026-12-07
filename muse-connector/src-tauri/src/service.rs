@@ -145,6 +145,15 @@ impl ServiceController {
         Self::open_inner(profile, None)
     }
     fn open_inner(profile: RuntimeProfile, port_override: Option<u16>) -> Arc<Self> {
+        // 先以系统语言兜底，再尽快加载 desktop-state.json 并切换到已保存语言，
+        // 避免冷启动早期的配置或权限存储报错回退为默认英文。
+        crate::profile::set_current_language(Language::detect_system());
+        let desktop_result = profile.load_desktop_with_meta();
+        let (mut desktop, desktop_error, legacy_api_explicit) = match desktop_result {
+            Ok((state, explicit)) => (state, None, explicit),
+            Err(error) => (DesktopState::default(), Some(error), false),
+        };
+        crate::profile::set_current_language(desktop.language);
         let initialization = profile.initialize_development().err();
         let loaded = BridgeConfig::load_from(&profile.config_path()).and_then(|mut config| {
             profile
@@ -158,18 +167,12 @@ impl ServiceController {
         let loaded_token = token::load(&profile.token_path());
         let legacy_config_loaded = loaded.is_ok();
         let initialized = legacy_config_loaded && loaded_token.is_ok();
-        let desktop_result = profile.load_desktop_with_meta();
         let is_missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
         let fresh_setup = initialization.is_none()
             && loaded.as_ref().is_err_and(is_missing)
             && loaded_token.as_ref().is_err_and(is_missing)
             && matches!(profile.state_path().try_exists(), Ok(false));
         let (access, access_error) = AccessRuntime::open(&profile);
-        let (mut desktop, desktop_error, legacy_api_explicit) = match desktop_result {
-            Ok((state, explicit)) => (state, None, explicit),
-            Err(error) => (DesktopState::default(), Some(error), false),
-        };
-        crate::profile::set_current_language(desktop.language);
         if initialization.is_none()
             && access_error.is_none()
             && desktop_error.is_none()
@@ -7273,6 +7276,34 @@ mod tests {
                 "expected {lang:?} error containing {expected_prefix:?}, got {err:?}"
             );
         }
+
+        controller.shutdown().await;
+        drop(controller);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn early_startup_access_error_uses_saved_desktop_language() {
+        let profile = profile();
+        let home = profile.home.clone();
+        std::fs::create_dir_all(&home).unwrap();
+        // 保存日语界面偏好，并制造损坏的 file-access.json 触发 AccessRuntime::open 早期报错。
+        let mut desktop = crate::profile::DesktopState::default();
+        desktop.language = Language::Japanese;
+        profile.save_desktop(&desktop).unwrap();
+        std::fs::write(home.join("file-access.json"), "{corrupted").unwrap();
+
+        // 模拟进程刚启动时线程语言尚处于默认英文，验证 open_inner 先加载已保存语言再初始化 AccessRuntime。
+        crate::profile::set_current_language(Language::English);
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let setup_error = controller
+            .snapshot()
+            .setup_error
+            .expect("corrupted file-access.json should surface setup_error");
+        assert!(
+            setup_error.contains("ローカルファイルの認可設定を読み取れませんでした"),
+            "expected Japanese early startup error, got: {setup_error:?}"
+        );
 
         controller.shutdown().await;
         drop(controller);

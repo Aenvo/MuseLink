@@ -255,7 +255,7 @@ export function useBridge() {
   const operations = useRef(new Map<number, string>());
   const legacyChecked = useRef(false);
   const refresh = useCallback(async (refreshDependencies = false) => {
-    if (!isTauri()) { setError("请从 Muse 连接器桌面程序打开。浏览器页面不会连接或操作本机服务。"); return; }
+    if (!isTauri()) { setError("请从 MuseLink 桌面程序打开。浏览器页面不会连接或操作本机服务。"); return; }
     const id = ++request.current;
     try { const result = await invoke<Snapshot>("get_snapshot", { refreshDependencies }); if (id === request.current) setSnapshot(result); }
     catch (e) { if (id === request.current) setError(`读取连接器状态失败：${String(e)}`); }
