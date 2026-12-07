@@ -1,6 +1,7 @@
 import { useLanguage } from "@/lib/i18n";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Check, Copy, Link2, Server, Globe, ShieldCheck, RefreshCw } from "lucide-react";
+import { Copy, Link2, Server, Globe, ShieldCheck, RefreshCw } from "lucide-react";
+import { CopyLabel } from "@/components/copy-label";
 import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -63,6 +64,7 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
             <code className="flex min-h-10 min-w-0 flex-1 items-center select-text break-all rounded-md border border-input bg-transparent px-3 py-2 text-sm font-normal">{s.status.url}</code>
             <Button
               variant="outline"
+              className="px-3"
               aria-label={tailnetOnly ? t("复制 Tailnet 地址") : t("复制公网地址")}
               onClick={async () => {
                 try {
@@ -79,8 +81,13 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
                 }
               }}
             >
-              {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-              {copied ? t("已复制") : t("复制")}
+              <CopyLabel
+                copied={copied}
+                icon={<Copy className="size-4 shrink-0" />}
+                label={t("复制")}
+                copiedLabel={t("已复制")}
+                gapClassName="gap-2"
+              />
             </Button>
           </div>
         ) : <p className="text-muted-foreground">{development ? t("开发模式使用模拟连接，不创建公网地址。") : t("开启连接后将在此显示实际地址。")}</p>}
@@ -117,6 +124,7 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
                     </code>
                     <Button
                       variant="outline"
+                      className="px-3"
                       aria-label={t("复制远程审批网址")}
                       onClick={async () => {
                         try {
@@ -133,8 +141,13 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
                         }
                       }}
                     >
-                      {copiedApproval ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-                      {copiedApproval ? t("已复制") : t("复制")}
+                      <CopyLabel
+                        copied={copiedApproval}
+                        icon={<Copy className="size-4 shrink-0" />}
+                        label={t("复制")}
+                        copiedLabel={t("已复制")}
+                        gapClassName="gap-2"
+                      />
                     </Button>
                   </div>
                 ) : (

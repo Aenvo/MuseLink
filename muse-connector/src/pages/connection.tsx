@@ -1,6 +1,7 @@
 import { useLanguage, type Translate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, Clipboard, ExternalLink, RefreshCw, Save } from "lucide-react";
+import { AlertTriangle, Clipboard, ExternalLink, RefreshCw, Save } from "lucide-react";
+import { CopyLabel } from "@/components/copy-label";
 import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -249,7 +250,7 @@ export default function Connection({
                 />
               ) : null}
               <div className="flex flex-wrap gap-2">
-                <Button type="button" size="sm" disabled={!deviceName.copyRename} onClick={() => void deviceName.copyRename?.().then(ok => {
+                <Button type="button" size="sm" className="px-2.5" disabled={!deviceName.copyRename} onClick={() => void deviceName.copyRename?.().then(ok => {
                   if (ok) {
                     if (renameCopyTimer.current !== null) window.clearTimeout(renameCopyTimer.current);
                     setRenameCopied(true);
@@ -260,8 +261,12 @@ export default function Connection({
                     toast.success(t("改名说明已复制，请粘贴给 Muse。"));
                   }
                 })}>
-                  {renameCopied ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
-                  {renameCopied ? t("说明已复制") : t("复制改名说明")}
+                  <CopyLabel
+                    copied={renameCopied}
+                    icon={<Clipboard className="size-4 shrink-0" />}
+                    label={t("复制改名说明")}
+                    copiedLabel={t("说明已复制")}
+                  />
                 </Button>
                 <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void deviceName.confirmUpdate()}>{t("我已在 Muse 更新")}</Button>
               </div>

@@ -1,7 +1,9 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, ChevronDown, ChevronUp, Clipboard, Copy, ExternalLink, RefreshCw } from "lucide-react";
+import { CopyLabel } from "@/components/copy-label";
 import type { Confirmation } from "@/components/feedback";
 import DeviceNameField from "@/components/device-name-field";
 import { Button } from "@/components/ui/button";
@@ -283,24 +285,19 @@ export default function SetupGuide({
   };
   const canCopyToken = !!activeSecret || !!primaryToken?.has_pending_secret;
   const copyToken = async () => {
-    if (!canCopyToken || !primaryToken) return;
+    if (!canCopyToken || !primaryToken || busy) return;
     setCredentialError(null);
-    const result = activeSecret
-      ? await bridge.run(
-        t("正在复制专用令牌"),
-        "copy_secret_text",
-        { secret: activeSecret },
-        t("令牌已复制，请粘贴到 Muse 安全卡片"),
-        false,
-      )
-      : await bridge.run(
-        t("正在复制专用令牌"),
-        "copy_pending_agent_token",
-        { id: primaryToken.id },
-        t("令牌已复制，请粘贴到 Muse 安全卡片"),
-        false,
-      );
-    if (result.ok) {
+    try {
+      if (activeSecret) {
+        if (isTauri()) {
+          await invoke("copy_secret_text", { secret: activeSecret });
+        } else {
+          await navigator.clipboard.writeText(activeSecret);
+        }
+      } else {
+        await invoke("copy_pending_agent_token", { id: primaryToken.id });
+      }
+      toast.success(t("令牌已复制，请粘贴到 Muse 安全卡片"));
       if (instructionCopyTimer.current !== null) {
         window.clearTimeout(instructionCopyTimer.current);
         instructionCopyTimer.current = null;
@@ -312,8 +309,8 @@ export default function SetupGuide({
         tokenCopyTimer.current = null;
         setTokenCopiedFlash(false);
       }, 2000);
-    } else {
-      setCredentialError({ scope, message: result.error });
+    } catch (e) {
+      setCredentialError({ scope, message: String(e) });
     }
   };
   const next = (read: boolean) => {
@@ -445,16 +442,25 @@ export default function SetupGuide({
         <Button
           size="sm"
           variant={showCredentialActions ? "outline" : "default"}
+          className="px-2.5"
           disabled={busy || !instructions}
           onClick={() => void copyInstructions()}
         >
-          {copyState?.ok && instructionCopiedFlash ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
-          {copyState?.ok && instructionCopiedFlash ? t("说明已复制") : showCredentialActions ? t("重新复制说明") : t("复制接入说明")}
+          <CopyLabel
+            copied={!!(copyState?.ok && instructionCopiedFlash)}
+            icon={<Clipboard className="size-4 shrink-0" />}
+            label={showCredentialActions ? t("重新复制说明") : t("复制接入说明")}
+            copiedLabel={t("说明已复制")}
+          />
         </Button>
         {canCopyToken ? (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void copyToken()}>
-            {tokenCopiedFlash ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-            {tokenCopiedFlash ? t("令牌已复制") : t("复制专用令牌")}
+          <Button size="sm" variant="outline" className="px-2.5" disabled={busy} onClick={() => void copyToken()}>
+            <CopyLabel
+              copied={tokenCopiedFlash}
+              icon={<Copy className="size-4 shrink-0" />}
+              label={t("复制专用令牌")}
+              copiedLabel={t("令牌已复制")}
+            />
           </Button>
         ) : primaryToken ? (
           <Button size="sm" variant="outline" disabled={busy} onClick={rotateGuideToken}>

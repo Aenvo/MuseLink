@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
+import { CopyLabel } from "@/components/copy-label";
 import type { Confirmation } from "@/components/feedback";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -298,17 +299,22 @@ export default function AgentConnection({
       copied = true;
     } catch {
       try {
+        const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const container = document.activeElement?.closest('[role="dialog"]') ?? document.body;
         const textarea = document.createElement("textarea");
         textarea.value = instructions;
         textarea.setAttribute("readonly", "");
         textarea.style.position = "fixed";
+        textarea.style.top = "0";
+        textarea.style.left = "0";
         textarea.style.opacity = "0";
+        textarea.style.pointerEvents = "none";
         container.appendChild(textarea);
-        textarea.focus();
+        textarea.focus({ preventScroll: true });
         textarea.select();
         copied = document.execCommand("copy");
         container.removeChild(textarea);
+        previousFocus?.focus({ preventScroll: true });
       } catch {
         copied = false;
       }
@@ -331,32 +337,30 @@ export default function AgentConnection({
   };
 
   const copySecret = async (tokenId: string, secret: string) => {
+    if (busy) return;
     setRevealCopyError(null);
-    const result = await bridge.run(
-      t("正在复制专用令牌"),
-      "copy_secret_text",
-      { secret },
-      t("令牌已安全复制，请粘贴到 Muse 安全卡片"),
-      false,
-    );
-    if (result.ok) {
+    try {
+      if (isTauri()) {
+        await invoke("copy_secret_text", { secret });
+      } else {
+        await navigator.clipboard.writeText(secret);
+      }
+      toast.success(t("令牌已安全复制，请粘贴到 Muse 安全卡片"));
       markTokenCopied(tokenId);
-    } else {
-      setRevealCopyError(result.error);
+    } catch (e) {
+      setRevealCopyError(String(e));
     }
   };
 
-  const copyPendingToken = (token: AgentTokenView) => {
-    void bridge.run(
-      t("正在复制专用令牌"),
-      "copy_pending_agent_token",
-      { id: token.id },
-      t("令牌已安全复制，请粘贴到 Muse 安全卡片"),
-    ).then((result) => {
-      if (result.ok) {
-        markTokenCopied(token.id);
-      }
-    });
+  const copyPendingToken = async (token: AgentTokenView) => {
+    if (busy) return;
+    try {
+      await invoke("copy_pending_agent_token", { id: token.id });
+      toast.success(t("令牌已安全复制，请粘贴到 Muse 安全卡片"));
+      markTokenCopied(token.id);
+    } catch (e) {
+      toast.error(diagnostic(String(e)));
+    }
   };
 
   const openFolderInOs = (path: string) => {
@@ -754,11 +758,16 @@ export default function AgentConnection({
                     <Button
                       size="sm"
                       variant="outline"
+                      className="px-2.5"
                       disabled={busy || !tokenInstructions}
                       onClick={() => void copyInstructions(token)}
                     >
-                      {rowCopy?.copied ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
-                      {rowCopy?.copied ? t("说明已复制") : t("复制接入说明")}
+                      <CopyLabel
+                        copied={!!rowCopy?.copied}
+                        icon={<Clipboard className="size-4 shrink-0" />}
+                        label={t("复制接入说明")}
+                        copiedLabel={t("说明已复制")}
+                      />
                     </Button>
                   );
 
@@ -831,11 +840,16 @@ export default function AgentConnection({
                           <Button
                             size="sm"
                             variant="outline"
+                            className="px-2.5"
                             disabled={busy}
-                            onClick={() => copyPendingToken(token)}
+                            onClick={() => void copyPendingToken(token)}
                           >
-                            {copiedTokenId === token.id ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-                            {copiedTokenId === token.id ? t("令牌已复制") : t("复制令牌")}
+                            <CopyLabel
+                              copied={copiedTokenId === token.id}
+                              icon={<Copy className="size-4 shrink-0" />}
+                              label={t("复制令牌")}
+                              copiedLabel={t("令牌已复制")}
+                            />
                           </Button>
                         ) : null}
                         <Button size="sm" variant="ghost" disabled={busy} onClick={() => openEditDialog(token)}>
@@ -1090,22 +1104,32 @@ export default function AgentConnection({
                     <Button
                       type="button"
                       size="sm"
+                      className="px-2.5"
                       disabled={busy}
                       onClick={() => void copyInstructions(revealed.token)}
                     >
-                      {revealedCopied ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
-                      {revealedCopied ? t("说明已复制") : t("复制接入说明")}
+                      <CopyLabel
+                        copied={revealedCopied}
+                        icon={<Clipboard className="size-4 shrink-0" />}
+                        label={t("复制接入说明")}
+                        copiedLabel={t("说明已复制")}
+                      />
                     </Button>
                   ) : null}
                   <Button
                     type="button"
                     size="sm"
                     variant={revealedInstructions ? "outline" : "default"}
+                    className="px-2.5"
                     disabled={busy}
                     onClick={() => void copySecret(revealed.token.id, revealed.secret)}
                   >
-                    {revealedTokenCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-                    {revealedTokenCopied ? t("令牌已复制") : t("安全复制令牌")}
+                    <CopyLabel
+                      copied={revealedTokenCopied}
+                      icon={<Copy className="size-4 shrink-0" />}
+                      label={t("安全复制令牌")}
+                      copiedLabel={t("令牌已复制")}
+                    />
                   </Button>
                 </div>
 
