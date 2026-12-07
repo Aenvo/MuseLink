@@ -14,8 +14,8 @@ pub(crate) fn atomic_write_with(
         io::Error::other(crate::profile::msg(
             "文件缺少父目录",
             "The file has no parent directory",
-            "The file has no parent directory",
-            "The file has no parent directory",
+            "ファイルに親ディレクトリがありません",
+            "파일에 상위 디렉터리가 없습니다",
         ))
     })?;
     std::fs::create_dir_all(parent)?;

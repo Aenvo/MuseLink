@@ -5,9 +5,10 @@ import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import type { BridgeModel, LogBatch, LogRecord } from "@/lib/use-bridge";
 
 export type LogKind = "audit" | "runtime";
@@ -103,9 +104,16 @@ export function parseLog(record: LogRecord): ParsedLog {
       && !String(object.endpoint ?? "").startsWith("/agent/v1/")
       ? `(${object.actor.trim()})`
       : null;
+    const errorSuffix = typeof object.error === "string" && object.error.trim()
+      ? `· ${object.error.trim()}`
+      : null;
+    const endpointStr = typeof object.endpoint === "string" ? object.endpoint : "";
+    const pathPart = typeof object.path === "string" && object.path && !endpointStr.endsWith(`/${object.path}`)
+      ? object.path
+      : null;
     return {
       record, time, timeMs, searchText, object,
-      summary: [tokenPrefix, object.method, object.endpoint, object.root, object.path, object.message, actorSuffix].filter(Boolean).join(" "),
+      summary: [tokenPrefix, object.method, object.endpoint, object.root, pathPart, errorSuffix, object.message, actorSuffix].filter(Boolean).join(" "),
       code: String(object.code ?? object.level ?? "—"),
     };
   } catch {
@@ -163,13 +171,14 @@ function formatExportContent(rows: ParsedLog[], format: ExportFormat, includeKin
       );
     }).join("\n") + (rows.length ? "\n" : "");
   }
-  const header = ["ts", "kind", "token_name", "actor", "result", "method", "endpoint", "root", "path", "message", "bytes", "persisted"];
+  const header = ["ts", "kind", "category", "token_name", "actor", "result", "method", "endpoint", "root", "path", "error", "message", "bytes", "persisted"];
   const lines = [header.join(",")];
   for (const entry of rows) {
     const obj = entry.object;
     lines.push([
       entry.time ?? "",
       entry.record.kind,
+      obj?.category ?? "",
       obj?.token_name ?? "",
       obj?.actor ?? "",
       entry.code,
@@ -177,6 +186,7 @@ function formatExportContent(rows: ParsedLog[], format: ExportFormat, includeKin
       obj?.endpoint ?? "",
       obj?.root ?? "",
       obj?.path ?? "",
+      obj?.error ?? "",
       obj ? (obj.message ?? "") : entry.record.text,
       obj?.bytes ?? "",
       entry.record.persisted ? "true" : "false",
@@ -218,6 +228,7 @@ export default function LogExportDialog({
   const [exportWindow, setExportWindow] = useState(initialWindow ?? "all");
   const [exportQuery, setExportQuery] = useState(initialQuery ?? "");
   const [exportFormat, setExportFormat] = useState<ExportFormat>("jsonl");
+  const [redactPrivate, setRedactPrivate] = useState(true);
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -265,7 +276,7 @@ export default function LogExportDialog({
     try {
       const content = formatExportContent(exportRows, exportFormat, exportScope === "all");
       const defaultName = defaultExportFileName(exportScope, exportFormat);
-      const saved = await invoke<string | null>("export_logs", { defaultName, format: exportFormat, content });
+      const saved = await invoke<string | null>("export_logs", { defaultName, format: exportFormat, content, redactPrivate });
       if (saved) {
         toast.success(t("已导出 {0} 条日志", exportRows.length));
         onOpenChange(false);
@@ -282,7 +293,7 @@ export default function LogExportDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("导出日志")}</DialogTitle>
-          <DialogDescription>{t("选择要导出的日志范围与格式。导出内容按时间顺序排列，且已自动脱敏令牌。")}</DialogDescription>
+          <DialogDescription>{t("选择要导出的日志范围与格式。导出文件会自动附带环境快照（版本、系统、通道、端口与依赖状态）并隐藏令牌。")}</DialogDescription>
         </DialogHeader>
         <FieldGroup className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field className="sm:col-span-2">
@@ -347,6 +358,18 @@ export default function LogExportDialog({
                 </SelectGroup>
               </SelectContent>
             </Select>
+          </Field>
+          <Field orientation="horizontal" className="sm:col-span-2">
+            <FieldContent>
+              <FieldLabel htmlFor="export-redact-private">{t("脱敏本机路径与域名")}</FieldLabel>
+              <FieldDescription>{t("推荐用于公开反馈，自动隐藏本机绝对路径、公网域名与隧道标识。")}</FieldDescription>
+            </FieldContent>
+            <Switch
+              id="export-redact-private"
+              checked={redactPrivate}
+              disabled={exporting}
+              onCheckedChange={setRedactPrivate}
+            />
           </Field>
         </FieldGroup>
         <p className="text-caption text-muted-foreground" role="status">

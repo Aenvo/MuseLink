@@ -133,6 +133,7 @@ pub struct ServiceController {
     fresh_setup: bool,
     setup_error: RwLock<Option<String>>,
     tools: std::sync::Mutex<Option<(Instant, Value)>>,
+    tailscale_preflight: std::sync::Mutex<Option<(Instant, crate::tunnel::TailscalePreflight)>>,
     run_id: String,
     port_override: Option<u16>,
     pub exiting: AtomicBool,
@@ -187,20 +188,20 @@ impl ServiceController {
                     (Err(_), Err(_)) => Some(msg(
                         "无法读取现有目录配置和本机令牌，请检查 config.json 与 token 文件。",
                         "Could not read the existing directory configuration and local token; check config.json and the token file.",
-                        "Could not read the existing directory configuration and local token; check config.json and the token file.",
-                        "Could not read the existing directory configuration and local token; check config.json and the token file.",
+                        "既存のディレクトリ設定とローカルトークンを読み取れませんでした。config.json とトークンファイルを確認してください",
+                        "기존 디렉터리 구성과 로컬 토큰을 읽을 수 없습니다. config.json과 토큰 파일을 확인하세요",
                     )),
                     (Err(_), _) => Some(msg(
                         "无法读取现有目录配置，请检查 config.json 和开放目录。",
                         "Could not read the existing directory configuration; check config.json and the shared folders.",
-                        "Could not read the existing directory configuration; check config.json and the shared folders.",
-                        "Could not read the existing directory configuration; check config.json and the shared folders.",
+                        "既存のディレクトリ設定を読み取れませんでした。config.json と共有フォルダーを確認してください",
+                        "기존 디렉터리 구성을 읽을 수 없습니다. config.json과 공유 폴더를 확인하세요",
                     )),
                     (_, Err(_)) => Some(msg(
                         "无法读取本机令牌，请检查 token 文件。",
                         "Could not read the local token; check the token file.",
-                        "Could not read the local token; check the token file.",
-                        "Could not read the local token; check the token file.",
+                        "ローカルトークンを読み取れませんでした。トークンファイルを確認してください",
+                        "로컬 토큰을 읽을 수 없습니다. 토큰 파일을 확인하세요",
                     )),
                     _ => None,
                 };
@@ -208,8 +209,8 @@ impl ServiceController {
                 setup_error = Some(msg(
                     "请选择开放目录。",
                     "Choose a shared folder.",
-                    "Choose a shared folder.",
-                    "Choose a shared folder.",
+                    "共有フォルダーを選択してください",
+                    "공유 폴더를 선택하세요",
                 ));
             } else if access.policy().is_none()
                 && loaded.as_ref().is_err_and(|error| !is_missing(error))
@@ -217,8 +218,8 @@ impl ServiceController {
                 setup_error = Some(msg(
                     "无法读取现有目录配置，请检查 config.json 和开放目录。",
                     "Could not read the existing directory configuration; check config.json and the shared folders.",
-                    "Could not read the existing directory configuration; check config.json and the shared folders.",
-                    "Could not read the existing directory configuration; check config.json and the shared folders.",
+                    "既存のディレクトリ設定を読み取れませんでした。config.json と共有フォルダーを確認してください",
+                    "기존 디렉터리 구성을 읽을 수 없습니다. config.json과 공유 폴더를 확인하세요",
                 ));
             }
         }
@@ -279,9 +280,10 @@ impl ServiceController {
         let select_open_dir = msg(
             "请选择开放目录。",
             "Choose a shared folder.",
-            "Choose a shared folder.",
-            "Choose a shared folder.",
+            "共有フォルダーを選択してください",
+            "공유 폴더를 선택하세요",
         );
+        access.attach_runtime_logs(logs.clone());
         if let Some(err) = setup_error
             .as_deref()
             .filter(|m| !(fresh_setup && *m == select_open_dir.as_str()))
@@ -321,7 +323,7 @@ impl ServiceController {
             logs.protect_secret(&secret);
             logs.runtime_entry(
                 "info",
-                &msg("已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration"),
+                &msg("已将原有 Muse 专用令牌升级为多令牌哈希存储，现有连接无需重新配置", "The existing Muse token was upgraded to multi-token hashed storage; existing connections need no reconfiguration", "既存の Muse トークンはマルチトークンハッシュストレージに移行されました。既存の接続の再設定は不要です", "기존 Muse 토큰이 다중 토큰 해시 저장소로 업그레이드되었습니다. 기존 연결은 다시 설정할 필요가 없습니다"),
             );
         }
         let mut tunnel = TunnelManager::new(profile.clone());
@@ -333,8 +335,8 @@ impl ServiceController {
             note: msg(
                 "连接已暂停",
                 "Connection paused",
-                "Connection paused",
-                "Connection paused",
+                "接続が一時停止しました",
+                "연결이 일시 중지되었습니다",
             ),
             ..Default::default()
         });
@@ -362,6 +364,7 @@ impl ServiceController {
             fresh_setup,
             setup_error: RwLock::new(setup_error),
             tools: std::sync::Mutex::new(None),
+            tailscale_preflight: std::sync::Mutex::new(None),
             run_id: format!(
                 "{}-{}",
                 std::process::id(),
@@ -491,8 +494,8 @@ impl ServiceController {
                 &msgf(
                     "已创建 Muse 专用令牌（{}），明文仅展示一次",
                     "Created the Muse token ({}); the plaintext is shown only once",
-                    "Created the Muse token ({}); the plaintext is shown only once",
-                    "Created the Muse token ({}); the plaintext is shown only once",
+                    "Muse トークンを作成しました（{}）。平文は一度だけ表示されます",
+                    "Muse 토큰을 만들었습니다({}). 평문은 한 번만 표시됩니다",
                     &[&issued.token.token_hint],
                 ),
             );
@@ -503,8 +506,8 @@ impl ServiceController {
             msg(
                 "创建 Muse 专用令牌未完成",
                 "Creating the Muse token did not complete",
-                "Creating the Muse token did not complete",
-                "Creating the Muse token did not complete",
+                "Muse トークンの作成が完了しませんでした",
+                "Muse 토큰 만들기가 완료되지 않았습니다",
             )
         })??;
         self.reset_agent_public_result();
@@ -533,8 +536,8 @@ impl ServiceController {
                 &msgf(
                     "已更新 Muse 专用令牌配置（{}）",
                     "Updated the Muse token configuration ({})",
-                    "Updated the Muse token configuration ({})",
-                    "Updated the Muse token configuration ({})",
+                    "Muse トークンの設定を更新しました（{}）",
+                    "Muse 토큰 구성을 업데이트했습니다({})",
                     &[&view.token_hint],
                 ),
             );
@@ -545,8 +548,8 @@ impl ServiceController {
             msg(
                 "更新 Muse 专用令牌未完成",
                 "Updating the Muse token did not complete",
-                "Updating the Muse token did not complete",
-                "Updating the Muse token did not complete",
+                "Muse トークンの更新が完了しませんでした",
+                "Muse 토큰 업데이트가 완료되지 않았습니다",
             )
         })??;
         if !enabled {
@@ -555,8 +558,8 @@ impl ServiceController {
                 &msg(
                     "Muse 专用令牌已停用",
                     "The Muse token was disabled",
-                    "The Muse token was disabled",
-                    "The Muse token was disabled",
+                    "Muse トークンが無効化されました",
+                    "Muse 토큰이 비활성화되었습니다",
                 ),
             );
             self.connection_switch.abort_token(id, "token disabled");
@@ -588,8 +591,8 @@ impl ServiceController {
                 &msgf(
                     "已轮换 Muse 专用令牌（新标识：{}），旧令牌立即失效",
                     "Rotated the Muse token (new ID: {}); the old token is invalid immediately",
-                    "Rotated the Muse token (new ID: {}); the old token is invalid immediately",
-                    "Rotated the Muse token (new ID: {}); the old token is invalid immediately",
+                    "Muse トークンをローテーションしました（新しい ID: {}）。古いトークンは直ちに無効になります",
+                    "Muse 토큰을 교체했습니다(새 ID: {}). 이전 토큰은 즉시 무효화됩니다",
                     &[&issued.token.token_hint],
                 ),
             );
@@ -600,8 +603,8 @@ impl ServiceController {
             msg(
                 "轮换 Muse 专用令牌未完成",
                 "Rotating the Muse token did not complete",
-                "Rotating the Muse token did not complete",
-                "Rotating the Muse token did not complete",
+                "Muse トークンのローテーションが完了しませんでした",
+                "Muse 토큰 교체가 완료되지 않았습니다",
             )
         })??;
         self.exec.abort_token(
@@ -609,8 +612,8 @@ impl ServiceController {
             &msg(
                 "Muse 专用令牌已轮换",
                 "The Muse token was rotated",
-                "The Muse token was rotated",
-                "The Muse token was rotated",
+                "Muse トークンがローテーションされました",
+                "Muse 토큰이 교체되었습니다",
             ),
         );
         self.connection_switch.abort_token(id, "token rotated");
@@ -632,8 +635,8 @@ impl ServiceController {
                     &msg(
                         "已撤销指定的 Muse 专用令牌",
                         "Revoked the specified Muse token",
-                        "Revoked the specified Muse token",
-                        "Revoked the specified Muse token",
+                        "指定された Muse トークンを取り消しました",
+                        "지정한 Muse 토큰을 취소했습니다",
                     ),
                 );
             }
@@ -644,8 +647,8 @@ impl ServiceController {
             msg(
                 "撤销 Muse 专用令牌未完成",
                 "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
+                "Muse トークンの取り消しが完了しませんでした",
+                "Muse 토큰 취소가 완료되지 않았습니다",
             )
         })??;
         if !removed {
@@ -656,8 +659,8 @@ impl ServiceController {
             &msg(
                 "Muse 专用令牌已撤销",
                 "The Muse token was revoked",
-                "The Muse token was revoked",
-                "The Muse token was revoked",
+                "Muse トークンが取り消されました",
+                "Muse 토큰이 취소되었습니다",
             ),
         );
         self.connection_switch.abort_token(id, "token revoked");
@@ -677,8 +680,8 @@ impl ServiceController {
                 &msg(
                     "已撤销全部 Muse 专用令牌",
                     "Revoked all Muse tokens",
-                    "Revoked all Muse tokens",
-                    "Revoked all Muse tokens",
+                    "すべての Muse トークンを取り消しました",
+                    "모든 Muse 토큰을 취소했습니다",
                 ),
             );
             Ok::<(), String>(())
@@ -688,15 +691,15 @@ impl ServiceController {
             msg(
                 "撤销 Muse 专用令牌未完成",
                 "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
-                "Revoking the Muse token did not complete",
+                "Muse トークンの取り消しが完了しませんでした",
+                "Muse 토큰 취소가 완료되지 않았습니다",
             )
         })??;
         self.exec.abort_all(&msg(
             "Muse 专用令牌已全部撤销",
             "All Muse tokens were revoked",
-            "All Muse tokens were revoked",
-            "All Muse tokens were revoked",
+            "すべての Muse トークンが取り消されました",
+            "모든 Muse 토큰이 취소되었습니다",
         ));
         self.connection_switch.abort_pending("tokens revoked");
         self.after_tokens_cleared_if_empty().await?;
@@ -719,7 +722,7 @@ impl ServiceController {
         if !self.connection_configured() && self.desktop_state().desired_enabled {
             self.toggle(false)
                 .await
-                .map_err(|error| msgf("Muse 专用令牌已撤销，暂停连接时遇到问题：{}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", &[&error]))?;
+                .map_err(|error| msgf("Muse 专用令牌已撤销，暂停连接时遇到问题：{}", "The Muse token was revoked; a problem occurred while pausing the connection: {}", "Muse トークンが取り消されました。接続の一時停止中に問題が発生しました: {}", "Muse 토큰이 취소되었습니다. 연결을 일시 중지하는 동안 문제가 발생했습니다: {}", &[&error]))?;
         }
         Ok(())
     }
@@ -745,15 +748,15 @@ impl ServiceController {
             Some(prev) => crate::profile::msgf(
                 "Muse 名称已同步更新：{} → {}",
                 "The Muse name was updated in sync: {} \u{2192} {}",
-                "The Muse name was updated in sync: {} \u{2192} {}",
-                "The Muse name was updated in sync: {} \u{2192} {}",
+                "Muse 名が同期で更新されました: {} → {}",
+                "Muse 이름이 동기화로 업데이트되었습니다: {} → {}",
                 &[&prev, &current],
             ),
             None => crate::profile::msgf(
                 "Muse 已接入并同步名称：{}",
-                "Muse connected and its name was synced: {}",
-                "Muse connected and its name was synced: {}",
-                "Muse connected and its name was synced: {}",
+                "Muse connected and synced its name: {}",
+                "Muse が接続し、名前が同期されました: {}",
+                "Muse가 연결되어 이름이 동기화되었습니다: {}",
                 &[&current],
             ),
         };
@@ -794,8 +797,8 @@ impl ServiceController {
             Err(msg(
                 "请先在「设置 → 兼容性」开启旧版 /api 接口",
                 "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
+                "先に「設定 → 互換性」で旧版 /api インターフェースを有効にしてください",
+                "먼저 「설정 → 호환성」에서 구버전 /api 인터페이스를 활성화하세요",
             ))
         }
     }
@@ -806,8 +809,8 @@ impl ServiceController {
             return Err(msg(
                 "请先在「设置 → 兼容性」开启旧版 /api 接口",
                 "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
+                "先に「設定 → 互換性」で旧版 /api インターフェースを有効にしてください",
+                "먼저 「설정 → 호환성」에서 구버전 /api 인터페이스를 활성화하세요",
             ));
         }
         let api = self.api.clone();
@@ -817,8 +820,8 @@ impl ServiceController {
                 msg(
                     "文件令牌轮换未完成",
                     "Rotating the file token did not complete",
-                    "Rotating the file token did not complete",
-                    "Rotating the file token did not complete",
+                    "ファイルトークンのローテーションが完了しませんでした",
+                    "파일 토큰 교체가 완료되지 않았습니다",
                 )
             })??;
         self.logs.protect_secret(&self.api.token());
@@ -827,8 +830,8 @@ impl ServiceController {
             &msg(
                 "文件令牌已轮换，请在本机更新安全卡片",
                 "The file token was rotated; update the security card on this device",
-                "The file token was rotated; update the security card on this device",
-                "The file token was rotated; update the security card on this device",
+                "ファイルトークンがローテーションされました。このデバイスのセキュリティカードを更新してください",
+                "파일 토큰이 교체되었습니다. 이 기기의 보안 카드를 업데이트하세요",
             ),
         );
         self.status.send_modify(|status| {
@@ -848,8 +851,8 @@ impl ServiceController {
             .ok_or(msg(
                 "请先保存文件授权并创建已启用的 Muse 专用令牌",
                 "Save the file authorization and create an enabled Muse token first",
-                "Save the file authorization and create an enabled Muse token first",
-                "Save the file authorization and create an enabled Muse token first",
+                "先にファイル認可を保存し、有効な Muse トークンを作成してください",
+                "먼저 파일 권한을 저장하고 활성화된 Muse 토큰을 만드세요",
             ))?;
         let token_version = self.access.agent_token_version();
         let (probe_secret, guard) = self.access.begin_health_probe();
@@ -882,8 +885,8 @@ impl ServiceController {
                 lang,
                 "文件权限已变更，请检查后重新保存。",
                 "The file permissions changed; review them and save again.",
-                "The file permissions changed; review them and save again.",
-                "The file permissions changed; review them and save again.",
+                "ファイル権限が変更されました。確認してからもう一度保存してください",
+                "파일 권한이 변경되었습니다. 검토한 뒤 다시 저장하세요",
             ));
         }
         for root in policy.roots.values_mut() {
@@ -899,8 +902,8 @@ impl ServiceController {
                     lang,
                     "切换到磁盘模式前，请确认对所选范围启用全部操作。",
                     "Before switching to disk mode, confirm all operations are enabled for the selected scope.",
-                    "Before switching to disk mode, confirm all operations are enabled for the selected scope.",
-                    "Before switching to disk mode, confirm all operations are enabled for the selected scope.",
+                    "ディスクモードに切り替える前に、選択したスコープで全操作が有効になっていることを確認してください",
+                    "디스크 모드로 전환하기 전에 선택한 범위에서 모든 작업이 활성화되었는지 확인하세요",
                 ));
             }
             if scopes.contains(&GrantScope::Folders) {
@@ -915,8 +918,8 @@ impl ServiceController {
                         lang,
                         "保存文件授权未完成",
                         "Saving the file authorization did not complete",
-                        "Saving the file authorization did not complete",
-                        "Saving the file authorization did not complete",
+                        "ファイル認可の保存が完了しませんでした",
+                        "파일 권한 저장이 완료되지 않았습니다",
                     )
                 })??;
             }
@@ -953,8 +956,8 @@ impl ServiceController {
                 lang,
                 "保存文件授权未完成",
                 "Saving the file authorization did not complete",
-                "Saving the file authorization did not complete",
-                "Saving the file authorization did not complete",
+                "ファイル認可の保存が完了しませんでした",
+                "파일 권한 저장이 완료되지 않았습니다",
             )
         })??;
         self.reset_agent_public_result();
@@ -967,15 +970,15 @@ impl ServiceController {
                 lang,
                 "无法保护凭证目录权限",
                 "Could not protect the credential directory permissions",
-                "Could not protect the credential directory permissions",
-                "Could not protect the credential directory permissions",
+                "資格情報ディレクトリの権限を保護できませんでした",
+                "자격 증명 디렉터리 권한을 보호할 수 없습니다",
             );
             let agent_read_msg = msg_for(
                 lang,
                 "无法安全读取 Agent 令牌，请检查凭证文件和目录权限",
                 "Could not read the Agent token safely; check the credential file and directory permissions",
-                "Could not read the Agent token safely; check the credential file and directory permissions",
-                "Could not read the Agent token safely; check the credential file and directory permissions",
+                "エージェントトークンを安全に読み取れませんでした。資格情報ファイルとディレクトリの権限を確認してください",
+                "에이전트 토큰을 안전하게 읽을 수 없습니다. 자격 증명 파일과 디렉터리 권한을 확인하세요",
             );
             if !matches!(
                 setup_error.as_deref(),
@@ -1006,8 +1009,8 @@ impl ServiceController {
                 msg(
                     "清理索引任务中断",
                     "The index cleanup task was interrupted",
-                    "The index cleanup task was interrupted",
-                    "The index cleanup task was interrupted",
+                    "インデックスクリーンアップタスクが中断されました",
+                    "인덱스 정리 작업이 중단되었습니다",
                 )
             })?;
         match &res {
@@ -1098,13 +1101,21 @@ impl ServiceController {
                 "tailscale_funnel",
                 "public",
                 false,
-                Some(desktop.provider.effective_https_port()),
+                Some(
+                    status
+                        .effective_https_port
+                        .unwrap_or_else(|| desktop.provider.effective_https_port()),
+                ),
             ),
             ProviderKind::TailscaleServe => (
                 "tailscale_serve",
                 "tailnet",
                 true,
-                Some(desktop.provider.effective_https_port()),
+                Some(
+                    status
+                        .effective_https_port
+                        .unwrap_or_else(|| desktop.provider.effective_https_port()),
+                ),
             ),
             ProviderKind::CloudflareNamed => ("cloudflare_named", "public", false, None),
         };
@@ -1190,6 +1201,7 @@ impl ServiceController {
                         &view.token_hint,
                     )),
                     actor: Some("desktop:local".into()),
+                    error: Some("switch_denied".into()),
                 });
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,
@@ -1229,6 +1241,7 @@ impl ServiceController {
                     token_id: Some(token_id),
                     token_name: Some(token_label),
                     actor: Some("desktop:local".into()),
+                    error: None,
                 });
                 self.logs.runtime_event(
                     RuntimeLogCategory::Tunnel,
@@ -1236,8 +1249,8 @@ impl ServiceController {
                     &msgf(
                         "本机已确认通道切换（{} → {}），即将应用",
                         "This machine confirmed the channel switch ({} → {}); applying now",
-                        "このマシンがチャネル切り替えを確認しました（{} → {}）。まもなく適用します",
-                        "이 컴퓨터가 채널 전환을 확인했습니다({} → {})。곧 적용합니다",
+                        "この端末でチャネル切り替えを確認しました（{} → {}）。まもなく適用します",
+                        "이 기기에서 채널 전환을 확인했습니다({} → {}). 곧 적용합니다",
                         &[&from_provider, &to_provider],
                     ),
                 );
@@ -1246,16 +1259,16 @@ impl ServiceController {
                 let controller = Arc::clone(self);
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(SWITCH_APPLY_DELAY_MS)).await;
-                    let result = controller.set_provider(target).await;
+                    let result = controller.set_provider(target, true).await;
                     match &result {
                         Ok(()) => controller.logs.runtime_event(
                             RuntimeLogCategory::Tunnel,
                             "info",
                             &msgf(
                                 "受控通道切换已完成（{} → {}）",
-                                "Controlled channel switch completed ({} → {})",
-                                "制御チャネル切り替えが完了しました（{} → {}）",
-                                "제어 채널 전환이 완료되었습니다({} → {})",
+                                "Confirmed channel switch completed ({} → {})",
+                                "確認済みチャネル切り替えが完了しました（{} → {}）",
+                                "확인된 채널 전환이 완료되었습니다({} → {})",
                                 &[&from_provider, &to_provider],
                             ),
                         ),
@@ -1264,9 +1277,9 @@ impl ServiceController {
                             "warning",
                             &msgf(
                                 "受控通道切换失败（{} → {}）：{}",
-                                "Controlled channel switch failed ({} → {}): {}",
-                                "制御チャネル切り替えに失敗しました（{} → {}）：{}",
-                                "제어 채널 전환에 실패했습니다({} → {}): {}",
+                                "Confirmed channel switch failed ({} → {}): {}",
+                                "確認済みチャネル切り替えに失敗しました（{} → {}）：{}",
+                                "확인된 채널 전환에 실패했습니다({} → {}): {}",
                                 &[&from_provider, &to_provider, err],
                             ),
                         ),
@@ -1304,8 +1317,8 @@ impl ServiceController {
             msg(
                 "清除日志任务中断",
                 "The log clearing task was interrupted",
-                "The log clearing task was interrupted",
-                "The log clearing task was interrupted",
+                "ログクリアタスクが中断されました",
+                "로그 지우기 작업이 중단되었습니다",
             )
         })?
     }
@@ -1318,8 +1331,8 @@ impl ServiceController {
                 msg(
                     "重新建库任务中断",
                     "The index rebuild task was interrupted",
-                    "The index rebuild task was interrupted",
-                    "The index rebuild task was interrupted",
+                    "インデックス再構築タスクが中断されました",
+                    "인덱스 다시 빌드 작업이 중단되었습니다",
                 )
             })?;
         if let Err(err) = &res {
@@ -1354,6 +1367,30 @@ impl ServiceController {
     }
     pub(crate) fn invalidate_tool_status(&self) {
         *self.tools.lock().unwrap() = None;
+        *self.tailscale_preflight.lock().unwrap() = None;
+    }
+    pub async fn tailscale_preflight(
+        &self,
+        force: bool,
+    ) -> Option<crate::tunnel::TailscalePreflight> {
+        if self.profile.is_development() {
+            return None;
+        }
+        if force {
+            self.invalidate_tool_status();
+        } else if let Some((checked, cached)) = self.tailscale_preflight.lock().unwrap().clone() {
+            let ttl = if cached.state == crate::tunnel::TailscalePreflightState::Ready {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_secs(10)
+            };
+            if checked.elapsed() < ttl {
+                return Some(cached);
+            }
+        }
+        let result = crate::tunnel::probe_tailscale_preflight().await;
+        *self.tailscale_preflight.lock().unwrap() = Some((Instant::now(), result.clone()));
+        Some(result)
     }
     fn tool_status(&self) -> Value {
         let mut tools = self.tools.lock().unwrap();
@@ -1403,6 +1440,8 @@ impl ServiceController {
             api_port: port,
             public_verified: None,
             agent_public_verified: None,
+            effective_https_port: observation.effective_https_port,
+            relocated_from: observation.relocated_from,
         };
         let mut log_note = None;
         self.status.send_modify(|previous| {
@@ -1414,6 +1453,8 @@ impl ServiceController {
                 && previous.api_port == next.api_port
                 && previous.health == next.health
                 && previous.enabled == next.enabled
+                && previous.effective_https_port == next.effective_https_port
+                && previous.relocated_from == next.relocated_from
             {
                 next.public_verified = previous.public_verified;
                 next.agent_public_verified = previous.agent_public_verified;
@@ -1474,9 +1515,9 @@ impl ServiceController {
                     "warning",
                     &msgf(
                         "内置 API 巡检健康检查失败（127.0.0.1:{}）：{}",
-                        "Local API patrol health check failed (127.0.0.1:{}): {}",
-                        "ローカル API の巡回ヘルスチェックに失敗しました（127.0.0.1:{}）：{}",
-                        "로컬 API 순회 상태 검사에 실패했습니다(127.0.0.1:{}): {}",
+                        "Local API periodic health check failed (127.0.0.1:{}): {}",
+                        "ローカル API の定期ヘルスチェックに失敗しました（127.0.0.1:{}）：{}",
+                        "로컬 API 정기 상태 검사에 실패했습니다(127.0.0.1:{}): {}",
                         &[&port, &reason],
                     ),
                 );
@@ -1556,7 +1597,7 @@ impl ServiceController {
                     .as_ref()
                     .is_some_and(|task| !task.is_finished()) =>
             {
-                self.reconcile_tunnel(&mut runtime, observed).await
+                self.reconcile_tunnel(&mut runtime, observed, false).await
             }
             _ => self.start_locked(&mut runtime).await,
         };
@@ -1570,13 +1611,20 @@ impl ServiceController {
         }
     }
     async fn start_locked(&self, runtime: &mut Runtime) -> Result<(), String> {
+        self.start_locked_pinned(runtime, false).await
+    }
+    async fn start_locked_pinned(
+        &self,
+        runtime: &mut Runtime,
+        pin_https_port: bool,
+    ) -> Result<(), String> {
         runtime.generation = runtime.generation.wrapping_add(1);
         if !self.connection_configured() {
             return Err(msg(
                 "请先保存文件授权并启用 Muse 文件工具",
                 "Save the file authorization and enable the Muse file tools first",
-                "Save the file authorization and enable the Muse file tools first",
-                "Save the file authorization and enable the Muse file tools first",
+                "先にファイル認可を保存し、Muse ファイルツールを有効にしてください",
+                "먼저 파일 권한을 저장하고 Muse 파일 도구를 활성화하세요",
             ));
         }
         if runtime.api_task.as_ref().is_some_and(|t| t.is_finished())
@@ -1597,7 +1645,7 @@ impl ServiceController {
                     "内置 API 任务已退出（{}），正在恢复",
                     "The built-in API task exited ({}); recovering",
                     "組み込み API タスクが終了しました（{}）。復旧しています",
-                    "기본 제공 API 작업이 종료되었습니다({}). 복구하고 있습니다",
+                    "내장 API 작업이 종료되었습니다({}). 복구하고 있습니다",
                     &[&exit_reason],
                 ),
             );
@@ -1618,8 +1666,8 @@ impl ServiceController {
                 msg(
                     "正在启动文件服务",
                     "Starting the file service",
-                    "Starting the file service",
-                    "Starting the file service",
+                    "ファイルサービスを開始しています",
+                    "파일 서비스를 시작하는 중입니다",
                 ),
                 port,
             );
@@ -1633,7 +1681,7 @@ impl ServiceController {
                             "内置 API 监听绑定失败（127.0.0.1:{}）：{}",
                             "Failed to bind the built-in API listener (127.0.0.1:{}): {}",
                             "組み込み API リスナーのバインドに失敗しました（127.0.0.1:{}）：{}",
-                            "기본 제공 API 리스너를 바인딩하지 못했습니다(127.0.0.1:{}): {}",
+                            "내장 API 리스너를 바인딩하지 못했습니다(127.0.0.1:{}): {}",
                             &[&port, &format_io_error(&e)],
                         ),
                     );
@@ -1641,16 +1689,16 @@ impl ServiceController {
                         msgf(
                             "端口 {} 被其他进程占用；本应用未取得服务归属",
                             "Port {} is occupied by another process; this app did not obtain service ownership",
-                            "Port {} is occupied by another process; this app did not obtain service ownership",
-                            "Port {} is occupied by another process; this app did not obtain service ownership",
+                            "ポート {} は他のプロセスが使用中です。このアプリはサービスの所有権を取得できませんでした",
+                            "포트 {}은(는) 다른 프로세스가 사용 중입니다. 이 앱이 서비스 소유권을 얻지 못했습니다",
                             &[&port],
                         )
                     } else {
                         msgf(
                             "文件服务无法监听：{}",
                             "The file service could not listen: {}",
-                            "The file service could not listen: {}",
-                            "The file service could not listen: {}",
+                            "ファイルサービスはリッスンできませんでした: {}",
+                            "파일 서비스를 수신 대기할 수 없습니다: {}",
                             &[&e.kind()],
                         )
                     };
@@ -1695,26 +1743,28 @@ impl ServiceController {
                 Default::default(),
                 msg(
                     "内置 API 鉴权健康检查失败；已停止本应用监听",
-                    "The built-in API auth health check failed; this app listener was stopped",
-                    "The built-in API auth health check failed; this app listener was stopped",
-                    "The built-in API auth health check failed; this app listener was stopped",
+                    "The built-in API auth health check failed; stopped this app's listener",
+                    "組み込み API の認証ヘルスチェックに失敗しました。このアプリのリスナーを停止しました",
+                    "내장 API 인증 상태 검사에 실패했습니다. 이 앱의 리스너를 중지했습니다",
                 ),
                 runtime.actual_port,
             );
             return Err(msg(
                 "内置 API 健康检查失败",
                 "The built-in API health check failed",
-                "The built-in API health check failed",
-                "The built-in API health check failed",
+                "組み込み API のヘルスチェックに失敗しました",
+                "내장 API 상태 검사에 실패했습니다",
             ));
         }
         let observed = runtime.tunnel.observe().await;
-        self.reconcile_tunnel(runtime, observed).await
+        self.reconcile_tunnel(runtime, observed, pin_https_port)
+            .await
     }
     async fn reconcile_tunnel(
         &self,
         runtime: &mut Runtime,
         observed: Result<TunnelObservation, String>,
+        pin_https_port: bool,
     ) -> Result<(), String> {
         let provider = self.desktop_state().provider;
         if provider.kind == ProviderKind::CloudflareNamed
@@ -1752,10 +1802,16 @@ impl ServiceController {
                 Ok(o)
             }
             Err(error) if runtime.tunnel.is_borrowed() => Err(error),
-            _ => runtime.tunnel.start(&provider, runtime.actual_port).await,
+            _ => {
+                runtime
+                    .tunnel
+                    .start(&provider, runtime.actual_port, pin_https_port)
+                    .await
+            }
         };
         match observed {
-            Ok(observation) => {
+            Ok(mut observation) => {
+                runtime.tunnel.apply_relocation_metadata(&mut observation);
                 let health = if observation.configured && observation.online {
                     Health::Up
                 } else {
@@ -1783,8 +1839,8 @@ impl ServiceController {
                     msgf(
                         "本地 API 正常，隧道不可用：{}",
                         "The local API is healthy; the tunnel is unavailable: {}",
-                        "The local API is healthy; the tunnel is unavailable: {}",
-                        "The local API is healthy; the tunnel is unavailable: {}",
+                        "ローカル API は正常ですが、トンネルを利用できません: {}",
+                        "로컬 API는 정상이지만 터널을 사용할 수 없습니다: {}",
                         &[&error],
                     ),
                     runtime.actual_port,
@@ -1812,8 +1868,8 @@ impl ServiceController {
         self.exec.abort_all(&msg(
             "连接已暂停",
             "Connection paused",
-            "Connection paused",
-            "Connection paused",
+            "接続が一時停止しました",
+            "연결이 일시 중지되었습니다",
         ));
         runtime.generation = runtime.generation.wrapping_add(1);
         self.publish(
@@ -1823,8 +1879,8 @@ impl ServiceController {
             msg(
                 "正在停止连接",
                 "Stopping the connection",
-                "Stopping the connection",
-                "Stopping the connection",
+                "接続を停止しています",
+                "연결을 중지하는 중입니다",
             ),
             runtime.actual_port,
         );
@@ -1839,14 +1895,14 @@ impl ServiceController {
             false,
             Default::default(),
             match &result {
-                Err(e) => msgf("文件服务已停止，隧道清理失败：{}", "The file service stopped; tunnel cleanup failed: {}", "The file service stopped; tunnel cleanup failed: {}", "The file service stopped; tunnel cleanup failed: {}", &[&e]),
+                Err(e) => msgf("文件服务已停止，隧道清理失败：{}", "The file service stopped; tunnel cleanup failed: {}", "ファイルサービスは停止しましたが、トンネルのクリーンアップに失敗しました: {}", "파일 서비스는 중지되었지만 터널 정리에 실패했습니다: {}", &[&e]),
                 Ok(crate::tunnel::TunnelStopOutcome::PreservedBorrowed) => {
-                    msg("连接已暂停。你手动配置的 Tailscale 映射已保留。", "Connection paused. Your manually configured Tailscale mapping was kept.", "Connection paused. Your manually configured Tailscale mapping was kept.", "Connection paused. Your manually configured Tailscale mapping was kept.")
+                    msg("连接已暂停。你手动配置的 Tailscale 映射已保留。", "Connection paused. Your manually configured Tailscale mapping was kept.", "接続を一時停止しました。手動で設定した Tailscale マッピングは保持されています。", "연결이 일시 중지되었습니다. 수동으로 구성한 Tailscale 매핑은 그대로 유지되었습니다.")
                 }
                 Ok(crate::tunnel::TunnelStopOutcome::PreservedExternal) => {
-                    msg("连接已暂停。检测到 Tailscale 映射已被外部修改，已保留当前配置。", "Connection paused. The Tailscale mapping was modified externally; the current configuration was kept.", "Connection paused. The Tailscale mapping was modified externally; the current configuration was kept.", "Connection paused. The Tailscale mapping was modified externally; the current configuration was kept.")
+                    msg("连接已暂停。检测到 Tailscale 映射已被外部修改，已保留当前配置。", "Connection paused. The Tailscale mapping was modified externally; the current configuration was kept.", "接続を一時停止しました。Tailscale マッピングが外部から変更されたため、現在の設定を保持しました。", "연결이 일시 중지되었습니다. Tailscale 매핑이 외부에서 변경된 것이 감지되어 현재 구성을 유지했습니다.")
                 }
-                Ok(crate::tunnel::TunnelStopOutcome::Stopped) => msg("连接已暂停", "Connection paused", "Connection paused", "Connection paused"),
+                Ok(crate::tunnel::TunnelStopOutcome::Stopped) => msg("连接已暂停", "Connection paused", "接続が一時停止しました", "연결이 일시 중지되었습니다"),
             },
             runtime.actual_port,
         );
@@ -1873,8 +1929,8 @@ impl ServiceController {
             return Err(msg(
                 "连接暂不可用",
                 "The connection is temporarily unavailable",
-                "The connection is temporarily unavailable",
-                "The connection is temporarily unavailable",
+                "接続は一時的に利用できません",
+                "연결을 일시적으로 사용할 수 없습니다",
             ));
         }
         runtime.retries = 0;
@@ -1905,8 +1961,8 @@ impl ServiceController {
             return Err(msg(
                 "请先在「设置 → 兼容性」开启旧版 /api 接口",
                 "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
-                "Enable the legacy /api interface first in Settings \u{2192} Compatibility",
+                "先に「設定 → 互換性」で旧版 /api インターフェースを有効にしてください",
+                "먼저 「설정 → 호환성」에서 구버전 /api 인터페이스를 활성화하세요",
             ));
         }
         if self.profile.is_development() {
@@ -1916,8 +1972,8 @@ impl ServiceController {
             return Err(msg(
                 "端口必须在 1–65535 之间",
                 "The port must be between 1 and 65535",
-                "The port must be between 1 and 65535",
-                "The port must be between 1 and 65535",
+                "ポート番号は 1〜65535 の範囲で指定してください",
+                "포트는 1~65535 사이여야 합니다",
             ));
         }
         if config.roots.keys().any(|k| {
@@ -1929,16 +1985,16 @@ impl ServiceController {
             return Err(msg(
                 "目录别名不能为空或包含路径分隔符",
                 "A folder alias cannot be empty or contain path separators",
-                "A folder alias cannot be empty or contain path separators",
-                "A folder alias cannot be empty or contain path separators",
+                "フォルダーの別名は空にできず、パス区切り文字も含められません",
+                "폴더 별칭은 비워 두거나 경로 구분자를 포함할 수 없습니다",
             ));
         }
         if config.roots.is_empty() {
             return Err(msg(
                 "至少保留一个开放目录",
                 "Keep at least one shared folder",
-                "Keep at least one shared folder",
-                "Keep at least one shared folder",
+                "少なくとも 1 つの共有フォルダーを残してください",
+                "최소 하나의 공유 폴더를 유지해야 합니다",
             ));
         }
         config.ensure_roots().map_err(|e| e.to_string())?;
@@ -1949,12 +2005,14 @@ impl ServiceController {
         if runtime.api_task.is_some() {
             self.stop_locked(&mut runtime).await?;
         }
+        let next_exec_limit = config.exec_concurrency_limit();
         if let Err(e) = self.api.update_config(config) {
             if resume {
                 let _ = self.start_locked(&mut runtime).await;
             }
             return Err(e);
         }
+        self.exec.set_exec_concurrency_limit(next_exec_limit);
         self.legacy_config_loaded.store(true, Ordering::Relaxed);
         if !self.initialized.load(Ordering::Relaxed) {
             if !self.profile.token_path().exists() {
@@ -1962,8 +2020,8 @@ impl ServiceController {
                     msg(
                         "初始化令牌失败，请重试",
                         "Token initialization failed; try again",
-                        "Token initialization failed; try again",
-                        "Token initialization failed; try again",
+                        "トークンの初期化に失敗しました。再試行してください",
+                        "토큰 초기화에 실패했습니다. 다시 시도하세요",
                     )
                 })?;
             }
@@ -1971,8 +2029,8 @@ impl ServiceController {
                 msg(
                     "无法读取本机令牌",
                     "Could not read the local token",
-                    "Could not read the local token",
-                    "Could not read the local token",
+                    "ローカルトークンを読み取れませんでした",
+                    "로컬 토큰을 읽지 못했습니다",
                 )
             })?;
             self.api.set_token(loaded.clone());
@@ -1982,14 +2040,16 @@ impl ServiceController {
         }
         if resume && let Err(e) = self.start_locked(&mut runtime).await {
             let _ = self.stop_locked(&mut runtime).await;
+            let old_exec_limit = old.exec_concurrency_limit();
             if self.api.update_config(old).is_ok() {
+                self.exec.set_exec_concurrency_limit(old_exec_limit);
                 let _ = self.start_locked(&mut runtime).await;
             }
             return Err(msgf(
                 "新配置未能启用，已尝试恢复旧配置：{}",
                 "The new configuration could not be activated; restoring the old configuration was attempted: {}",
-                "The new configuration could not be activated; restoring the old configuration was attempted: {}",
-                "The new configuration could not be activated; restoring the old configuration was attempted: {}",
+                "新しい設定を有効にできなかったため、以前の設定への復元を試みました: {}",
+                "새 구성을 활성화하지 못해 이전 구성 복원을 시도했습니다: {}",
                 &[&e],
             ));
         }
@@ -1998,13 +2058,17 @@ impl ServiceController {
             &msg(
                 "文件配置已保存；开放目录未被删除",
                 "The file configuration was saved; shared folders were not deleted",
-                "The file configuration was saved; shared folders were not deleted",
-                "The file configuration was saved; shared folders were not deleted",
+                "ファイル設定を保存しました。共有フォルダーは削除されていません",
+                "파일 구성을 저장했습니다. 공유 폴더는 삭제되지 않았습니다",
             ),
         );
         Ok(())
     }
-    pub async fn set_provider(&self, provider: ProviderSettings) -> Result<(), String> {
+    pub async fn set_provider(
+        &self,
+        provider: ProviderSettings,
+        pin_https_port: bool,
+    ) -> Result<(), String> {
         crate::tunnel::validate_provider(&provider)?;
         let mut runtime = self.runtime.lock().await;
         let previous = self.desktop.read().unwrap().clone();
@@ -2030,7 +2094,7 @@ impl ServiceController {
             return Err(e);
         }
         if previous.desired_enabled
-            && let Err(e) = self.start_locked(&mut runtime).await
+            && let Err(e) = self.start_locked_pinned(&mut runtime, pin_https_port).await
         {
             let _ = self.stop_locked(&mut runtime).await;
             self.update_desktop(|state| {
@@ -2041,23 +2105,23 @@ impl ServiceController {
             return Err(msgf(
                 "切换失败：{}；{}",
                 "Switch failed: {}; {}",
-                "Switch failed: {}; {}",
-                "Switch failed: {}; {}",
+                "切り替えに失敗しました: {}。{}",
+                "전환에 실패했습니다: {}; {}",
                 &[
                     &e,
                     &if restored.is_ok() {
                         msg(
                             "原连接已恢复",
                             "The original connection was restored",
-                            "The original connection was restored",
-                            "The original connection was restored",
+                            "元の接続を復元しました",
+                            "원래 연결이 복원되었습니다",
                         )
                     } else {
                         msg(
                             "原连接恢复失败，请检查运行日志",
                             "Restoring the original connection failed; check the runtime logs",
-                            "Restoring the original connection failed; check the runtime logs",
-                            "Restoring the original connection failed; check the runtime logs",
+                            "元の接続の復元に失敗しました。実行ログを確認してください",
+                            "원래 연결 복원에 실패했습니다. 런타임 로그를 확인하세요",
                         )
                     },
                 ],
@@ -2104,8 +2168,8 @@ impl ServiceController {
             return Err(msg(
                 "请输入 1–32 个字符，可用文字、0–9、空格、连字符和下划线，首尾不能有空格。",
                 "Enter 1-32 characters: letters, digits, spaces, hyphens, and underscores; no leading or trailing spaces.",
-                "Enter 1-32 characters: letters, digits, spaces, hyphens, and underscores; no leading or trailing spaces.",
-                "Enter 1-32 characters: letters, digits, spaces, hyphens, and underscores; no leading or trailing spaces.",
+                "1〜32 文字で入力してください（文字・0〜9・スペース・ハイフン・アンダースコア可、先頭・末尾のスペース不可）。",
+                "1~32자로 입력하세요(문자, 0~9, 공백, 하이픈, 밑줄 사용 가능, 앞뒤 공백 불가).",
             ));
         }
         let mut receipt = None;
@@ -2166,8 +2230,8 @@ impl ServiceController {
             return Err(msg(
                 "本机命令执行仅支持 Windows",
                 "Local command execution is only supported on Windows",
-                "Local command execution is only supported on Windows",
-                "Local command execution is only supported on Windows",
+                "ローカルコマンド実行は Windows のみ対応しています",
+                "로컬 명령 실행은 Windows에서만 지원됩니다",
             ));
         }
         let _operation = self.runtime.lock().await;
@@ -2182,15 +2246,15 @@ impl ServiceController {
                 msg(
                     "命令执行能力已开启（默认运行于写受限沙箱）",
                     "Command execution is on (runs in the write-restricted sandbox by default)",
-                    "Command execution is on (runs in the write-restricted sandbox by default)",
-                    "Command execution is on (runs in the write-restricted sandbox by default)",
+                    "コマンド実行機能を有効にしました（既定では書き込み制限付きサンドボックス内で実行されます）",
+                    "명령 실행 기능이 켜졌습니다(기본적으로 쓰기 제한 샌드박스에서 실행됩니다)",
                 )
             } else {
                 msg(
                     "命令执行能力已关闭，待审批项与运行中任务已中止",
                     "Command execution is off; pending approvals and running jobs were aborted",
-                    "Command execution is off; pending approvals and running jobs were aborted",
-                    "Command execution is off; pending approvals and running jobs were aborted",
+                    "コマンド実行機能を無効にしました。承認待ち項目と実行中のジョブは中止されました",
+                    "명령 실행 기능이 꺼졌습니다. 승인 대기 항목과 실행 중인 작업이 중단되었습니다",
                 )
             },
         );
@@ -2214,8 +2278,8 @@ impl ServiceController {
                     return Err(msg(
                         "请先在「文件权限」保存指定文件夹授权（旧版 /api 仅支持指定文件夹）",
                         "Save a specific-folder authorization in File Permissions first (the legacy /api only supports specific folders)",
-                        "Save a specific-folder authorization in File Permissions first (the legacy /api only supports specific folders)",
-                        "Save a specific-folder authorization in File Permissions first (the legacy /api only supports specific folders)",
+                        "先に「ファイル権限」で指定フォルダーの許可を保存してください（旧版 /api は指定フォルダーのみ対応しています）",
+                        "먼저 「파일 권한」에서 지정 폴더 권한을 저장하세요(구버전 /api는 지정 폴더만 지원합니다)",
                     ));
                 };
                 let mut config = BridgeConfig {
@@ -2237,8 +2301,8 @@ impl ServiceController {
                     msg(
                         "无法读取本机令牌，请检查 token 文件。",
                         "Could not read the local token; check the token file.",
-                        "Could not read the local token; check the token file.",
-                        "Could not read the local token; check the token file.",
+                        "ローカルトークンを読み取れませんでした。トークンファイルを確認してください。",
+                        "로컬 토큰을 읽지 못했습니다. 토큰 파일을 확인하세요.",
                     )
                 })?
             } else {
@@ -2247,8 +2311,8 @@ impl ServiceController {
                     msg(
                         "初始化令牌失败，请重试",
                         "Token initialization failed; try again",
-                        "Token initialization failed; try again",
-                        "Token initialization failed; try again",
+                        "トークンの初期化に失敗しました。再試行してください",
+                        "토큰 초기화에 실패했습니다. 다시 시도하세요",
                     )
                 })?;
                 generated
@@ -2267,8 +2331,8 @@ impl ServiceController {
                 &msg(
                     "旧版 /api 兼容接口已开启（使用独立文件令牌）",
                     "The legacy /api compatibility interface is on (using a separate file token)",
-                    "The legacy /api compatibility interface is on (using a separate file token)",
-                    "The legacy /api compatibility interface is on (using a separate file token)",
+                    "旧版 /api 互換インターフェースを有効にしました（独立したファイルトークンを使用）",
+                    "구버전 /api 호환 인터페이스가 켜졌습니다(별도의 파일 토큰 사용)",
                 ),
             );
             self.status.send_modify(|status| {
@@ -2292,13 +2356,13 @@ impl ServiceController {
             &msg(
                 "旧版 /api 兼容接口已关闭",
                 "The legacy /api compatibility interface is off",
-                "The legacy /api compatibility interface is off",
-                "The legacy /api compatibility interface is off",
+                "旧版 /api 互換インターフェースを無効にしました",
+                "구버전 /api 호환 인터페이스가 꺼졌습니다",
             ),
         );
         if should_pause {
             self.stop_locked(&mut runtime).await.map_err(|error| {
-                msgf("旧版 /api 兼容接口已关闭，暂停连接时遇到问题：{}", "The legacy /api compatibility interface is off; a problem occurred while pausing the connection: {}", "The legacy /api compatibility interface is off; a problem occurred while pausing the connection: {}", "The legacy /api compatibility interface is off; a problem occurred while pausing the connection: {}", &[&error])
+                msgf("旧版 /api 兼容接口已关闭，暂停连接时遇到问题：{}", "The legacy /api compatibility interface is off; a problem occurred while pausing the connection: {}", "旧版 /api 互換インターフェースを無効にしましたが、接続の一時停止中に問題が発生しました: {}", "구버전 /api 호환 인터페이스를 껐으나 연결을 일시 중지하는 중 문제가 발생했습니다: {}", &[&error])
             })?;
         } else {
             self.status.send_modify(|status| {
@@ -2338,8 +2402,8 @@ impl ServiceController {
             &msg(
                 "已收回所有项目会话执行授权",
                 "Revoked all project session execution grants",
-                "Revoked all project session execution grants",
-                "Revoked all project session execution grants",
+                "すべてのプロジェクトセッション実行許可を取り消しました",
+                "모든 프로젝트 세션 실행 권한을 회수했습니다",
             ),
         );
         self.status.send_modify(|_| {});
@@ -2392,8 +2456,8 @@ impl ServiceController {
             return Err(msg(
                 "跨设备远程命令审批仅支持 Windows",
                 "Cross-device remote command approval is only supported on Windows",
-                "Cross-device remote command approval is only supported on Windows",
-                "Cross-device remote command approval is only supported on Windows",
+                "クロスデバイスリモートコマンド承認は Windows のみ対応しています",
+                "기기 간 원격 명령 승인은 Windows에서만 지원됩니다",
             ));
         }
         let _operation = self.runtime.lock().await;
@@ -2407,9 +2471,9 @@ impl ServiceController {
         self.logs.runtime_entry(
             "info",
             &if enabled {
-                msg("已开启跨设备远程审批控制台（独立于 Muse 令牌）", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)", "The cross-device remote approval console is on (independent of Muse tokens)")
+                msg("已开启跨设备远程审批控制台（独立于 Muse 令牌）", "The cross-device remote approval console is on (independent of Muse tokens)", "クロスデバイスリモート承認コンソールを有効にしました（Muse トークンとは独立）", "기기 간 원격 승인 콘솔이 켜졌습니다(Muse 토큰과 독립)")
             } else {
-                msg("已关闭跨设备远程审批控制台，/approval 入口已停用", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled", "The cross-device remote approval console is off; the /approval entry was disabled")
+                msg("已关闭跨设备远程审批控制台，/approval 入口已停用", "The cross-device remote approval console is off; the /approval entry was disabled", "クロスデバイスリモート承認コンソールを無効にしました。/approval エントリは停止されました", "기기 간 원격 승인 콘솔이 꺼졌습니다. /approval 진입점이 비활성화되었습니다")
             },
         );
         self.status.send_modify(|_| {});
@@ -2423,8 +2487,8 @@ impl ServiceController {
             &msg(
                 "已生成 3 分钟一次性远程审批配对码",
                 "Generated a 3-minute one-time remote approval pairing code",
-                "Generated a 3-minute one-time remote approval pairing code",
-                "Generated a 3-minute one-time remote approval pairing code",
+                "3 分間有効なワンタイムリモート承認ペアリングコードを生成しました",
+                "3분 동안 유효한 일회용 원격 승인 페어링 코드를 생성했습니다",
             ),
         );
         Ok(issued)
@@ -2449,8 +2513,8 @@ impl ServiceController {
                 &msgf(
                     "已更新远程审批设备信息（{}）",
                     "Updated the remote approval device info ({})",
-                    "Updated the remote approval device info ({})",
-                    "Updated the remote approval device info ({})",
+                    "リモート承認デバイスの情報を更新しました（{}）",
+                    "원격 승인 기기 정보를 업데이트했습니다({})",
                     &[&device_id],
                 ),
             );
@@ -2466,8 +2530,8 @@ impl ServiceController {
                 &msgf(
                     "已解绑远程审批设备（{}）",
                     "Unbound the remote approval device ({})",
-                    "Unbound the remote approval device ({})",
-                    "Unbound the remote approval device ({})",
+                    "リモート承認デバイスのペアリングを解除しました（{}）",
+                    "원격 승인 기기 연결을 해제했습니다({})",
                     &[&device_id],
                 ),
             );
@@ -2483,8 +2547,8 @@ impl ServiceController {
                 &msgf(
                     "已撤销全部 {} 台远程审批设备",
                     "Revoked all {} remote approval devices",
-                    "Revoked all {} remote approval devices",
-                    "Revoked all {} remote approval devices",
+                    "全 {} 台のリモート承認デバイスを取り消しました",
+                    "원격 승인 기기 {}대를 모두 취소했습니다",
                     &[&count],
                 ),
             );
@@ -2499,8 +2563,8 @@ impl ServiceController {
             &msg(
                 "已更新跨设备远程审批独立 PIN",
                 "Updated the cross-device remote approval PIN",
-                "Updated the cross-device remote approval PIN",
-                "Updated the cross-device remote approval PIN",
+                "クロスデバイスリモート承認の独立 PIN を更新しました",
+                "기기 간 원격 승인 독립 PIN을 업데이트했습니다",
             ),
         );
         Ok(())
@@ -2513,8 +2577,8 @@ impl ServiceController {
             &msg(
                 "已移除跨设备远程审批独立 PIN",
                 "Removed the cross-device remote approval PIN",
-                "Removed the cross-device remote approval PIN",
-                "Removed the cross-device remote approval PIN",
+                "クロスデバイスリモート承認の独立 PIN を削除しました",
+                "기기 간 원격 승인 독립 PIN을 제거했습니다",
             ),
         );
         Ok(())
@@ -2537,8 +2601,8 @@ impl ServiceController {
             &msgf(
                 "已为 {} 开启限时免审批（档位：{}，时长：{} 秒，仅存内存）",
                     "Enabled timed approval-free access for {} (tier: {}, duration: {} seconds, in memory only)",
-                    "Enabled timed approval-free access for {} (tier: {}, duration: {} seconds, in memory only)",
-                    "Enabled timed approval-free access for {} (tier: {}, duration: {} seconds, in memory only)",
+                    "{} に時間制限付き自動承認を有効にしました（レベル: {}、期間: {} 秒、メモリ内のみ保持）",
+                    "{}에 시간 제한 자동 승인을 활성화했습니다(등급: {}, 기간: {}초, 메모리 전용)",
                     &[&view.token_label, &tier.as_str(), &duration_sec],
             ),
         );
@@ -2556,8 +2620,8 @@ impl ServiceController {
                 &msg(
                     "已收回指定令牌的限时免审批授权",
                     "Revoked the timed approval-free grant for the specified token",
-                    "Revoked the timed approval-free grant for the specified token",
-                    "Revoked the timed approval-free grant for the specified token",
+                    "指定されたトークンの時間制限付き自動承認を取り消しました",
+                    "지정한 토큰의 시간 제한 자동 승인 권한을 회수했습니다",
                 ),
             );
             self.status.send_modify(|_| {});
@@ -2575,8 +2639,8 @@ impl ServiceController {
                 &msg(
                     "已收回全部限时免审批授权并中止运行中任务",
                     "Revoked all timed approval-free grants and aborted running jobs",
-                    "Revoked all timed approval-free grants and aborted running jobs",
-                    "Revoked all timed approval-free grants and aborted running jobs",
+                    "すべての時間制限付き自動承認を取り消し、実行中のジョブを中止しました",
+                    "모든 시간 제한 자동 승인 권한을 회수하고 실행 중인 작업을 중단했습니다",
                 ),
             );
             self.status.send_modify(|_| {});
@@ -2596,8 +2660,8 @@ impl ServiceController {
                 &msg(
                     "Muse 专用令牌已被远程审批台紧急停用",
                     "The Muse token was emergency-disabled by the remote approval console",
-                    "The Muse token was emergency-disabled by the remote approval console",
-                    "The Muse token was emergency-disabled by the remote approval console",
+                    "Muse 専用トークンがリモート承認コンソールから緊急無効化されました",
+                    "Muse 전용 토큰이 원격 승인 콘솔에서 긴급 비활성화되었습니다",
                 ),
             );
             self.connection_switch
@@ -2607,8 +2671,8 @@ impl ServiceController {
                 &msgf(
                     "远程审批台（{}）已紧急停用 Muse 令牌：{}",
                     "The remote approval console ({}) emergency-disabled the Muse token: {}",
-                    "The remote approval console ({}) emergency-disabled the Muse token: {}",
-                    "The remote approval console ({}) emergency-disabled the Muse token: {}",
+                    "リモート承認コンソール（{}）が Muse トークンを緊急無効化しました: {}",
+                    "원격 승인 콘솔({})이 Muse 토큰을 긴급 비활성화했습니다: {}",
                     &[&actor, &label],
                 ),
             );
@@ -2699,8 +2763,8 @@ impl ServiceController {
             return Err(msg(
                 "授权或令牌在测试期间已变化，请重新测试",
                 "The authorization or token changed during the test; test again",
-                "The authorization or token changed during the test; test again",
-                "The authorization or token changed during the test; test again",
+                "テスト中に権限またはトークンが変更されました。もう一度テストしてください",
+                "테스트 중 권한 또는 토큰이 변경되었습니다. 다시 테스트하세요",
             ));
         }
         self.record_public_result(expected, |status| {
@@ -2758,8 +2822,8 @@ impl ServiceController {
             msg(
                 "连接在测试期间已变化，请重新测试当前入口",
                 "The connection changed during the test; test the current entry again",
-                "The connection changed during the test; test the current entry again",
-                "The connection changed during the test; test the current entry again",
+                "テスト中に接続が変更されました。現在のエントリをもう一度テストしてください",
+                "테스트 중 연결이 변경되었습니다. 현재 진입점을 다시 테스트하세요",
             )
         })
     }
@@ -3855,6 +3919,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn supervisor_tick_preserves_relocation_metadata() {
+        use crate::profile::ProviderKind;
+
+        // Aenvo R2 finding 1: a supervisor tick must not reset the
+        // relocation fields the manager's observe() published at startup.
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        controller
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::Tailscale,
+                    https_port: 10000,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        controller.toggle(true).await.unwrap();
+        {
+            let mut runtime = controller.runtime.lock().await;
+            runtime.tunnel.set_relocation_for_test(443, 10000);
+        }
+        // The standalone supervisor probe returns both relocation fields
+        // as None, exactly like observe_tailscale_target does.
+        controller
+            .supervise_with(|_, _, _| async {
+                Some(Ok(TunnelObservation {
+                    cloudflare_diagnostic: None,
+                    configured: true,
+                    online: true,
+                    url: Some("https://test.ts.net".into()),
+                    note: "configured".into(),
+                    effective_https_port: None,
+                    relocated_from: None,
+                    exit_detail: None,
+                }))
+            })
+            .await;
+        let status = controller.status();
+        assert_eq!(status.effective_https_port, Some(10000));
+        assert_eq!(status.relocated_from, Some(443));
+        assert_eq!(status.health, Health::Up);
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
     async fn slow_observation_does_not_delay_controls_or_restore_old_state() {
         use crate::profile::ProviderKind;
 
@@ -3864,7 +3978,7 @@ mod tests {
 
         for action in ["pause", "switch", "exit"] {
             controller
-                .set_provider(ProviderSettings::default())
+                .set_provider(ProviderSettings::default(), false)
                 .await
                 .unwrap();
             controller.toggle(true).await.unwrap();
@@ -3894,12 +4008,15 @@ mod tests {
                     }
                     "switch" => {
                         controller
-                            .set_provider(ProviderSettings {
-                                kind: ProviderKind::CloudflareNamed,
-                                tunnel_id: "test-tunnel".into(),
-                                hostname: "muse.example.com".into(),
-                                ..ProviderSettings::default()
-                            })
+                            .set_provider(
+                                ProviderSettings {
+                                    kind: ProviderKind::CloudflareNamed,
+                                    tunnel_id: "test-tunnel".into(),
+                                    hostname: "muse.example.com".into(),
+                                    ..ProviderSettings::default()
+                                },
+                                false,
+                            )
                             .await
                             .unwrap();
                     }
@@ -3938,6 +4055,8 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         };
         controller.publish(
@@ -4001,6 +4120,8 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
+            effective_https_port: None,
+            relocated_from: None,
             exit_detail: None,
         };
         controller.publish(
@@ -4069,6 +4190,8 @@ mod tests {
         let (_probe_secret, _probe_guard, token_version, policy) =
             controller.agent_probe_context().await.unwrap();
         let observation = TunnelObservation {
+            effective_https_port: None,
+            relocated_from: None,
             cloudflare_diagnostic: None,
             configured: true,
             online: true,
@@ -4181,7 +4304,7 @@ mod tests {
         let logs_before = controller.logs.recent(None, 1000).last_seq;
         let state_before = std::fs::read(controller.profile.state_path()).unwrap();
         controller
-            .set_provider(controller.snapshot().desktop.provider)
+            .set_provider(controller.snapshot().desktop.provider, false)
             .await
             .unwrap();
         assert_eq!(controller.status().api_port, port);
@@ -6353,11 +6476,14 @@ mod tests {
 
         // 默认 Tailscale Funnel + 远程审批关闭
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::Tailscale,
-                https_port: 8443,
-                ..Default::default()
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::Tailscale,
+                    https_port: 8443,
+                    ..Default::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         controller.toggle(true).await.unwrap();
@@ -6385,11 +6511,14 @@ mod tests {
 
         // 切换为 Tailscale Serve（Windows 下同步开启远程审批与 PIN）
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::TailscaleServe,
-                https_port: 443,
-                ..Default::default()
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::TailscaleServe,
+                    https_port: 443,
+                    ..Default::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         #[cfg(windows)]
@@ -6433,12 +6562,15 @@ mod tests {
 
         // 切换为 Cloudflare 命名隧道（公网，无 https_port）
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::CloudflareNamed,
-                tunnel_id: "cf_secret_tunnel_id".into(),
-                hostname: "private.example.com".into(),
-                ..Default::default()
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::CloudflareNamed,
+                    tunnel_id: "cf_secret_tunnel_id".into(),
+                    hostname: "private.example.com".into(),
+                    ..Default::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
@@ -6685,21 +6817,27 @@ mod tests {
 
         // 7. Configuring Cloudflare once and switching back to Serve preserves saved_cloudflare
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::CloudflareNamed,
-                tunnel_id: "cf_saved_tunnel_01".into(),
-                hostname: "muse-secret.example.com".into(),
-                https_port: 443,
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::CloudflareNamed,
+                    tunnel_id: "cf_saved_tunnel_01".into(),
+                    hostname: "muse-secret.example.com".into(),
+                    https_port: 443,
+                },
+                false,
+            )
             .await
             .unwrap();
         controller
-            .set_provider(ProviderSettings {
-                kind: ProviderKind::TailscaleServe,
-                tunnel_id: String::new(),
-                hostname: String::new(),
-                https_port: 443,
-            })
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::TailscaleServe,
+                    tunnel_id: String::new(),
+                    hostname: String::new(),
+                    https_port: 443,
+                },
+                false,
+            )
             .await
             .unwrap();
         let origin = format!("http://127.0.0.1:{}", controller.status().api_port);
@@ -6935,5 +7073,209 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("stage=connect"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn security_card_root_probe_and_agent_registration_work_end_to_end() {
+        use crate::core::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::core::agent_tokens::AgentTokenDraft;
+        use crate::profile::ProviderKind;
+
+        let home = std::env::temp_dir().join(format!("muse-issue41-e2e-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let workspace = home.join("files");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), workspace)].into(),
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        controller
+            .save_file_access_edit(policy, None)
+            .await
+            .unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "issue41-card".into(),
+                scopes: crate::core::agent_tokens::AgentTokenScopes::default(),
+                roots: None,
+            })
+            .await
+            .unwrap();
+        // Match default production posture: legacy /api compatibility stays disabled.
+        controller.set_legacy_api_enabled(false).await.unwrap();
+        controller
+            .set_provider(
+                ProviderSettings {
+                    kind: ProviderKind::Tailscale,
+                    https_port: 443,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        controller.toggle(true).await.unwrap();
+
+        let port = controller.status().api_port;
+        let origin = format!("http://127.0.0.1:{port}");
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Security card connectivity check hits GET / (without auth and with auth) and HEAD /
+        let root_no_auth = client.get(format!("{origin}/")).send().await.unwrap();
+        assert_eq!(root_no_auth.status(), 200);
+        assert_eq!(
+            root_no_auth
+                .headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let root_body: Value = root_no_auth.json().await.unwrap();
+        assert_eq!(root_body, json!({"ok": true}));
+
+        let root_with_auth = client
+            .get(format!("{origin}/"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(root_with_auth.status(), 200);
+        assert_eq!(
+            root_with_auth.json::<Value>().await.unwrap(),
+            json!({"ok": true})
+        );
+
+        let root_head = client.head(format!("{origin}/")).send().await.unwrap();
+        assert_eq!(root_head.status(), 200);
+        assert!(root_head.bytes().await.unwrap().is_empty());
+
+        // Probing / must NOT consume or mark the dedicated agent token as used.
+        let tok_before = controller
+            .snapshot()
+            .agent_tokens
+            .into_iter()
+            .find(|t| t.id == issued.token.id)
+            .unwrap();
+        assert!(tok_before.last_used_at.is_none());
+
+        // Closed surfaces remain untouched.
+        assert_eq!(
+            client
+                .post(format!("{origin}/"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .get(format!("{origin}/api/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            client
+                .get(format!("{origin}/agent/v1/connection"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
+        // 2. After / passes, Muse proceeds to /agent/v1/* with the dedicated token.
+        let conn = client
+            .get(format!("{origin}/agent/v1/connection"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conn.status(), 200);
+        let roots = client
+            .get(format!("{origin}/agent/v1/roots"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(roots.status(), 200);
+        let roots_body: Value = roots.json().await.unwrap();
+        assert_eq!(roots_body["roots"]["read"], json!(["work"]));
+
+        // Token is now marked used.
+        let tok_after = controller
+            .snapshot()
+            .agent_tokens
+            .into_iter()
+            .find(|t| t.id == issued.token.id)
+            .unwrap();
+        assert!(tok_after.last_used_at.is_some());
+
+        // 3. Per-token diagnostic logs remain isolated from anonymous GET / probes.
+        let logs_resp: Value = client
+            .get(format!("{origin}/agent/v1/logs?kind=audit&limit=30"))
+            .bearer_auth(&issued.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let entries = logs_resp["entries"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.get("endpoint").and_then(Value::as_str) != Some("/")),
+            "anonymous GET / entries must not appear in per-token /agent/v1/logs"
+        );
+
+        controller.shutdown().await;
+        drop(controller);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn backend_messages_follow_saved_language_across_all_four_locales() {
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let controller = ServiceController::open_inner(profile, Some(0));
+
+        let cases = [
+            (Language::Chinese, "请输入 1–32 个字符"),
+            (Language::English, "Enter 1-32 characters"),
+            (Language::Japanese, "1〜32 文字で入力してください"),
+            (Language::Korean, "1~32자로 입력하세요"),
+        ];
+        for (lang, expected_prefix) in cases {
+            controller.save_language(lang).await.unwrap();
+            let err = controller
+                .save_device_name("bad/name".into(), false)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains(expected_prefix),
+                "expected {lang:?} error containing {expected_prefix:?}, got {err:?}"
+            );
+        }
+
+        controller.shutdown().await;
+        drop(controller);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -54,7 +54,6 @@ pub(crate) struct ValidatedExec {
     pub(crate) reason: Option<String>,
     pub(crate) unsandboxed: bool,
     pub(crate) timeout_sec: u64,
-    pub(crate) wait_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,7 +74,6 @@ pub(crate) fn validate_request(req: ExecRequest) -> Result<ValidatedExec, &'stat
         .timeout_sec
         .unwrap_or(DEFAULT_TIMEOUT_SEC)
         .clamp(1, MAX_TIMEOUT_SEC);
-    let wait_ms = req.wait_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS);
     let reason = req.reason.and_then(|raw| {
         let cleaned: String = raw
             .chars()
@@ -125,7 +123,6 @@ pub(crate) fn validate_request(req: ExecRequest) -> Result<ValidatedExec, &'stat
                 reason,
                 unsandboxed: req.unsandboxed,
                 timeout_sec,
-                wait_ms,
             })
         }
         ExecMode::Powershell | ExecMode::Cmd => {
@@ -149,7 +146,6 @@ pub(crate) fn validate_request(req: ExecRequest) -> Result<ValidatedExec, &'stat
                 reason,
                 unsandboxed: req.unsandboxed,
                 timeout_sec,
-                wait_ms,
             })
         }
     }

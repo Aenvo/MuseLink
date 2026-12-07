@@ -62,8 +62,8 @@ fn add_file(files: &mut Vec<PathBuf>, path: PathBuf) -> io::Result<()> {
                 return Err(io::Error::other(crate::profile::msg(
                     "索引缓存路径不是文件",
                     "The index cache path is not a file",
-                    "The index cache path is not a file",
-                    "The index cache path is not a file",
+                    "インデックスキャッシュのパスがファイルではありません",
+                    "인덱스 캐시 경로가 파일이 아닙니다",
                 )));
             }
             files.push(path);

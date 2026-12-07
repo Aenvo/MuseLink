@@ -89,32 +89,32 @@ impl fmt::Display for SearchError {
             Self::Invalid => crate::profile::msg(
                 "搜索参数无效",
                 "Invalid search parameters",
-                "Invalid search parameters",
-                "Invalid search parameters",
+                "検索パラメータが無効です",
+                "검색 매개변수가 올바르지 않습니다",
             ),
             Self::Cancelled => crate::profile::msg(
                 "搜索已取消",
                 "The search was cancelled",
-                "The search was cancelled",
-                "The search was cancelled",
+                "検索はキャンセルされました",
+                "검색이 취소되었습니다",
             ),
             Self::Busy => crate::profile::msg(
                 "搜索正在处理，请稍后重试",
                 "A search is in progress; try again later",
-                "A search is in progress; try again later",
-                "A search is in progress; try again later",
+                "検索処理中です。しばらくしてから再試行してください",
+                "검색을 처리 중입니다. 잠시 후 다시 시도하세요",
             ),
             Self::CursorExpired => crate::profile::msg(
                 "搜索结果已更新，请重新查询",
                 "The search results changed; run the query again",
-                "The search results changed; run the query again",
-                "The search results changed; run the query again",
+                "検索結果が更新されました。もう一度検索してください",
+                "검색 결과가 변경되었습니다. 다시 검색하세요",
             ),
             Self::IndexCleared => crate::profile::msg(
                 "本机索引已清除，请在文件权限中重新建立索引",
                 "The local index was cleared; rebuild it in File Permissions",
-                "The local index was cleared; rebuild it in File Permissions",
-                "The local index was cleared; rebuild it in File Permissions",
+                "ローカルインデックスが消去されました。「ファイル権限」でインデックスを再作成してください",
+                "로컬 인덱스가 지워졌습니다. 파일 권한에서 인덱스를 다시 만드세요",
             ),
         };
         formatter.write_str(&message)

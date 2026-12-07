@@ -18,16 +18,16 @@ mod platform {
         crate::profile::msg(
             "复制令牌失败，可从令牌文件手动复制",
             "Copying the token failed; you can copy it manually from the token file",
-            "Copying the token failed; you can copy it manually from the token file",
-            "Copying the token failed; you can copy it manually from the token file",
+            "トークンのコピーに失敗しました。トークンファイルから手動でコピーできます",
+            "토큰 복사에 실패했습니다. 토큰 파일에서 수동으로 복사할 수 있습니다",
         )
     }
     fn clipboard_busy() -> String {
         crate::profile::msg(
             "剪贴板正被占用，请稍后再试",
             "The clipboard is busy; try again in a moment",
-            "The clipboard is busy; try again in a moment",
-            "The clipboard is busy; try again in a moment",
+            "クリップボードが使用中です。しばらくしてから再試行してください",
+            "클립보드가 사용 중입니다. 잠시 후 다시 시도하세요",
         )
     }
     const OPEN_CLIPBOARD_ATTEMPTS: usize = 10;
@@ -160,8 +160,8 @@ mod platform {
         crate::profile::msg(
             "复制令牌失败，可从令牌文件手动复制",
             "Copying the token failed; you can copy it manually from the token file",
-            "Copying the token failed; you can copy it manually from the token file",
-            "Copying the token failed; you can copy it manually from the token file",
+            "トークンのコピーに失敗しました。トークンファイルから手動でコピーできます",
+            "토큰 복사에 실패했습니다. 토큰 파일에서 수동으로 복사할 수 있습니다",
         )
     }
     // Standard macOS pasteboard markers honored by clipboard managers (Raycast, Maccy, Paste,
@@ -243,16 +243,16 @@ mod platform {
         crate::profile::msg(
             "复制令牌失败，可从令牌文件手动复制",
             "Copying the token failed; you can copy it manually from the token file",
-            "Copying the token failed; you can copy it manually from the token file",
-            "Copying the token failed; you can copy it manually from the token file",
+            "トークンのコピーに失敗しました。トークンファイルから手動でコピーできます",
+            "토큰 복사에 실패했습니다. 토큰 파일에서 수동으로 복사할 수 있습니다",
         )
     }
     fn missing_tool() -> String {
         crate::profile::msg(
             "未找到系统剪贴板工具（如 wl-copy / xclip / xsel），请从令牌文件手动复制",
             "No system clipboard tool was found (such as wl-copy / xclip / xsel); copy it manually from the token file",
-            "No system clipboard tool was found (such as wl-copy / xclip / xsel); copy it manually from the token file",
-            "No system clipboard tool was found (such as wl-copy / xclip / xsel); copy it manually from the token file",
+            "システムのクリップボードツール（wl-copy / xclip / xsel など）が見つかりません。トークンファイルから手動でコピーしてください",
+            "시스템 클립보드 도구(wl-copy / xclip / xsel 등)를 찾을 수 없습니다. 토큰 파일에서 수동으로 복사하세요",
         )
     }
 

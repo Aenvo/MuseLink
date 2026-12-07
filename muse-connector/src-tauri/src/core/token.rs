@@ -17,8 +17,8 @@ pub fn generate() -> String {
         getrandom::getrandom(&mut buf).expect(&crate::profile::msg(
             "系统随机源不可用",
             "The system randomness source is unavailable",
-            "The system randomness source is unavailable",
-            "The system randomness source is unavailable",
+            "システムの乱数ソースが利用できません",
+            "시스템 난수 소스를 사용할 수 없습니다",
         ));
         let tok = URL_SAFE_NO_PAD.encode(buf);
         if !tok.starts_with('-') {
@@ -52,8 +52,8 @@ pub(crate) fn load_limited(path: &Path, limit: u64) -> io::Result<String> {
         return Err(std::io::Error::other(crate::profile::msg(
             "令牌文件为空",
             "The token file is empty",
-            "The token file is empty",
-            "The token file is empty",
+            "トークンファイルが空です",
+            "토큰 파일이 비어 있습니다",
         )));
     }
     Ok(value)

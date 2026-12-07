@@ -7,11 +7,34 @@
 ## [Unreleased]
 
 ### 新增功能
+- **Rust 后端全量四语本地化与防回归门禁**（[#35](https://github.com/Aenvo/MuseLink/pull/35)、[#36](https://github.com/Aenvo/MuseLink/pull/36)、[#37](https://github.com/Aenvo/MuseLink/pull/37)、[#38](https://github.com/Aenvo/MuseLink/pull/38)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：后端全部错误提示、状态说明与运行日志现跟随应用界面语言在简体中文、英文、日文、韩文间完整切换，彻底消除非中文界面下的后端中文硬编码。
+  - 在 `profile.rs` 引入 `CURRENT_LANGUAGE`、`msg`/`msgf`/`msg_for`/`msgf_for` 与两项静态守卫单测：`no_hardcoded_cjk_outside_localization_calls`（豁免列表归零）与 `no_english_placeholders_in_ja_ko_slots`（禁止日韩槽位残留英文占位）；测试构建下改用 `#[cfg(test)] thread_local!` 隔离各测试线程语言，消除并发单测串扰。
+  - 全量覆盖 24 个后端生产源文件（含 `v0.5.4` 新增的 `core/everything.rs` 降级日志与 `tunnel.rs` 端口重定位提示），补齐全部日文与韩文翻译并保持占位符顺序与脱敏边界一致。
+
+### 问题修复与体验优化
+- **修复 Muse 安全卡片提交令牌时根路径 `GET /` 返回 404 导致接入失败的问题**（[#41](https://github.com/Aenvo/MuseLink/issues/41)，感谢 [@KenNakanaka](https://github.com/KenNakanaka) 反馈）：为公网入口根路径 `/` 增加不含敏感信息的最小连通状态响应，使 Muse 安全卡片的前置连通检查能够通过并顺利进入 `/agent/v1` 令牌校验。
+  - 在 `core/api.rs` 的根路由挂载 `GET /`（Axum 同时支持 `HEAD /`），独立于旧版 `/api/*` 开关返回 `200 {"ok":true}` 与 `Cache-Control: no-store`，不暴露版本号、授权路径或令牌状态，且仍受 `allow_unauth` 未鉴权限流保护（超限返回 `429`）；`POST /` 与其余未定义路径仍回退至 `404`。
+  - 公开状态探测改由 `Stats::hit_public` 单独计数（不误记为鉴权失败，也不污染文件活动统计），并补充单元测试与真实 TCP 环回契约测试（`tests/tcp_contract.rs`）。
+
+## [v0.5.4] - 2026-12-06
+
+### 新增功能
+- **Tailscale HTTPS 端口冲突自动重定位**（[#34](https://github.com/Aenvo/MuseLink/pull/34)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：启动 Tailscale Funnel / Serve 时若配置的 HTTPS 端口已被其他服务占用，自动探测并切换到可用候选端口运行，同时在连接页、引导页与 `/agent/v1/connection` 清晰展示实际生效端口与原端口提示，不静默篡改用户持久化的端口配置。
+  - Funnel 按已配置端口优先、随后依次回退 `8443` / `443` / `10000`；Serve 从已配置端口起连续探测最多 10 个候选端口（自由配置的 `443` 正常保留，回退探测自动避开 `443`）；经 `POST /agent/v1/connection/switch-request` 本机确认的切换严格锁定已确认端口，冲突时直接报错不漂移。
+  - 仅在运行时 `TunnelStatus` / `TunnelObservation` 发布 `effective_https_port` 与 `relocated_from`（不改写 `desktop-state.json`），并经 `reconcile_tunnel` 在后台巡检周期持续保留，前端统一按四语渲染单条提示。
 - **支持本机配置命令执行并发上限**（[#30](https://github.com/Aenvo/MuseLink/pull/30)，关联 [#28](https://github.com/Aenvo/MuseLink/issues/28)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：`exec` 全局并发上限由硬编码 4 调整为可在本地 `config.json` 配置的有界参数（默认 8、有效范围 1–32），并将短等待移出文件读写槽位，提升多 Agent 并行场景下的吞吐且不阻塞文件接口。
   - 在 `core/config.rs` 的 `BridgeConfig` 新增 `exec_concurrency_limit` 字段（仅限本机配置文件读写，绝不经 `/agent/v1/*` 或远程审批修改，越界值钳位至 `1..=32`、无不限并发模式）；`core/exec_runtime.rs` 维持跨令牌全局计数，超限时仍返回 HTTP `429`。
   - 将 `agent_exec_submit` 中的 `wait_ms` 短等待移至 `file_jobs` 信号量外且仅在 `ExecJobStatus::Running && wait_ms != Some(0)` 时触发，确保 `AwaitingApproval` 立即返回 `202` 且不阻塞 `/read`、`/write` 与 `/list`。
 
 ### 问题修复与体验优化
+- **优化 Tailscale 首次接入引导、前置就绪检测与状态分类**：修正未开启 `HTTPS Certificates` 或未登录 Tailscale 时被误标为「端口冲突 / 本地端口冲突」的问题；在连接页与首次引导中提前异步检测 Tailscale 登录状态与 `HTTPS Certificates` 开关，并提供一键跳转 Tailscale DNS 管理页与「重新检测」入口；明确点名缺失工具（Tailscale / cloudflared）并在切回窗口时自动刷新依赖，消除先装 MuseLink 后装 Tailscale 需等待缓存过期或重启的卡顿。
+  - `src/lib/connection-presentation.ts` 与 `src/App.tsx` 仅在 `!api_up && health === "Conflict"` 时标注为「端口冲突 / 本地端口冲突」，隧道配置或前提未就绪统一归为「连接需要处理」并在涉及 `HTTPS Certificates` 时附带直达 `open_tool_setup("tailscale_dns")` 的快捷按钮。
+  - `src-tauri/src/tunnel.rs`、`service.rs` 与 `lib.rs` 新增非阻塞缓存命令 `check_tailscale_preflight`（复用 `tailscale status --json` 解析 `BackendState` 与 `CertDomains`），同时在 Windows 补全 `%ProgramFiles%\Tailscale\tailscale.exe` 与 `%ProgramFiles(x86)%` 探测路径；`src/lib/use-bridge.ts` 在所需工具缺失或预检未就绪时随窗口恢复可见自动刷新依赖与预检结果。
+  - `src/pages/connection.tsx`、`src/components/setup-guide.tsx`、`src/components/connection-switch-dialog.tsx` 与四语 `README*.md` 将 `MagicDNS` / `HTTPS Certificates` 说明卡片与直达入口同步覆盖至默认 Tailscale Funnel 及首次引导步骤 2，并统一以「Muse 云电脑」口径明确 Tailscale Serve 与 Funnel 的适用条件。
+- **日志与排障能力 P2 升级：审计错误原因透出、红黄风险分层、排障包导出增强与 Everything 降级诊断**：请求失败时审计记录与 `GET /agent/v1/logs` 现附带脱敏后的具体错误摘要；日志页按红黄风险分层着色并展示运行日志分类标签；导出日志自动附带环境快照头并提供默认开启的「脱敏本机路径与域名」开关；Windows Everything 启动或 NTFS 模式异常不再静默吞错。
+  - `core/audit.rs` / `core/api.rs` 为 `AuditEntry` 增加可选 `error` 字段（`code >= 400` 时提取并脱敏响应 `error`，截断 ≤ 160 字符，同时透出至 `GET /agent/v1/logs` 与前端列表/详情弹窗）。
+  - `src/pages/logs.tsx` 复用 `Badge` 的 `danger`（`error` / `5xx` / `401` / `403`）与 `warning`（`warning` / 其余 `4xx`）变体，将常规 `info` 与 HTTP `2xx` 统一呈现为温和的「正常」结果，合并单行分类标签与独立「操作 → 详情」列，并在日志详情弹窗顶部提供结构化关键信息（类型、结果、来源、接口、路径、大小与失败原因）配合展开式 JSON 与细滚动条；`src/components/log-export-dialog.tsx` 与 `src-tauri/src/lib.rs` 在 JSONL/CSV 导出首部自动写入环境快照（版本/OS/架构/安装形态/通道/端口/依赖/索引状态），支持按需脱敏本机路径、URL、`*.ts.net`、自定义域名与隧道 ID。
+  - `core/everything.rs` 接入 `RuntimeLogCategory::Index` 节流告警（60 秒去重），在目录准备失败、托管实例/NTFS 进程异常退出或启动失败、卷索引校验未就绪时记录脱敏 OS 错误码而非静默 `.ok()` 降级。
 - **修复用户主目录为 Junction / 符号链接时无法保存 Agent 令牌及首次启动日志写入失败的问题**（[#40](https://github.com/Aenvo/MuseLink/issues/40)，感谢 [@applemoremore](https://github.com/applemoremore) 反馈）：当 Windows 用户主目录经 Directory Junction 迁移（或 Unix 主目录经符号链接挂载）时，不再误拦新建/保存 Agent 令牌、远程审批配置、索引缓存清理以及主目录下的常规授权目录与桌面路径识别，同时修复首次启动尚未创建数据目录时运行日志报错 `entity not found` 的问题。
   - 在 `core/config.rs`、`profile.rs`、`service.rs` 与 `core/access_runtime.rs` 中仅对操作系统返回的主目录/本地数据目录基准（`dirs::home_dir()`、`dirs::data_local_dir()`）做规范化并剥离常规 Windows 盘符 `\\?\` 前缀，且保存/加载主目录下的授权目录及识别桌面路径时仅改写匹配的主目录前缀，绝不跟随 `.muse-bridge` 自身、其内凭证文件或主目录下任意子文件夹的 Junction/符号链接（仍由 `reject_reparse_ancestors` 与底层句柄检查严格拦截）。
   - 在 `core/audit.rs` 的 `Audit::append` 写入前自动确保父目录存在（与 `storage::atomic_write` 一致），消除 Windows 首次安装启动时 `server.log` 报 `entity not found` 的现象，并补齐 Windows Junction 与目录自动创建的单元测试。

@@ -156,7 +156,7 @@ export default function ConnectionSwitchDialog({ bridge }: { bridge: BridgeModel
                 {expandingPublic
                   ? t("切换后将转为公网入口（仍需有效令牌）；如开启了远程审批，请保持独立 PIN 开启。")
                   : narrowingTailnet
-                    ? t("切换后将关闭公网入口，仅同一 Tailnet 内设备可访问；云端 Muse 若不在同一 Tailnet 将会断开。")
+                    ? t("切换后将关闭公网入口，仅同一 Tailnet 内设备可访问；Muse 云电脑若未加入同一 Tailnet 将会断开。")
                     : t("切换期间当前连接会短暂中断并重新建立。")}
               </span>
               <span className={expandingPublic ? "text-danger-foreground/85" : "text-muted-foreground"}>

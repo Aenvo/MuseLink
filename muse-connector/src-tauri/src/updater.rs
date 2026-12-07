@@ -264,8 +264,8 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, Strin
             crate::profile::msg(
                 "更新源地址无效",
                 "The update source address is invalid",
-                "The update source address is invalid",
-                "The update source address is invalid",
+                "更新ソースのアドレスが無効です",
+                "업데이트 소스 주소가 올바르지 않습니다",
             )
         })?;
         if let Some(pubkey) = override_cfg.pubkey {
@@ -275,8 +275,8 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, Strin
             crate::profile::msg(
                 "更新源必须使用 HTTPS",
                 "The update source must use HTTPS",
-                "The update source must use HTTPS",
-                "The update source must use HTTPS",
+                "更新ソースは HTTPS を使用する必要があります",
+                "업데이트 소스는 HTTPS를 사용해야 합니다",
             )
         })?;
     }
@@ -284,8 +284,8 @@ fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, Strin
         crate::profile::msg(
             "更新配置无效，请稍后重试",
             "The update configuration is invalid; try again later",
-            "The update configuration is invalid; try again later",
-            "The update configuration is invalid; try again later",
+            "更新設定が無効です。しばらくしてから再試行してください",
+            "업데이트 구성이 올바르지 않습니다. 잠시 후 다시 시도하세요",
         )
     })
 }
@@ -295,14 +295,14 @@ fn check_error_message(error: &UpdaterError) -> String {
         UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg(
             "更新检查失败，请检查网络连接后重试",
             "The update check failed; check the network connection and try again",
-            "The update check failed; check the network connection and try again",
-            "The update check failed; check the network connection and try again",
+            "更新確認に失敗しました。ネットワーク接続を確認してから再試行してください",
+            "업데이트 확인에 실패했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요",
         ),
         _ => crate::profile::msg(
             "更新检查暂时不可用，请稍后重试",
             "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
         ),
     }
 }
@@ -312,20 +312,20 @@ fn install_error_message(error: &UpdaterError) -> String {
         UpdaterError::Minisign(_) => crate::profile::msg(
             "更新包签名校验失败，已停止安装；当前连接保持原状态",
             "Update package signature verification failed; installation was stopped and the current connection is unchanged",
-            "Update package signature verification failed; installation was stopped and the current connection is unchanged",
-            "Update package signature verification failed; installation was stopped and the current connection is unchanged",
+            "更新パッケージの署名検証に失敗したためインストールを中止しました。現在の接続状態はそのまま維持されます",
+            "업데이트 패키지 서명 검증에 실패해 설치를 중단했습니다. 현재 연결 상태는 그대로 유지됩니다",
         ),
         UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg(
             "更新下载失败，请检查网络后重试；当前连接保持原状态",
             "The update download failed; check the network and try again. The current connection is unchanged",
-            "The update download failed; check the network and try again. The current connection is unchanged",
-            "The update download failed; check the network and try again. The current connection is unchanged",
+            "更新のダウンロードに失敗しました。ネットワークを確認して再試行してください。現在の接続状態はそのまま維持されます",
+            "업데이트 다운로드에 실패했습니다. 네트워크를 확인한 뒤 다시 시도하세요. 현재 연결 상태는 그대로 유지됩니다",
         ),
         _ => crate::profile::msg(
             "更新下载或校验失败，当前连接保持原状态",
             "The update download or verification failed; the current connection is unchanged",
-            "The update download or verification failed; the current connection is unchanged",
-            "The update download or verification failed; the current connection is unchanged",
+            "更新のダウンロードまたは検証に失敗しました。現在の接続状態はそのまま維持されます",
+            "업데이트 다운로드 또는 검증에 실패했습니다. 현재 연결 상태는 그대로 유지됩니다",
         ),
     }
 }
@@ -399,24 +399,24 @@ pub async fn fetch_remote_changelog(
             crate::profile::msg(
                 "无法初始化更新日志请求客户端",
                 "Could not initialize the changelog request client",
-                "Could not initialize the changelog request client",
-                "Could not initialize the changelog request client",
+                "変更履歴リクエストクライアントを初期化できませんでした",
+                "변경 로그 요청 클라이언트를 초기화하지 못했습니다",
             )
         })?;
     let mut response = client.get(raw_url).send().await.map_err(|_| {
         crate::profile::msg(
             "无法连接 GitHub 同步更新日志",
             "Could not connect to GitHub to sync the changelog",
-            "Could not connect to GitHub to sync the changelog",
-            "Could not connect to GitHub to sync the changelog",
+            "GitHub に接続して変更履歴を同期できませんでした",
+            "GitHub에 연결해 변경 로그를 동기화하지 못했습니다",
         )
     })?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(crate::profile::msg(
             "暂时无法获取最新更新日志",
             "The latest changelog is temporarily unavailable",
-            "The latest changelog is temporarily unavailable",
-            "The latest changelog is temporarily unavailable",
+            "最新の変更履歴を一時的に取得できません",
+            "최신 변경 로그를 일시적으로 가져올 수 없습니다",
         ));
     }
     let mut bytes = Vec::new();
@@ -424,16 +424,16 @@ pub async fn fetch_remote_changelog(
         crate::profile::msg(
             "更新日志读取中断",
             "Reading the changelog was interrupted",
-            "Reading the changelog was interrupted",
-            "Reading the changelog was interrupted",
+            "変更履歴の読み取りが中断されました",
+            "변경 로그 읽기가 중단되었습니다",
         )
     })? {
         if bytes.len() + chunk.len() > MAX_CHANGELOG_BYTES {
             return Err(crate::profile::msg(
                 "更新日志内容超出允许大小",
                 "The changelog content exceeds the allowed size",
-                "The changelog content exceeds the allowed size",
-                "The changelog content exceeds the allowed size",
+                "変更履歴の内容が許可サイズを超えています",
+                "변경 로그 내용이 허용 크기를 초과했습니다",
             ));
         }
         bytes.extend_from_slice(&chunk);
@@ -442,16 +442,16 @@ pub async fn fetch_remote_changelog(
         crate::profile::msg(
             "更新日志编码无效",
             "The changelog encoding is invalid",
-            "The changelog encoding is invalid",
-            "The changelog encoding is invalid",
+            "変更履歴のエンコーディングが無効です",
+            "변경 로그 인코딩이 올바르지 않습니다",
         )
     })?;
     if !markdown.contains("## [") {
         return Err(crate::profile::msg(
             "更新日志格式异常",
-            "The changelog format is abnormal",
-            "The changelog format is abnormal",
-            "The changelog format is abnormal",
+            "The changelog format is invalid",
+            "変更履歴の形式が無効です",
+            "변경 로그 형식이 올바르지 않습니다",
         ));
     }
     let synced_at = chrono::Utc::now().to_rfc3339();
@@ -565,8 +565,8 @@ async fn check_static_manifest_from_endpoint(
             lang,
             "更新检查暂时不可用，请稍后重试",
             "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
         )
     })?;
     let mut response = client.get(endpoint).send().await.map_err(|error| {
@@ -575,8 +575,8 @@ async fn check_static_manifest_from_endpoint(
             &crate::profile::msgf(
                 "更新检查失败：{}",
                 "Update check failed: {}",
-                "Update check failed: {}",
-                "Update check failed: {}",
+                "更新確認に失敗しました: {}",
+                "업데이트 확인에 실패했습니다: {}",
                 &[&error],
             ),
         );
@@ -584,8 +584,8 @@ async fn check_static_manifest_from_endpoint(
             lang,
             "更新检查失败，请检查网络连接后重试",
             "The update check failed; check the network connection and try again",
-            "The update check failed; check the network connection and try again",
-            "The update check failed; check the network connection and try again",
+            "更新確認に失敗しました。ネットワーク接続を確認してから再試行してください",
+            "업데이트 확인에 실패했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요",
         )
     })?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -595,8 +595,8 @@ async fn check_static_manifest_from_endpoint(
                 lang,
                 "更新源尚无可用更新清单，按已是最新版本处理",
                 "The update source has no manifest yet; treating this as the latest version",
-                "The update source has no manifest yet; treating this as the latest version",
-                "The update source has no manifest yet; treating this as the latest version",
+                "更新ソースにまだ利用可能なマニフェストがないため、最新バージョンとして扱います",
+                "업데이트 소스에 아직 사용 가능한 매니페스트가 없어 최신 버전으로 처리합니다",
             ),
         );
         return Ok(UpdateCheckResult {
@@ -613,8 +613,8 @@ async fn check_static_manifest_from_endpoint(
                 lang,
                 "当前已是最新版本",
                 "You are on the latest version",
-                "You are on the latest version",
-                "You are on the latest version",
+                "現在最新バージョンです",
+                "현재 최신 버전입니다",
             )),
         });
     }
@@ -624,9 +624,9 @@ async fn check_static_manifest_from_endpoint(
             &crate::profile::msgf_for(
                 lang,
                 "更新检查返回异常状态码：{}",
-                "The update check returned an abnormal status code: {}",
-                "The update check returned an abnormal status code: {}",
-                "The update check returned an abnormal status code: {}",
+                "The update check returned an unexpected status code: {}",
+                "更新確認で予期しないステータスコードが返されました: {}",
+                "업데이트 확인에서 예기치 않은 상태 코드를 반환했습니다: {}",
                 &[&response.status()],
             ),
         );
@@ -634,8 +634,8 @@ async fn check_static_manifest_from_endpoint(
             lang,
             "更新检查暂时不可用，请稍后重试",
             "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
         ));
     }
     let mut bytes = Vec::new();
@@ -646,8 +646,8 @@ async fn check_static_manifest_from_endpoint(
                 lang,
                 "更新清单读取中断：{}",
                 "Reading the update manifest was interrupted: {}",
-                "Reading the update manifest was interrupted: {}",
-                "Reading the update manifest was interrupted: {}",
+                "更新マニフェストの読み取りが中断されました: {}",
+                "업데이트 매니페스트 읽기가 중단되었습니다: {}",
                 &[&error],
             ),
         );
@@ -655,8 +655,8 @@ async fn check_static_manifest_from_endpoint(
             lang,
             "更新检查失败，请检查网络连接后重试",
             "The update check failed; check the network connection and try again",
-            "The update check failed; check the network connection and try again",
-            "The update check failed; check the network connection and try again",
+            "更新確認に失敗しました。ネットワーク接続を確認してから再試行してください",
+            "업데이트 확인에 실패했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요",
         )
     })? {
         if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
@@ -666,16 +666,16 @@ async fn check_static_manifest_from_endpoint(
                     lang,
                     "更新清单响应超出允许大小",
                     "The update manifest response exceeds the allowed size",
-                    "The update manifest response exceeds the allowed size",
-                    "The update manifest response exceeds the allowed size",
+                    "更新マニフェストの応答が許可サイズを超えています",
+                    "업데이트 매니페스트 응답이 허용 크기를 초과했습니다",
                 ),
             );
             return Err(crate::profile::msg_for(
                 lang,
                 "更新检查暂时不可用，请稍后重试",
                 "The update check is temporarily unavailable; try again later",
-                "The update check is temporarily unavailable; try again later",
-                "The update check is temporarily unavailable; try again later",
+                "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+                "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
             ));
         }
         bytes.extend_from_slice(&chunk);
@@ -687,8 +687,8 @@ async fn check_static_manifest_from_endpoint(
                 lang,
                 "更新清单解析失败：{}",
                 "Parsing the update manifest failed: {}",
-                "Parsing the update manifest failed: {}",
-                "Parsing the update manifest failed: {}",
+                "更新マニフェストの解析に失敗しました: {}",
+                "업데이트 매니페스트를 구문 분석하지 못했습니다: {}",
                 &[&error],
             ),
         );
@@ -696,8 +696,8 @@ async fn check_static_manifest_from_endpoint(
             lang,
             "更新检查暂时不可用，请稍后重试",
             "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
-            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
         )
     })?;
     let remote_version = manifest
@@ -711,8 +711,8 @@ async fn check_static_manifest_from_endpoint(
             &crate::profile::msgf(
                 "发现新版本 v{}",
                 "Found a new version v{}",
-                "Found a new version v{}",
-                "Found a new version v{}",
+                "新しいバージョン v{} が見つかりました",
+                "새 버전 v{}을(를) 발견했습니다",
                 &[&remote_version],
             ),
         );
@@ -743,8 +743,8 @@ async fn check_static_manifest_from_endpoint(
                 lang,
                 "当前已是最新版本",
                 "You are on the latest version",
-                "You are on the latest version",
-                "You are on the latest version",
+                "現在最新バージョンです",
+                "현재 최신 버전입니다",
             )),
         })
     }
@@ -890,8 +890,8 @@ async fn run_update_check(
                     &crate::profile::msgf(
                         "发现新版本 v{}",
                         "Found a new version v{}",
-                        "Found a new version v{}",
-                        "Found a new version v{}",
+                        "新しいバージョン v{} が見つかりました",
+                        "새 버전 v{}을(를) 발견했습니다",
                         &[&version],
                     ),
                 );
@@ -925,8 +925,8 @@ async fn run_update_check(
                     message: Some(crate::profile::msg(
                         "当前已是最新版本",
                         "You are on the latest version",
-                        "You are on the latest version",
-                        "You are on the latest version",
+                        "現在最新バージョンです",
+                        "현재 최신 버전입니다",
                     )),
                 })
             }
@@ -939,8 +939,8 @@ async fn run_update_check(
                     .runtime_entry("info", &crate::profile::msg(
                 "更新源尚无可用更新清单，按已是最新版本处理",
                 "The update source has no manifest yet; treating this as the latest version",
-                "The update source has no manifest yet; treating this as the latest version",
-                "The update source has no manifest yet; treating this as the latest version",
+                "更新ソースにまだ利用可能なマニフェストがないため、最新バージョンとして扱います",
+                "업데이트 소스에 아직 사용 가능한 매니페스트가 없어 최신 버전으로 처리합니다",
             ));
                 Ok(UpdateCheckResult {
                     configured: true,
@@ -955,8 +955,8 @@ async fn run_update_check(
                     message: Some(crate::profile::msg(
                         "当前已是最新版本",
                         "You are on the latest version",
-                        "You are on the latest version",
-                        "You are on the latest version",
+                        "現在最新バージョンです",
+                        "현재 최신 버전입니다",
                     )),
                 })
             }
@@ -966,8 +966,8 @@ async fn run_update_check(
                     &crate::profile::msgf(
                         "更新检查失败：{}",
                         "Update check failed: {}",
-                        "Update check failed: {}",
-                        "Update check failed: {}",
+                        "更新確認に失敗しました: {}",
+                        "업데이트 확인에 실패했습니다: {}",
                         &[&error],
                     ),
                 );
@@ -1045,9 +1045,9 @@ pub async fn install_update(
     if !kind.can_install_in_app() {
         return Err(crate::profile::msg(
             "当前版本不支持应用内覆盖安装，请前往 GitHub Releases 下载新版",
-            "This version does not support in-app overlay installation; download the new version from GitHub Releases",
-            "This version does not support in-app overlay installation; download the new version from GitHub Releases",
-            "This version does not support in-app overlay installation; download the new version from GitHub Releases",
+            "This version does not support in-app update installation; download the new version from GitHub Releases",
+            "このバージョンはアプリ内上書き更新に対応していません。GitHub Releases から最新版をダウンロードしてください",
+            "이 버전은 앱 내 덮어쓰기 설치를 지원하지 않습니다. GitHub Releases에서 새 버전을 다운로드하세요",
         ));
     }
     let mut update = match runtime.pending.lock().ok().and_then(|mut slot| slot.take()) {
@@ -1062,8 +1062,8 @@ pub async fn install_update(
                     crate::profile::msg(
                         "当前已是最新版本",
                         "You are on the latest version",
-                        "You are on the latest version",
-                        "You are on the latest version",
+                        "現在最新バージョンです",
+                        "현재 최신 버전입니다",
                     )
                 })?
         }
@@ -1076,8 +1076,8 @@ pub async fn install_update(
         &crate::profile::msgf(
             "开始下载更新 v{}",
             "Starting the update download v{}",
-            "Starting the update download v{}",
-            "Starting the update download v{}",
+            "更新 v{} のダウンロードを開始します",
+            "업데이트 v{} 다운로드를 시작합니다",
             &[&target_version],
         ),
     );
@@ -1158,8 +1158,8 @@ pub async fn install_update(
                 &crate::profile::msgf(
                     "更新下载或校验失败：{}",
                     "The update download or verification failed: {}",
-                    "The update download or verification failed: {}",
-                    "The update download or verification failed: {}",
+                    "更新のダウンロードまたは検証に失敗しました: {}",
+                    "업데이트 다운로드 또는 검증에 실패했습니다: {}",
                     &[&error],
                 ),
             );
@@ -1183,16 +1183,16 @@ pub async fn install_update(
             &crate::profile::msgf(
                 "更新前停服失败：{}",
                 "Stopping the service before the update failed: {}",
-                "Stopping the service before the update failed: {}",
-                "Stopping the service before the update failed: {}",
+                "更新前のサービス停止に失敗しました: {}",
+                "업데이트 전 서비스 중지에 실패했습니다: {}",
                 &[&error],
             ),
         );
         return Err(crate::profile::msg(
             "更新前停止本地服务失败，请稍后重试",
             "Stopping the local service before the update failed; try again later",
-            "Stopping the local service before the update failed; try again later",
-            "Stopping the local service before the update failed; try again later",
+            "更新前のローカルサービス停止に失敗しました。しばらくしてから再試行してください",
+            "업데이트 전 로컬 서비스 중지에 실패했습니다. 잠시 후 다시 시도하세요",
         ));
     }
 
@@ -1218,8 +1218,8 @@ pub async fn install_update(
                 &crate::profile::msgf(
                     "更新安装器启动失败：{}",
                     "Starting the update installer failed: {}",
-                    "Starting the update installer failed: {}",
-                    "Starting the update installer failed: {}",
+                    "更新インストーラーの起動に失敗しました: {}",
+                    "업데이트 설치 프로그램을 시작하지 못했습니다: {}",
                     &[&error],
                 ),
             );
@@ -1227,8 +1227,8 @@ pub async fn install_update(
             Err(crate::profile::msg(
                 "更新安装失败，已尝试恢复原连接；也可前往 GitHub Releases 手动更新",
                 "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
-                "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
-                "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
+                "更新のインストールに失敗したため元の接続の復元を試みました。GitHub Releases から手動で更新することもできます",
+                "업데이트 설치에 실패해 원래 연결 복원을 시도했습니다. GitHub Releases에서 수동으로 업데이트할 수도 있습니다",
             ))
         }
     }
@@ -1372,6 +1372,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log_path = dir.join("server.log");
         let logs = Audit::runtime(log_path.clone());
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
 
         let newer = check_static_manifest_from_endpoint(
             &format!("http://{addr}/newer.json"),

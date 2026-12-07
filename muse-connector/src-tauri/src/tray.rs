@@ -258,8 +258,8 @@ pub fn show_main(app: &AppHandle) {
                 &crate::profile::msgf(
                     "无法打开主窗口：{}",
                     "Could not open the main window: {}",
-                    "Could not open the main window: {}",
-                    "Could not open the main window: {}",
+                    "メインウィンドウを開けませんでした: {}",
+                    "메인 창을 열지 못했습니다: {}",
                     &[&error],
                 ),
             );
@@ -271,8 +271,8 @@ pub fn show_main(app: &AppHandle) {
             &crate::profile::msgf(
                 "无法调度主窗口：{}",
                 "Could not schedule the main window: {}",
-                "Could not schedule the main window: {}",
-                "Could not schedule the main window: {}",
+                "メインウィンドウをスケジュールできませんでした: {}",
+                "메인 창을 예약하지 못했습니다: {}",
                 &[&error],
             ),
         );

@@ -152,6 +152,15 @@ impl AccessRuntime {
         &self.index_home
     }
 
+    pub(crate) fn attach_runtime_logs(&self, logs: Arc<super::audit::Audit>) {
+        #[cfg(windows)]
+        if let Some(everything) = &self.everything {
+            everything.attach_runtime_logs(logs);
+        }
+        #[cfg(not(windows))]
+        let _ = logs;
+    }
+
     #[cfg(all(test, windows))]
     pub(super) fn with_test_engine(
         profile: &RuntimeProfile,
@@ -189,8 +198,8 @@ impl AccessRuntime {
                                         crate::profile::msg(
                                     "无法迁移旧版 Agent 令牌，请检查凭证文件和目录权限",
                                     "Could not migrate the legacy Agent token; check the credential file and directory permissions",
-                                    "Could not migrate the legacy Agent token; check the credential file and directory permissions",
-                                    "Could not migrate the legacy Agent token; check the credential file and directory permissions",
+                                    "旧エージェントトークンを移行できませんでした。資格情報ファイルとディレクトリの権限を確認してください",
+                                    "기존 에이전트 토큰을 마이그레이션할 수 없습니다. 자격 증명 파일과 디렉터리 권한을 확인하세요",
                                 )
                                             .to_string(),
                                     ),
@@ -204,8 +213,8 @@ impl AccessRuntime {
                         Some(crate::profile::msg(
                             "无法安全读取 Agent 令牌，请检查凭证文件和目录权限",
                             "Could not read the Agent token safely; check the credential file and directory permissions",
-                            "Could not read the Agent token safely; check the credential file and directory permissions",
-                            "Could not read the Agent token safely; check the credential file and directory permissions",
+                            "エージェントトークンを安全に読み取れませんでした。資格情報ファイルとディレクトリの権限を確認してください",
+                            "에이전트 토큰을 안전하게 읽을 수 없습니다. 자격 증명 파일과 디렉터리 권한을 확인하세요",
                         )),
                     ),
                 }
@@ -216,8 +225,8 @@ impl AccessRuntime {
                 Some(crate::profile::msg(
                     "无法安全读取 Agent 令牌，请检查凭证文件和目录权限",
                     "Could not read the Agent token safely; check the credential file and directory permissions",
-                    "Could not read the Agent token safely; check the credential file and directory permissions",
-                    "Could not read the Agent token safely; check the credential file and directory permissions",
+                    "エージェントトークンを安全に読み取れませんでした。資格情報ファイルとディレクトリの権限を確認してください",
+                    "에이전트 토큰을 안전하게 읽을 수 없습니다. 자격 증명 파일과 디렉터리 권한을 확인하세요",
                 )),
             ),
         };
@@ -272,8 +281,8 @@ impl AccessRuntime {
                         Some(crate::profile::msgf(
                             "文件授权配置需要修复：{}",
                             "The file authorization configuration needs repair: {}",
-                            "The file authorization configuration needs repair: {}",
-                            "The file authorization configuration needs repair: {}",
+                            "ファイル認可設定の修復が必要です: {}",
+                            "파일 권한 구성을 복구해야 합니다: {}",
                             &[&error],
                         )),
                     ),
@@ -287,8 +296,8 @@ impl AccessRuntime {
                 Some(crate::profile::msg(
                     "无法读取本机文件授权配置",
                     "Could not read the local file authorization configuration",
-                    "Could not read the local file authorization configuration",
-                    "Could not read the local file authorization configuration",
+                    "ローカルファイルの認可設定を読み取れませんでした",
+                    "로컬 파일 권한 구성을 읽을 수 없습니다",
                 )),
             ),
         };
@@ -351,8 +360,8 @@ impl AccessRuntime {
             return Err(io::Error::other(crate::profile::msg(
                 "不支持此文件授权配置版本",
                 "This file authorization configuration version is not supported",
-                "This file authorization configuration version is not supported",
-                "This file authorization configuration version is not supported",
+                "このファイル認可設定のバージョンはサポートされていません",
+                "이 파일 권한 구성 버전은 지원되지 않습니다",
             )));
         }
         Ok(settings)
@@ -584,8 +593,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
-                "Select at least one token permission",
-                "Select at least one token permission",
+                "トークンの権限を少なくとも1つ選択してください",
+                "토큰 권한을 하나 이상 선택하세요",
             ));
         }
         let _requests = self.legacy_requests.write().unwrap();
@@ -594,16 +603,16 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "请先保存至少一项文件权限",
                 "Save at least one file permission first",
-                "Save at least one file permission first",
-                "Save at least one file permission first",
+                "先にファイル権限を少なくとも1つ保存してください",
+                "먼저 파일 권한을 하나 이상 저장하세요",
             ));
         }
         if active.tokens.len() >= MAX_AGENT_TOKENS {
             return Err(crate::profile::msgf(
                 "最多只能创建 {} 个 Muse 专用令牌",
                 "At most {} Muse tokens can be created",
-                "At most {} Muse tokens can be created",
-                "At most {} Muse tokens can be created",
+                "作成できる Muse トークンは最大 {} 個です",
+                "Muse 토큰은 최대 {}개까지 만들 수 있습니다",
                 &[&MAX_AGENT_TOKENS],
             ));
         }
@@ -632,8 +641,8 @@ impl AccessRuntime {
             crate::profile::msg(
                 "无法保存 Agent 令牌，原配置仍有效",
                 "Could not save the Agent token; the original configuration is still valid",
-                "Could not save the Agent token; the original configuration is still valid",
-                "Could not save the Agent token; the original configuration is still valid",
+                "エージェントトークンを保存できませんでした。元の設定は引き続き有効です",
+                "에이전트 토큰을 저장할 수 없습니다. 원래 구성은 계속 유효합니다",
             )
         })?;
         protect(&secret);
@@ -662,8 +671,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "请至少勾选一项令牌权限",
                 "Select at least one token permission",
-                "Select at least one token permission",
-                "Select at least one token permission",
+                "トークンの権限を少なくとも1つ選択してください",
+                "토큰 권한을 하나 이상 선택하세요",
             ));
         }
         let _requests = self.legacy_requests.write().unwrap();
@@ -673,8 +682,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "未找到指定的 Muse 专用令牌",
                 "The specified Muse token was not found",
-                "The specified Muse token was not found",
-                "The specified Muse token was not found",
+                "指定された Muse トークンが見つかりませんでした",
+                "지정한 Muse 토큰을 찾을 수 없습니다",
             ));
         };
         let search_affected = entry.record.enabled != update.enabled
@@ -686,7 +695,7 @@ impl AccessRuntime {
         entry.record.roots = roots;
         let updated_record = entry.record.clone();
         agent_tokens::save_store(&self.agent_tokens_path, &next)
-            .map_err(|_| crate::profile::msg("无法保存 Agent 令牌配置，原配置仍有效", "Could not save the Agent token configuration; the original configuration is still valid", "Could not save the Agent token configuration; the original configuration is still valid", "Could not save the Agent token configuration; the original configuration is still valid"))?;
+            .map_err(|_| crate::profile::msg("无法保存 Agent 令牌配置，原配置仍有效", "Could not save the Agent token configuration; the original configuration is still valid", "エージェントトークンの設定を保存できませんでした。元の設定は引き続き有効です", "에이전트 토큰 구성을 저장할 수 없습니다. 원래 구성은 계속 유효합니다"))?;
         active.tokens = next;
         active.tokens_version = active.tokens_version.wrapping_add(1);
         if search_affected {
@@ -704,8 +713,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "未找到指定的 Muse 专用令牌",
                 "The specified Muse token was not found",
-                "The specified Muse token was not found",
-                "The specified Muse token was not found",
+                "指定された Muse トークンが見つかりませんでした",
+                "지정한 Muse 토큰을 찾을 수 없습니다",
             ));
         };
         let label = entry
@@ -723,8 +732,8 @@ impl AccessRuntime {
             crate::profile::msg(
                 "无法停用该 Muse 专用令牌，原配置仍有效",
                 "Could not disable this Muse token; the original configuration is still valid",
-                "Could not disable this Muse token; the original configuration is still valid",
-                "Could not disable this Muse token; the original configuration is still valid",
+                "この Muse トークンを無効化できませんでした。元の設定は引き続き有効です",
+                "이 Muse 토큰을 비활성화할 수 없습니다. 원래 구성은 계속 유효합니다",
             )
         })?;
         active.tokens = next;
@@ -746,8 +755,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "未找到指定的 Muse 专用令牌",
                 "The specified Muse token was not found",
-                "The specified Muse token was not found",
-                "The specified Muse token was not found",
+                "指定された Muse トークンが見つかりませんでした",
+                "지정한 Muse 토큰을 찾을 수 없습니다",
             ));
         };
         let (secret, token_hash, digest, token_hint) = agent_tokens::generate_secret();
@@ -759,8 +768,8 @@ impl AccessRuntime {
             crate::profile::msg(
                 "无法轮换 Agent 令牌，原令牌仍有效",
                 "Could not rotate the Agent token; the original token is still valid",
-                "Could not rotate the Agent token; the original token is still valid",
-                "Could not rotate the Agent token; the original token is still valid",
+                "エージェントトークンをローテーションできませんでした。元のトークンは引き続き有効です",
+                "에이전트 토큰을 교체할 수 없습니다. 원래 토큰은 계속 유효합니다",
             )
         })?;
         protect(&secret);
@@ -804,8 +813,8 @@ impl AccessRuntime {
                     return Err(crate::profile::msg(
                         "无法撤销 Agent 令牌，原令牌仍有效",
                         "Could not revoke the Agent token; the original token is still valid",
-                        "Could not revoke the Agent token; the original token is still valid",
-                        "Could not revoke the Agent token; the original token is still valid",
+                        "エージェントトークンを取り消せませんでした。元のトークンは引き続き有効です",
+                        "에이전트 토큰을 취소할 수 없습니다. 원래 토큰은 계속 유효합니다",
                     ));
                 }
             }
@@ -814,8 +823,8 @@ impl AccessRuntime {
                 crate::profile::msg(
                     "无法撤销 Agent 令牌，原令牌仍有效",
                     "Could not revoke the Agent token; the original token is still valid",
-                    "Could not revoke the Agent token; the original token is still valid",
-                    "Could not revoke the Agent token; the original token is still valid",
+                    "エージェントトークンを取り消せませんでした。元のトークンは引き続き有効です",
+                    "에이전트 토큰을 취소할 수 없습니다. 원래 토큰은 계속 유효합니다",
                 )
             })?;
         }
@@ -836,8 +845,8 @@ impl AccessRuntime {
                 return Err(crate::profile::msg(
                     "无法撤销 Agent 令牌，原令牌仍有效",
                     "Could not revoke the Agent token; the original token is still valid",
-                    "Could not revoke the Agent token; the original token is still valid",
-                    "Could not revoke the Agent token; the original token is still valid",
+                    "エージェントトークンを取り消せませんでした。元のトークンは引き続き有効です",
+                    "에이전트 토큰을 취소할 수 없습니다. 원래 토큰은 계속 유효합니다",
                 ));
             }
         }
@@ -1136,8 +1145,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "未找到对应的已授权目录",
                 "The corresponding authorized folder was not found",
-                "The corresponding authorized folder was not found",
-                "The corresponding authorized folder was not found",
+                "対応する認可済みフォルダーが見つかりませんでした",
+                "해당하는 권한 부여 폴더를 찾을 수 없습니다",
             ));
         };
         let norm_parent = relative
@@ -1155,8 +1164,8 @@ impl AccessRuntime {
                 return Err(crate::profile::msg(
                     "子目录路径无效",
                     "The subfolder path is invalid",
-                    "The subfolder path is invalid",
-                    "The subfolder path is invalid",
+                    "サブフォルダーのパスが無効です",
+                    "하위 폴더 경로가 올바르지 않습니다",
                 ));
             }
             self.resolve_scoped_subdir(base, &norm_parent, Operation::Read)
@@ -1164,8 +1173,8 @@ impl AccessRuntime {
                     crate::profile::msg(
                         "无法访问该子目录",
                         "Could not access this subfolder",
-                        "Could not access this subfolder",
-                        "Could not access this subfolder",
+                        "このサブフォルダーにアクセスできませんでした",
+                        "이 하위 폴더에 접근할 수 없습니다",
                     )
                 })?
         };
@@ -1173,8 +1182,8 @@ impl AccessRuntime {
             crate::profile::msg(
                 "无法读取该目录的子文件夹",
                 "Could not read the subfolders of this folder",
-                "Could not read the subfolders of this folder",
-                "Could not read the subfolders of this folder",
+                "このフォルダーのサブフォルダーを読み取れませんでした",
+                "이 폴더의 하위 폴더를 읽을 수 없습니다",
             )
         })?;
         let mut children = Vec::new();
@@ -1230,8 +1239,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "目录路径为空",
                 "The folder path is empty",
-                "The folder path is empty",
-                "The folder path is empty",
+                "フォルダーのパスが空です",
+                "폴더 경로가 비어 있습니다",
             ));
         }
         let target = super::config::normalize_host_home_prefix(PathBuf::from(trimmed));
@@ -1239,8 +1248,8 @@ impl AccessRuntime {
             crate::profile::msg(
                 "该目录包含受限链接，无法打开",
                 "This folder contains a restricted link and cannot be opened",
-                "This folder contains a restricted link and cannot be opened",
-                "This folder contains a restricted link and cannot be opened",
+                "このフォルダーには制限付きリンクが含まれているため開けません",
+                "이 폴더에는 제한된 링크가 포함되어 있어 열 수 없습니다",
             )
         })?;
 
@@ -1250,16 +1259,16 @@ impl AccessRuntime {
                 crate::profile::msg(
                     "目录不存在或无法访问",
                     "The folder does not exist or cannot be accessed",
-                    "The folder does not exist or cannot be accessed",
-                    "The folder does not exist or cannot be accessed",
+                    "フォルダーが存在しないか、アクセスできません",
+                    "폴더가 존재하지 않거나 접근할 수 없습니다",
                 )
             })?;
         if self.is_protected_path(&canonical) {
             return Err(crate::profile::msg(
                 "受保护目录不允许直接打开",
                 "Protected folders cannot be opened directly",
-                "Protected folders cannot be opened directly",
-                "Protected folders cannot be opened directly",
+                "保護されたフォルダーは直接開けません",
+                "보호된 폴더는 직접 열 수 없습니다",
             ));
         }
         let in_authorized = self
@@ -1275,8 +1284,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "仅支持打开已授权目录",
                 "Only authorized folders can be opened",
-                "Only authorized folders can be opened",
-                "Only authorized folders can be opened",
+                "開けるのは認可済みフォルダーのみです",
+                "권한이 부여된 폴더만 열 수 있습니다",
             ));
         }
         Ok(canonical)
@@ -1385,16 +1394,16 @@ impl AccessRuntime {
                 crate::profile::msg(
                     "根目录必须是已存在的绝对目录",
                     "A root must be an existing absolute directory",
-                    "A root must be an existing absolute directory",
-                    "A root must be an existing absolute directory",
+                    "ルートは存在する絶対パスのディレクトリでなければなりません",
+                    "루트는 존재하는 절대 경로 디렉터리여야 합니다",
                 )
             })?;
             if !seen_ids.insert(id) {
                 return Err(crate::profile::msg(
                     "目录已添加",
                     "The folder was already added",
-                    "The folder was already added",
-                    "The folder was already added",
+                    "このフォルダーはすでに追加されています",
+                    "이 폴더는 이미 추가되어 있습니다",
                 ));
             }
         }
@@ -1420,8 +1429,8 @@ impl AccessRuntime {
                 return Err(crate::profile::msg(
                     "当前没有可用的本机磁盘",
                     "No local disk is currently available",
-                    "No local disk is currently available",
-                    "No local disk is currently available",
+                    "現在利用できるローカルディスクがありません",
+                    "현재 사용할 수 있는 로컬 디스크가 없습니다",
                 ));
             }
             if let Some(disks) = &policy.disks
@@ -1430,8 +1439,8 @@ impl AccessRuntime {
                 return Err(crate::profile::msg(
                     "所选磁盘当前不可用，请重新选择",
                     "The selected disk is currently unavailable; select it again",
-                    "The selected disk is currently unavailable; select it again",
-                    "The selected disk is currently unavailable; select it again",
+                    "選択したディスクは現在利用できません。もう一度選択してください",
+                    "선택한 디스크를 현재 사용할 수 없습니다. 다시 선택하세요",
                 ));
             }
         }
@@ -1463,16 +1472,16 @@ impl AccessRuntime {
             crate::profile::msg(
                 "无法编码文件授权配置",
                 "Could not encode the file authorization configuration",
-                "Could not encode the file authorization configuration",
-                "Could not encode the file authorization configuration",
+                "ファイル認可設定をエンコードできませんでした",
+                "파일 권한 구성을 인코딩할 수 없습니다",
             )
         })?;
         super::storage::atomic_write(&self.settings_path, &bytes).map_err(|_| {
             crate::profile::msg(
                 "保存文件授权失败，原授权仍有效",
                 "Saving the file authorization failed; the original authorization is still valid",
-                "Saving the file authorization failed; the original authorization is still valid",
-                "Saving the file authorization failed; the original authorization is still valid",
+                "ファイル認可の保存に失敗しました。元の認可は引き続き有効です",
+                "파일 권한 저장에 실패했습니다. 원래 권한은 계속 유효합니다",
             )
         })?;
         let search_changed = access.policy.as_ref().is_none_or(|previous| {
@@ -1571,8 +1580,8 @@ impl AccessRuntime {
                 crate::profile::msgf(
                     "无法保存索引清除状态：{}",
                     "Could not save the index-cleared state: {}",
-                    "Could not save the index-cleared state: {}",
-                    "Could not save the index-cleared state: {}",
+                    "インデックスクリア状態を保存できませんでした: {}",
+                    "인덱스 초기화 상태를 저장할 수 없습니다: {}",
                     &[&error],
                 )
             },
@@ -1595,8 +1604,8 @@ impl AccessRuntime {
             crate::profile::msgf(
                 "清除本机索引失败，请重试：{}",
                 "Clearing the local index failed; try again: {}",
-                "Clearing the local index failed; try again: {}",
-                "Clearing the local index failed; try again: {}",
+                "ローカルインデックスのクリアに失敗しました。再試行してください: {}",
+                "로컬 인덱스 초기화에 실패했습니다. 다시 시도하세요: {}",
                 &[&error],
             )
         })
@@ -1609,8 +1618,8 @@ impl AccessRuntime {
             return Err(crate::profile::msg(
                 "请先重试清除本机索引",
                 "Retry clearing the local index first",
-                "Retry clearing the local index first",
-                "Retry clearing the local index first",
+                "先にローカルインデックスのクリアを再試行してください",
+                "먼저 로컬 인덱스 초기화를 다시 시도하세요",
             ));
         }
         if *phase == IndexPhase::Cleared {
@@ -1618,8 +1627,8 @@ impl AccessRuntime {
                 crate::profile::msgf(
                     "无法恢复自动建库：{}",
                     "Could not resume automatic indexing: {}",
-                    "Could not resume automatic indexing: {}",
-                    "Could not resume automatic indexing: {}",
+                    "自動インデックスを再開できませんでした: {}",
+                    "자동 인덱싱을 재개할 수 없습니다: {}",
                     &[&error],
                 )
             })?;
@@ -1882,15 +1891,13 @@ impl AccessRuntime {
             .roots
             .iter()
             .map(|(alias, path)| {
-                let path = canonicalize_direct(path).ok_or_else(|| {
-                    crate::profile::msg_for(
-                        lang,
-                        "无法访问目录",
-                        "Could not access the directory",
-                        "Could not access the directory",
-                        "Could not access the directory",
-                    )
-                })?;
+                let path = canonicalize_direct(path).ok_or(crate::profile::msg_for(
+                    lang,
+                    "无法访问目录",
+                    "Could not access the directory",
+                    "ディレクトリにアクセスできませんでした",
+                    "디렉터리에 접근할 수 없습니다",
+                ))?;
                 let [search, read, write] = std::array::from_fn(|index| {
                     let operation = operations[index];
                     policy.grant(operation) == GrantScope::Folders
@@ -1916,9 +1923,9 @@ impl AccessRuntime {
             return Err(crate::profile::msg_for(
                 lang,
                 "所选文件夹没有可保留的权限。请选择已授权的文件夹，或确认启用全部操作。",
-                "The selected folders have no permissions worth keeping. Choose authorized folders, or confirm enabling all operations.",
-                "The selected folders have no permissions worth keeping. Choose authorized folders, or confirm enabling all operations.",
-                "The selected folders have no permissions worth keeping. Choose authorized folders, or confirm enabling all operations.",
+                "The selected folders have no permissions to keep. Choose authorized folders, or confirm enabling all operations.",
+                "選択したフォルダーには保持できる権限がありません。許可済みフォルダーを選択するか、すべての操作を有効にしてください。",
+                "선택한 폴더에 유지할 수 있는 권한이 없습니다. 허용된 폴더를 선택하거나 모든 작업을 활성화하세요.",
             ));
         }
         Ok(policy)
@@ -1935,16 +1942,16 @@ impl AccessRuntime {
                     crate::profile::msg(
                         "尚未允许搜索本机文件",
                         "Searching local files is not allowed yet",
-                        "Searching local files is not allowed yet",
-                        "Searching local files is not allowed yet",
+                        "ローカルファイルの検索はまだ許可されていません",
+                        "아직 로컬 파일 검색이 허용되지 않았습니다",
                     )
                 }
                 AgentSearchError::Search(error) => error.to_string(),
                 AgentSearchError::WorkerFailed => crate::profile::msg(
                     "本机文件搜索未完成",
                     "The local file search did not complete",
-                    "The local file search did not complete",
-                    "The local file search did not complete",
+                    "ローカルファイルの検索が完了しませんでした",
+                    "로컬 파일 검색이 완료되지 않았습니다",
                 ),
             })
     }

@@ -131,6 +131,12 @@ pub struct Stats {
 }
 
 impl Stats {
+    fn hit_public(&self, record_time: bool) {
+        self.total.fetch_add(1, Ordering::Relaxed);
+        if record_time {
+            *self.last_request.lock().unwrap() = Some(now_iso());
+        }
+    }
     fn hit(&self, authed: bool, record_time: bool) {
         self.total.fetch_add(1, Ordering::Relaxed);
         if authed {
@@ -470,8 +476,8 @@ impl ApiState {
             return Err(crate::profile::msg(
                 "至少保留一个开放目录",
                 "Keep at least one shared folder",
-                "Keep at least one shared folder",
-                "Keep at least one shared folder",
+                "共有フォルダーを少なくとも1つ残してください",
+                "공유 폴더를 하나 이상 유지하세요",
             ));
         }
         cfg.ensure_roots().map_err(|e| e.to_string())?;
@@ -479,8 +485,8 @@ impl ApiState {
             crate::profile::msg(
                 "保存文件配置失败，原配置已保留",
                 "Saving the file configuration failed; the original configuration was kept",
-                "Saving the file configuration failed; the original configuration was kept",
-                "Saving the file configuration failed; the original configuration was kept",
+                "ファイル設定の保存に失敗しました。元の設定が保持されています",
+                "파일 구성 저장에 실패했습니다. 원래 구성은 유지되었습니다",
             )
         })?;
         *self.inner.config.write().unwrap() = cfg;
@@ -495,8 +501,8 @@ impl ApiState {
             crate::profile::msg(
                 "令牌更新锁不可用",
                 "The token update lock is unavailable",
-                "The token update lock is unavailable",
-                "The token update lock is unavailable",
+                "トークン更新ロックは利用できません",
+                "토큰 업데이트 잠금을 사용할 수 없습니다",
             )
         })?;
         if !authorized(&self.inner.token.read().unwrap()) {
@@ -507,8 +513,8 @@ impl ApiState {
             crate::profile::msg(
                 "保存令牌失败，原令牌仍有效",
                 "Saving the token failed; the original token is still valid",
-                "Saving the token failed; the original token is still valid",
-                "Saving the token failed; the original token is still valid",
+                "トークンの保存に失敗しました。元のトークンは引き続き有効です",
+                "토큰 저장에 실패했습니다. 원래 토큰은 계속 유효합니다",
             )
         })?;
         self.inner.audit.protect_secret(&new_token);
@@ -521,6 +527,9 @@ impl ApiState {
 
     fn hit(&self, authed: bool) {
         self.inner.stats.hit(authed, true);
+    }
+    fn hit_public(&self) {
+        self.inner.stats.hit_public(true);
     }
 }
 
@@ -667,6 +676,7 @@ fn record_response(
     path: Option<&str>,
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
+    error: Option<String>,
 ) {
     let endpoint = parts
         .extensions
@@ -744,6 +754,7 @@ fn record_response(
         token_id,
         token_name,
         actor: None,
+        error: if code >= 400 { error } else { None },
     });
 }
 
@@ -759,7 +770,15 @@ fn respond_with_search(
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
 ) -> Response {
-    record_response(state, parts, code, authed, root, path, bytes, search);
+    let error = if code >= 400 {
+        serde_json::to_value(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|raw| super::audit::sanitize_audit_error(&raw))
+    } else {
+        None
+    };
+    record_response(state, parts, code, authed, root, path, bytes, search, error);
     let mut response = json_resp(code, &body);
     if state.agent {
         response.headers_mut().insert(
@@ -811,6 +830,7 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state.as_agent());
     let approval = remote_approval_api::router(state.clone());
     Router::new()
+        .route("/", get(root_status))
         .route("/api/health", get(health))
         .route("/api/list", get(list))
         .route("/api/read", get(read))
@@ -849,6 +869,53 @@ pub async fn serve_listener(
 }
 
 // ---------- GET ----------
+
+/// 根路径最小连通状态响应：供 Muse 安全卡片等客户端在提交凭证前探测服务可达性，
+/// 仅返回无敏感字段的极简状态（不暴露版本号、目录或令牌信息），且受未鉴权限流约束。
+async fn root_status(State(s): State<ApiState>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    blocking_response(s.inner.control_jobs.clone(), move || {
+        root_status_sync(s, parts)
+    })
+    .await
+}
+
+fn root_status_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
+    if !allow_unauth(&s, &client_of(&parts)) {
+        s.hit(false);
+        let mut response = respond(
+            &s,
+            &parts,
+            429,
+            json!({"error": "rate limit exceeded"}),
+            false,
+            None,
+            None,
+            None,
+        );
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
+    s.hit_public();
+    let mut response = respond(
+        &s,
+        &parts,
+        200,
+        json!({"ok": true}),
+        false,
+        None,
+        None,
+        None,
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 
 async fn health(State(s): State<ApiState>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
@@ -1750,6 +1817,7 @@ fn read_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
                 Some(&root_name),
                 Some(&rel),
                 Some(bytes_read),
+                None,
                 None,
             );
             return Response::builder()
@@ -3067,6 +3135,99 @@ mod tests {
         e.state.set_legacy_api_enabled(true);
         let (code, _, _) = call(&e.app, "GET", "/api/health", Some(&e.token), "").await;
         assert_eq!(code, 200);
+    }
+
+    #[tokio::test]
+    async fn root_status_returns_minimal_non_sensitive_ok_and_enforces_rate_limit() {
+        let mut opts = default_opts();
+        opts.rate_limit = 3;
+        let e = setup(false, opts);
+        e.state.set_legacy_api_enabled(false);
+
+        // 1. 默认关闭旧版 /api 时，无鉴权 GET / 返回 200 极简状态，且不泄露版本、路径或令牌信息。
+        let res = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"ok": true}));
+        assert!(body.get("version").is_none());
+        assert!(body.get("roots").is_none());
+
+        // 2. HEAD / 同样返回 200 与空响应体（带 no-store），且即使携带任意 Authorization 头也不泄露校验结果。
+        let head = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/")
+                    .header(header::AUTHORIZATION, "Bearer not-a-real-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let head_bytes = axum::body::to_bytes(head.into_body(), 4096).await.unwrap();
+        assert!(head_bytes.is_empty());
+
+        // 3. 非 GET/HEAD 方法（如 POST /）仍走未找到/不允许回退，保持既有封闭面。
+        let (post_code, post_body, _) = call(&e.app, "POST", "/", None, "{}").await;
+        assert_eq!(post_code, 404);
+        assert_eq!(post_body["error"], "not found");
+
+        // 4. 达到未鉴权限流上限后，GET / 返回 429 并附带 no-store，防止匿名探测绕过限流。
+        let limited = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            limited
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 5. 统计保持一致：2 次 200 公开探测不计入文件活动，也不误记为鉴权失败。
+        let stats = e.state.stats_snapshot();
+        assert_eq!(stats["total"], 4);
+        assert_eq!(stats["completed"], 4);
+        assert_eq!(stats["authed"], 0);
+        assert_eq!(stats["auth_failures"], 2);
+        assert_eq!(stats["file_activity"]["total"], 0);
     }
 
     #[tokio::test]
@@ -5273,6 +5434,7 @@ mod tests {
             token_id: Some(tok_a.token.id.clone()),
             token_name: Some("diag-a".into()),
             actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
         });
         // Synthetic /internal/timed-grant record (must NEVER appear)
         e.state.audit().record(&AuditEntry {
@@ -5290,6 +5452,7 @@ mod tests {
             token_id: Some(tok_a.token.id.clone()),
             token_name: Some("diag-a".into()),
             actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
         });
         // Synthetic exec record for tok_a with remote_web actor (actor device id/label must be stripped!)
         e.state.audit().record(&AuditEntry {
@@ -5307,6 +5470,7 @@ mod tests {
             token_id: Some(tok_a.token.id.clone()),
             token_name: Some("diag-a".into()),
             actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
         });
 
         // 4. Runtime logs: untagged admin/device entries vs whitelisted diagnostic categories
@@ -5359,6 +5523,20 @@ mod tests {
         assert!(dumped.contains("[path]"));
         assert!(dumped.contains("\"actor_kind\":\"remote_web\""));
         assert!(dumped.contains("搜索索引已清除"));
+        let read_404 = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "audit" && item["code"] == 404)
+            .expect("404 audit entry present");
+        assert_eq!(read_404["error"].as_str(), Some("not a file"));
+        let exec_200 = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "audit" && item["code"] == 200)
+            .expect("200 audit entry present");
+        assert!(exec_200.get("error").is_none());
 
         // 6. Query filters: errors_only, kind, invalid params
         let (code, err_only, _) = call(

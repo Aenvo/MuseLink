@@ -39,8 +39,8 @@ pub fn authorize(_credential: CredentialClass, _tool: &str) -> Result<(), String
     Err(crate::profile::msg(
         "Agent/MCP 能力尚未启用",
         "Agent/MCP capabilities are not enabled yet",
-        "Agent/MCP capabilities are not enabled yet",
-        "Agent/MCP capabilities are not enabled yet",
+        "Agent/MCP 機能はまだ有効になっていません",
+        "Agent/MCP 기능이 아직 활성화되지 않았습니다",
     ))
 }
 #[cfg(test)]

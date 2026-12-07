@@ -7,11 +7,34 @@
 ## [Unreleased]
 
 ### 新機能
+- **Rust バックエンド全体の 4 言語ローカライズと回帰防止ガードを導入**（[#35](https://github.com/Aenvo/MuseLink/pull/35)・[#36](https://github.com/Aenvo/MuseLink/pull/36)・[#37](https://github.com/Aenvo/MuseLink/pull/37)・[#38](https://github.com/Aenvo/MuseLink/pull/38) · [@andyvandaric](https://github.com/andyvandaric)）：バックエンドのすべてのエラー文言・状態メモ・実行ログがアプリの言語設定（簡体字中国語・英語・日本語・韓国語）に完全追従するようになり、非中国語環境でのハードコードされた中国語出力を解消しました。
+  - `profile.rs` に `CURRENT_LANGUAGE`・`msg`/`msgf`/`msg_for`/`msgf_for` および 2 つの静的ガードテスト（除外リスト空の `no_hardcoded_cjk_outside_localization_calls` と、日韓スロットへの英語プレースホルダー混入を防ぐ `no_english_placeholders_in_ja_ko_slots`）を追加し、テストビルドでは `#[cfg(test)] thread_local!` によるスレッド分離で並列テスト間の競合を解消しました。
+  - 全 24 個の本番バックエンドソースファイル（`v0.5.4` で追加された `core/everything.rs` の縮退ログおよび `tunnel.rs` のポート自動リロケーションエラーを含む）の日本語・韓国語訳を漏れなく補完しました。
+
+### 不具合修正・改善
+- **Muse セキュリティカード登録時にルート `GET /` が 404 を返して接続に失敗する不具合を修正**（[#41](https://github.com/Aenvo/MuseLink/issues/41) · [@KenNakanaka](https://github.com/KenNakanaka) 報告）：公開 URL のルートパス `/` に機密情報を含まない最小限の稼働応答を追加し、セキュリティカードの疎通確認を通過して `/agent/v1` のトークン検証へ進めるようにしました。
+  - `core/api.rs` のルートルーターへ `GET /`（Axum により `HEAD /` も自動対応）を追加し、旧 `/api/*` の有効・無効にかかわらず `Cache-Control: no-store` 付きで `200 {"ok":true}` を返却します。バージョン・パス・トークン状態は一切露出せず、`allow_unauth` のレート制限（超過時 `429`）を維持し、`POST /` や未定義パスは引き続き `404` とします。
+  - 公開疎通チェックは `Stats::hit_public` で計測して認証失敗数やファイル活動統計を汚染しないようにし、単体テストと実 TCP ループバック契約テスト（`tests/tcp_contract.rs`）を追加しました。
+
+## [v0.5.4] - 2026-12-06
+
+### 新機能
+- **Tailscale HTTPS ポート競合時の自動リロケーションに対応**（[#34](https://github.com/Aenvo/MuseLink/pull/34) · [@andyvandaric](https://github.com/andyvandaric)）：Tailscale Funnel / Serve 起動時に設定済み HTTPS ポートが他サービスで使用中の場合、空き候補ポートへ自動切替して継続稼働し、接続画面・初回ガイド・`/agent/v1/connection` で実稼働ポートと切替元ポートを表示します（保存済みポート設定は上書きしません）。
+  - Funnel は設定ポート優先後に `8443` / `443` / `10000` の順で探索し、Serve は設定ポートから最大 10 候補を昇順探索します（空き状態の明示的 `443` は維持し、フォールバック時は `443` を回避）。`POST /agent/v1/connection/switch-request` による本機確認済み切替では確認ポートを固定し、競合時は無断変更せずエラーを返します。
+  - `TunnelStatus` / `TunnelObservation` に実行時専用の `effective_https_port` と `relocated_from` を保持し（`desktop-state.json` は未変更）、`reconcile_tunnel` による定期監視でも維持したうえで UI から 4 言語バナーを 1 回だけ表示します。
 - **ローカル設定による `exec` 同時実行上限の調整に対応**（[#30](https://github.com/Aenvo/MuseLink/pull/30) · 関連 [#28](https://github.com/Aenvo/MuseLink/issues/28) · [@andyvandaric](https://github.com/andyvandaric)）：ハードコードされていた同時実行上限 4 をローカル `config.json` で設定可能な有界値（既定 8・範囲 1–32）へ変更し、短時間待機をファイル操作スロット外へ移すことで複数エージェント利用時の詰まりを解消しました。
   - `core/config.rs` の `BridgeConfig` に `exec_concurrency_limit` を追加（ローカル設定専用で `/agent/v1/*` やリモート承認からは変更不可、`1..=32` にクランプし無制限モードなし）。`core/exec_runtime.rs` は全トークン共通の上限管理と HTTP `429` 応答を維持します。
   - `agent_exec_submit` の `wait_ms` 待機を `file_jobs` 許可の外側へ移し、`ExecJobStatus::Running && wait_ms != Some(0)` の場合のみ実行するよう限定したため、`AwaitingApproval` は即座に `202` を返し `/read`・`/write`・`/list` を遅延させません。
 
 ### 不具合修正・改善
+- **Tailscale 初回接続ガイド・事前チェック・ステータス分類の改善**：`HTTPS Certificates` 無効時や Tailscale 未サインイン時に「ポートの競合 / ローカルポート競合」と誤表示される不具合を修正し、接続画面と初回ガイドで Tailscale のサインイン状態および `HTTPS Certificates` を事前に非同期検知して DNS 設定画面への直行ボタンと再検出を提供しました。また未検出ツール名（Tailscale / cloudflared）を明示し、ウィンドウ復帰時に依存関係を自動再検出するようにしました。
+  - `src/lib/connection-presentation.ts` と `src/App.tsx` で `!api_up && health === "Conflict"` の場合のみローカルポート競合とし、トンネル設定や前提不足は「接続の確認が必要」として `HTTPS Certificates` 関連エラーに `open_tool_setup("tailscale_dns")` ボタンを付与しました。
+  - `src-tauri/src/tunnel.rs`・`service.rs`・`lib.rs` にキャッシュ付き非同期コマンド `check_tailscale_preflight`（`tailscale status --json` の `BackendState` / `CertDomains` を解析）を追加し、Windows の `%ProgramFiles%\Tailscale\tailscale.exe` と `%ProgramFiles(x86)%` 探索を補完。`src/lib/use-bridge.ts` はツール未検出または事前チェック未完了時のウィンドウ復帰で自動再検出します。
+  - `src/pages/connection.tsx`・`src/components/setup-guide.tsx`・`src/components/connection-switch-dialog.tsx` および 4 言語 `README*.md` で `MagicDNS` / `HTTPS Certificates` ガイドと DNS 直行リンクを既定の Tailscale Funnel と初回ガイド手順 2 にも展開し、Muse クラウド PC を基準に Tailscale Serve と Funnel の使い分けを明確化しました。
+- **ログ・診断機能の P2 強化（監査エラー理由・赤黄リスク階層バッジ・環境スナップショット付きエクスポート・Everything 縮退診断ログ）**：失敗した監査ログと `GET /agent/v1/logs` に伏せ字済みのエラー要因を付与し、ログ画面で赤／黄バッジと実行ログ分類タグを表示、エクスポート出力には環境スナップショットと既定オンのローカルパス／ドメイン伏せ字スイッチを追加、さらに Windows Everything の起動・NTFS 失敗を静かに握りつぶさず記録するようにしました。
+  - `core/audit.rs` と `core/api.rs` で `AuditEntry` に任意の `error` フィールドを追加（`code >= 400` 時に伏せ字化・160 文字以内で記録し、`GET /agent/v1/logs`・一覧要約・詳細モーダルへ露出）。
+  - `src/pages/logs.tsx` で `Badge` の `danger`（`error` / `5xx` / `401` / `403`）・`warning`（`warning` / その他 `4xx`）を適用し、`info` と HTTP `2xx` を落ち着いた「正常」表示に統一、単一の分類タグと独立した「操作 → 詳細」列および詳細モーダル上部の構造化サマリー（種別・結果・発信元・エンドポイント・パス・サイズ・失敗理由）＋展開済み JSON 表示へ刷新。`src/components/log-export-dialog.tsx` と `src-tauri/src/lib.rs` で JSONL/CSV 先頭に環境スナップショット（バージョン・OS・アーキテクチャ・導入形態・トンネル・ポート・依存・インデックス状態）を付与し、ローカルパス・URL・`*.ts.net`・独自ドメイン・トンネル ID の伏せ字化切替に対応しました。
+  - `core/everything.rs` を `RuntimeLogCategory::Index`（60 秒重複抑制）へ接続し、作業ディレクトリ作成失敗・管理／NTFS インスタンスの起動失敗や異常終了・ボリューム検証未完了時に伏せ字済み OS エラーを記録します。
 - **ユーザーホームが Junction／シンボリックリンク環境で Agent トークンを保存できない不具合と初回起動時のログ書き込み失敗を修正**（[#40](https://github.com/Aenvo/MuseLink/issues/40) · [@applemoremore](https://github.com/applemoremore) 報告）：Windows の Directory Junction 移行済みプロファイルや Unix のシンボリックリンク配下でも Agent トークン保存・リモート承認設定・インデックスキャッシュ削除・ホーム配下の通常フォルダ許可およびデスクトップ検出が誤ブロックされないようにし、初回起動時にデータフォルダ未作成で `entity not found` になる不具合も解消しました。
   - `core/config.rs`・`profile.rs`・`service.rs`・`core/access_runtime.rs` で OS が返す基準ディレクトリ（`dirs::home_dir()`・`dirs::data_local_dir()`）のみを正規化（通常の Windows ドライブでは `\\?\` 接頭辞を除去）し、許可フォルダやデスクトップ検出でも先頭のホーム接頭辞のみを実パスへ置換します。`.muse-bridge` 自体・認証ファイル・ホーム配下のサブフォルダに置かれた Junction／シンボリックリンクは従来通り `reject_reparse_ancestors` とハンドル検証で厳格に拒否します。
   - `core/audit.rs` の `Audit::append` でファイルを開く前に親ディレクトリを作成（`storage::atomic_write` と同等）して Windows 初回起動時の `server.log` `entity not found` を解消し、Junction／シンボリックリンクおよび親ディレクトリ自動作成の単体テストを追加しました。

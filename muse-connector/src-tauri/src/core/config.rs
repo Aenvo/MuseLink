@@ -241,8 +241,8 @@ impl BridgeConfig {
             return Err(std::io::Error::other(crate::profile::msg(
                 "没有可用的目录白名单",
                 "No directory allowlist is available",
-                "No directory allowlist is available",
-                "No directory allowlist is available",
+                "利用可能なディレクトリ許可リストがありません",
+                "사용 가능한 디렉터리 허용 목록이 없습니다",
             )));
         }
         Ok(cfg)
@@ -275,8 +275,8 @@ impl BridgeConfig {
                 return Err(std::io::Error::other(crate::profile::msg(
                     "根目录必须是已存在的绝对目录",
                     "A root must be an existing absolute directory",
-                    "A root must be an existing absolute directory",
-                    "A root must be an existing absolute directory",
+                    "ルートディレクトリは実在する絶対パスである必要があります",
+                    "루트 디렉터리는 존재하는 절대 경로여야 합니다",
                 )));
             }
         }
@@ -308,7 +308,7 @@ fn expand_path(path: &Path) -> PathBuf {
         }
     }
     out.push_str(rest);
-    PathBuf::from(out)
+    normalize_host_home_prefix(PathBuf::from(out))
 }
 
 #[cfg(test)]

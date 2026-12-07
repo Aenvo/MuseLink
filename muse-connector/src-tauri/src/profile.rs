@@ -152,19 +152,43 @@ impl Language {
 /// so every backend surface composes in the same language the UI uses.
 /// Before any controller opens it defaults to English, matching
 /// Language::default.
+///
+/// Under `#[cfg(test)]`, each test thread gets its own isolated cell so
+/// parallel unit tests calling `set_current_language` or opening
+/// `ServiceController` instances never race on a process-global lock.
+#[cfg(not(test))]
 static CURRENT_LANGUAGE: std::sync::RwLock<Language> = std::sync::RwLock::new(Language::English);
 
+#[cfg(test)]
+thread_local! {
+    static CURRENT_LANGUAGE: std::cell::Cell<Language> =
+        const { std::cell::Cell::new(Language::English) };
+}
+
 pub fn current_language() -> Language {
-    *CURRENT_LANGUAGE.read().unwrap()
+    #[cfg(not(test))]
+    {
+        *CURRENT_LANGUAGE.read().unwrap_or_else(|e| e.into_inner())
+    }
+    #[cfg(test)]
+    {
+        CURRENT_LANGUAGE.with(std::cell::Cell::get)
+    }
 }
 
 pub fn set_current_language(language: Language) {
-    *CURRENT_LANGUAGE.write().unwrap() = language;
+    #[cfg(not(test))]
+    {
+        *CURRENT_LANGUAGE.write().unwrap_or_else(|e| e.into_inner()) = language;
+    }
+    #[cfg(test)]
+    {
+        CURRENT_LANGUAGE.with(|cell| cell.set(language));
+    }
 }
 
-/// Localized backend message in the current app language. Follows the
-/// Language::text quadruple convention; ja/ko may ride the English text
-/// until their translations land.
+/// Localized backend message in the current app language, following the
+/// `Language::text` four-locale (zh-CN / en / ja / ko) convention.
 pub fn msg(
     chinese: &'static str,
     english: &'static str,
@@ -457,8 +481,8 @@ impl RuntimeProfile {
             return Err(msg(
                 "调试版本不能操作生产 profile",
                 "A debug build cannot operate the production profile",
-                "A debug build cannot operate the production profile",
-                "A debug build cannot operate the production profile",
+                "デバッグビルドでは本番プロファイルを操作できません",
+                "디버그 빌드에서는 프로덕션 프로필을 조작할 수 없습니다",
             ));
         }
         let onboarding_qa = requested == Some("onboarding-qa");
@@ -471,8 +495,8 @@ impl RuntimeProfile {
             return Err(msg(
                 "未知运行 profile",
                 "Unknown runtime profile",
-                "Unknown runtime profile",
-                "Unknown runtime profile",
+                "不明な実行プロファイルです",
+                "알 수 없는 실행 프로필입니다",
             ));
         }
         let home = if development {
@@ -499,8 +523,8 @@ impl RuntimeProfile {
             return Err(msg(
                 "开发数据目录不能指向生产目录",
                 "The development data directory cannot point at the production directory",
-                "The development data directory cannot point at the production directory",
-                "The development data directory cannot point at the production directory",
+                "開発データディレクトリは本番ディレクトリを指せません",
+                "개발 데이터 디렉터리는 프로덕션 디렉터리를 가리킬 수 없습니다",
             ));
         }
         Ok(profile)
@@ -533,8 +557,8 @@ impl RuntimeProfile {
             Err(msg(
                 "开发模式使用模拟适配器，禁止修改生产任务、隧道与自启项",
                 "Development mode uses simulated adapters; changing production tasks, tunnels, and autostart entries is forbidden",
-                "Development mode uses simulated adapters; changing production tasks, tunnels, and autostart entries is forbidden",
-                "Development mode uses simulated adapters; changing production tasks, tunnels, and autostart entries is forbidden",
+                "開発モードは模擬アダプターを使用するため、本番のタスク・トンネル・自動起動の変更は禁止されています",
+                "개발 모드는 시뮬레이션 어댑터를 사용하므로 프로덕션 작업·터널·자동 실행 항목 변경이 금지됩니다",
             ))
         } else {
             Ok(())
@@ -548,8 +572,8 @@ impl RuntimeProfile {
             msg(
                 "开发数据目录不可用",
                 "The development data directory is unavailable",
-                "The development data directory is unavailable",
-                "The development data directory is unavailable",
+                "開発データディレクトリを利用できません",
+                "개발 데이터 디렉터리를 사용할 수 없습니다",
             )
         })?;
         for root in config.roots.values() {
@@ -557,16 +581,16 @@ impl RuntimeProfile {
                 msg(
                     "开发测试目录不存在",
                     "The development test directory does not exist",
-                    "The development test directory does not exist",
-                    "The development test directory does not exist",
+                    "開発テストディレクトリが存在しません",
+                    "개발 테스트 디렉터리가 존재하지 않습니다",
                 )
             })?;
             if !resolved.starts_with(&base) {
                 return Err(msg(
                     "开发模式只允许开放独立开发数据目录内的测试文件夹",
                     "Development mode may only share test folders inside the separate development data directory",
-                    "Development mode may only share test folders inside the separate development data directory",
-                    "Development mode may only share test folders inside the separate development data directory",
+                    "開発モードでは独立した開発データディレクトリ内のテストフォルダーのみ共有できます",
+                    "개발 모드에서는 별도의 개발 데이터 디렉터리 안에 있는 테스트 폴더만 공유할 수 있습니다",
                 ));
             }
         }
@@ -595,8 +619,8 @@ impl RuntimeProfile {
                     msg(
                         "桌面状态损坏，请先修复或恢复配置",
                         "The desktop state is corrupted; repair or restore the configuration first",
-                        "The desktop state is corrupted; repair or restore the configuration first",
-                        "The desktop state is corrupted; repair or restore the configuration first",
+                        "デスクトップ状態が破損しています。先に設定を修復または復元してください",
+                        "데스크톱 상태가 손상되었습니다. 먼저 구성을 복구하거나 복원하세요",
                     )
                 })?;
                 let legacy_api_explicit = value
@@ -606,16 +630,16 @@ impl RuntimeProfile {
                     msg(
                         "桌面状态损坏，请先修复或恢复配置",
                         "The desktop state is corrupted; repair or restore the configuration first",
-                        "The desktop state is corrupted; repair or restore the configuration first",
-                        "The desktop state is corrupted; repair or restore the configuration first",
+                        "デスクトップ状態が破損しています。先に設定を修復または復元してください",
+                        "데스크톱 상태가 손상되었습니다. 먼저 구성을 복구하거나 복원하세요",
                     )
                 })?;
                 if state.schema_version != 1 {
                     return Err(msg(
                         "桌面状态版本不受支持",
                         "The desktop state version is not supported",
-                        "The desktop state version is not supported",
-                        "The desktop state version is not supported",
+                        "未対応のデスクトップ状態バージョンです",
+                        "지원되지 않는 데스크톱 상태 버전입니다",
                     ));
                 }
                 // 当前只有结构预留，不能通过编辑 JSON 获得尚未实施的 Agent 权限。
@@ -626,8 +650,8 @@ impl RuntimeProfile {
                     return Err(msg(
                         "Agent 能力尚未启用，不能通过配置授予权限",
                         "Agent capabilities are not enabled yet; permissions cannot be granted through configuration",
-                        "Agent capabilities are not enabled yet; permissions cannot be granted through configuration",
-                        "Agent capabilities are not enabled yet; permissions cannot be granted through configuration",
+                        "Agent 機能がまだ有効ではないため、設定から権限を付与できません",
+                        "Agent 기능이 아직 활성화되지 않아 구성으로 권한을 부여할 수 없습니다",
                     ));
                 }
                 Ok((state, legacy_api_explicit))
@@ -638,8 +662,8 @@ impl RuntimeProfile {
             Err(_) => Err(msg(
                 "无法读取桌面状态",
                 "Could not read the desktop state",
-                "Could not read the desktop state",
-                "Could not read the desktop state",
+                "デスクトップ状態を読み取れませんでした",
+                "데스크톱 상태를 읽지 못했습니다",
             )),
         }
     }
@@ -664,8 +688,8 @@ impl RuntimeProfile {
             msg(
                 "保存桌面状态失败",
                 "Failed to save the desktop state",
-                "Failed to save the desktop state",
-                "Failed to save the desktop state",
+                "デスクトップ状態の保存に失敗しました",
+                "데스크톱 상태를 저장하지 못했습니다",
             )
         })
     }
@@ -675,8 +699,8 @@ impl RuntimeProfile {
             msg(
                 "无法保护凭证目录权限",
                 "Could not protect the credential directory permissions",
-                "Could not protect the credential directory permissions",
-                "Could not protect the credential directory permissions",
+                "認証情報ディレクトリの権限を保護できませんでした",
+                "자격 증명 디렉터리 권한을 보호하지 못했습니다",
             )
         })?;
         if !self.is_development() {
@@ -692,8 +716,8 @@ impl RuntimeProfile {
                 return Err(msg(
                     "验收目录必须位于独立开发数据目录内",
                     "The QA directory must be inside the separate development data directory",
-                    "The QA directory must be inside the separate development data directory",
-                    "The QA directory must be inside the separate development data directory",
+                    "検証ディレクトリは独立した開発データディレクトリ内にある必要があります",
+                    "검증 디렉터리는 별도의 개발 데이터 디렉터리 안에 있어야 합니다",
                 ));
             }
             match std::fs::OpenOptions::new()
@@ -725,8 +749,8 @@ impl RuntimeProfile {
                 msg(
                     "初始化开发令牌失败",
                     "Failed to initialize the development token",
-                    "Failed to initialize the development token",
-                    "Failed to initialize the development token",
+                    "開発用トークンの初期化に失敗しました",
+                    "개발용 토큰을 초기화하지 못했습니다",
                 )
             })?;
         }
@@ -806,6 +830,33 @@ mod tests {
         assert_eq!(current_language(), Language::Japanese);
         set_current_language(Language::English);
         assert_eq!(current_language(), Language::English);
+    }
+    #[test]
+    fn language_cell_is_isolated_across_test_threads() {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let langs = [
+            Language::Chinese,
+            Language::English,
+            Language::Japanese,
+            Language::Korean,
+        ];
+        let handles: Vec<_> = langs
+            .into_iter()
+            .map(|lang| {
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    set_current_language(lang);
+                    barrier.wait();
+                    for _ in 0..200 {
+                        assert_eq!(current_language(), lang);
+                        std::thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
     }
     /// Guard: no hardcoded CJK string may appear in production code
     /// outside a localization call (msg/msgf/msg_for/msgf_for/Language::text) — files still
@@ -914,6 +965,184 @@ mod tests {
         assert!(
             violations.is_empty(),
             "hardcoded CJK outside localization calls: {violations:?}"
+        );
+    }
+
+    /// Guard: every production `msg`/`msgf`/`msg_for`/`msgf_for` call must supply
+    /// real Japanese and Korean translations rather than repeating the English slot.
+    #[test]
+    fn no_english_placeholders_in_ja_ko_slots() {
+        fn parse_str_arg(raw: &str) -> Option<String> {
+            let s = raw.trim();
+            if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+                return Some(s[1..s.len() - 1].to_owned());
+            }
+            if let Some(rest) = s.strip_prefix('r') {
+                let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+                let after = &rest[hashes..];
+                let suffix = format!("\"{}", "#".repeat(hashes));
+                if after.starts_with('"') && after.ends_with(&suffix) && after.len() > suffix.len()
+                {
+                    return Some(after[1..after.len() - suffix.len()].to_owned());
+                }
+            }
+            None
+        }
+
+        fn split_top_level_args(inner: &str) -> Vec<&str> {
+            let bytes = inner.as_bytes();
+            let mut args = Vec::new();
+            let mut start = 0usize;
+            let mut depth = 0i32;
+            let mut in_str = false;
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if in_str {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        in_str = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                match bytes[i] {
+                    b'"' => in_str = true,
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b',' if depth == 0 => {
+                        args.push(inner[start..i].trim());
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let tail = inner[start..].trim();
+            if !tail.is_empty() {
+                args.push(tail);
+            }
+            args
+        }
+
+        fn scan(path: &std::path::Path, rel: &str, out: &mut Vec<String>) {
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                return;
+            };
+            let text = raw.replace("\r\n", "\n");
+            let mut prod = String::with_capacity(text.len());
+            let mut in_tests = false;
+            let mut depth = 0i32;
+            for (n, line) in text.lines().enumerate() {
+                if line.contains("mod tests {") || line.contains("mod updater_tests {") {
+                    in_tests = true;
+                }
+                if in_tests {
+                    depth += line.matches('{').count() as i32;
+                    depth -= line.matches('}').count() as i32;
+                    if depth <= 0 && n > 0 {
+                        in_tests = false;
+                    }
+                    prod.push('\n');
+                    continue;
+                }
+                prod.push_str(line);
+                prod.push('\n');
+            }
+            let bytes = prod.as_bytes();
+            for (needle, skip_first) in [
+                ("msg(", false),
+                ("msgf(", false),
+                ("msg_for(", true),
+                ("msgf_for(", true),
+            ] {
+                let mut at = 0usize;
+                while let Some(found) = prod[at..].find(needle) {
+                    let call_start = at + found;
+                    if call_start > 0 {
+                        let prev = bytes[call_start - 1];
+                        if prev.is_ascii_alphanumeric() || prev == b'_' {
+                            at = call_start + 1;
+                            continue;
+                        }
+                    }
+                    let open = call_start + needle.len() - 1;
+                    let mut d = 0i32;
+                    let mut in_str = false;
+                    let mut i = open;
+                    while i < bytes.len() {
+                        if in_str {
+                            if bytes[i] == b'\\' {
+                                i += 2;
+                                continue;
+                            }
+                            if bytes[i] == b'"' {
+                                in_str = false;
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        match bytes[i] {
+                            b'"' => in_str = true,
+                            b'(' => d += 1,
+                            b')' => {
+                                d -= 1;
+                                if d == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    let args = split_top_level_args(&prod[open + 1..i]);
+                    let offset = usize::from(skip_first);
+                    if args.len() >= offset + 4
+                        && let (Some(zh), Some(en), Some(ja), Some(ko)) = (
+                            parse_str_arg(args[offset]),
+                            parse_str_arg(args[offset + 1]),
+                            parse_str_arg(args[offset + 2]),
+                            parse_str_arg(args[offset + 3]),
+                        )
+                        && zh != en
+                        && (ja == en || ko == en)
+                    {
+                        let line_no =
+                            prod[..call_start].bytes().filter(|&b| b == b'\n').count() + 1;
+                        out.push(format!("{rel}:{line_no} ({en})"));
+                    }
+                    at = open + 1;
+                }
+            }
+        }
+
+        fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let rel = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    scan(&path, &rel, out);
+                }
+            }
+        }
+
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut violations = Vec::new();
+        walk(&src, &src, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "English placeholder found in ja/ko localization slots: {violations:?}"
         );
     }
 
