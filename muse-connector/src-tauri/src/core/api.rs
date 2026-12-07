@@ -131,6 +131,12 @@ pub struct Stats {
 }
 
 impl Stats {
+    fn hit_public(&self, record_time: bool) {
+        self.total.fetch_add(1, Ordering::Relaxed);
+        if record_time {
+            *self.last_request.lock().unwrap() = Some(now_iso());
+        }
+    }
     fn hit(&self, authed: bool, record_time: bool) {
         self.total.fetch_add(1, Ordering::Relaxed);
         if authed {
@@ -502,6 +508,9 @@ impl ApiState {
     fn hit(&self, authed: bool) {
         self.inner.stats.hit(authed, true);
     }
+    fn hit_public(&self) {
+        self.inner.stats.hit_public(true);
+    }
 }
 
 // ---------- 鉴权与限流 ----------
@@ -801,6 +810,7 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state.as_agent());
     let approval = remote_approval_api::router(state.clone());
     Router::new()
+        .route("/", get(root_status))
         .route("/api/health", get(health))
         .route("/api/list", get(list))
         .route("/api/read", get(read))
@@ -839,6 +849,53 @@ pub async fn serve_listener(
 }
 
 // ---------- GET ----------
+
+/// 根路径最小连通状态响应：供 Muse 安全卡片等客户端在提交凭证前探测服务可达性，
+/// 仅返回无敏感字段的极简状态（不暴露版本号、目录或令牌信息），且受未鉴权限流约束。
+async fn root_status(State(s): State<ApiState>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    blocking_response(s.inner.control_jobs.clone(), move || {
+        root_status_sync(s, parts)
+    })
+    .await
+}
+
+fn root_status_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
+    if !allow_unauth(&s, &client_of(&parts)) {
+        s.hit(false);
+        let mut response = respond(
+            &s,
+            &parts,
+            429,
+            json!({"error": "rate limit exceeded"}),
+            false,
+            None,
+            None,
+            None,
+        );
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
+    s.hit_public();
+    let mut response = respond(
+        &s,
+        &parts,
+        200,
+        json!({"ok": true}),
+        false,
+        None,
+        None,
+        None,
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 
 async fn health(State(s): State<ApiState>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
@@ -3058,6 +3115,99 @@ mod tests {
         e.state.set_legacy_api_enabled(true);
         let (code, _, _) = call(&e.app, "GET", "/api/health", Some(&e.token), "").await;
         assert_eq!(code, 200);
+    }
+
+    #[tokio::test]
+    async fn root_status_returns_minimal_non_sensitive_ok_and_enforces_rate_limit() {
+        let mut opts = default_opts();
+        opts.rate_limit = 3;
+        let e = setup(false, opts);
+        e.state.set_legacy_api_enabled(false);
+
+        // 1. 默认关闭旧版 /api 时，无鉴权 GET / 返回 200 极简状态，且不泄露版本、路径或令牌信息。
+        let res = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"ok": true}));
+        assert!(body.get("version").is_none());
+        assert!(body.get("roots").is_none());
+
+        // 2. HEAD / 同样返回 200 与空响应体（带 no-store），且即使携带任意 Authorization 头也不泄露校验结果。
+        let head = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/")
+                    .header(header::AUTHORIZATION, "Bearer not-a-real-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let head_bytes = axum::body::to_bytes(head.into_body(), 4096).await.unwrap();
+        assert!(head_bytes.is_empty());
+
+        // 3. 非 GET/HEAD 方法（如 POST /）仍走未找到/不允许回退，保持既有封闭面。
+        let (post_code, post_body, _) = call(&e.app, "POST", "/", None, "{}").await;
+        assert_eq!(post_code, 404);
+        assert_eq!(post_body["error"], "not found");
+
+        // 4. 达到未鉴权限流上限后，GET / 返回 429 并附带 no-store，防止匿名探测绕过限流。
+        let limited = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            limited
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 5. 统计保持一致：2 次 200 公开探测不计入文件活动，也不误记为鉴权失败。
+        let stats = e.state.stats_snapshot();
+        assert_eq!(stats["total"], 4);
+        assert_eq!(stats["completed"], 4);
+        assert_eq!(stats["authed"], 0);
+        assert_eq!(stats["auth_failures"], 2);
+        assert_eq!(stats["file_activity"]["total"], 0);
     }
 
     #[tokio::test]

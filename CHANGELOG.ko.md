@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 수정 및 개선
+- **Muse 보안 카드 토큰 등록 시 루트 `GET /`가 404를 반환해 연결에 실패하던 문제 수정**([#41](https://github.com/Aenvo/MuseLink/issues/41), [@KenNakanaka](https://github.com/KenNakanaka) 제보): 공개 주소 루트 경로 `/`에 민감 정보가 없는 최소 상태 응답을 추가해 보안 카드의 사전 연결 확인이 통과하고 `/agent/v1` 토큰 검증으로 정상 진행되도록 했습니다.
+  - `core/api.rs` 루트 라우터에 `GET /`(Axum이 `HEAD /`도 함께 처리)을 등록해 레거시 `/api/*` 활성화 여부와 무관하게 `Cache-Control: no-store`와 함께 `200 {"ok":true}`를 반환합니다. 버전·경로·토큰 상태는 노출하지 않으며 `allow_unauth` 속도 제한(초과 시 `429`)을 유지하고 `POST /` 및 미정의 경로는 기존대로 `404`를 반환합니다.
+  - 공개 상태 확인은 `Stats::hit_public`으로 별도 집계해 인증 실패 횟수나 파일 활동 통계를 오염시키지 않도록 했으며, 단위 테스트와 실제 TCP 루프백 계약 테스트(`tests/tcp_contract.rs`)를 추가했습니다.
+
 ## [v0.5.4] - 2026-12-06
 
 ### 추가됨

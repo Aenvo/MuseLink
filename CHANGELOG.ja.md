@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 不具合修正・改善
+- **Muse セキュリティカード登録時にルート `GET /` が 404 を返して接続に失敗する不具合を修正**（[#41](https://github.com/Aenvo/MuseLink/issues/41) · [@KenNakanaka](https://github.com/KenNakanaka) 報告）：公開 URL のルートパス `/` に機密情報を含まない最小限の稼働応答を追加し、セキュリティカードの疎通確認を通過して `/agent/v1` のトークン検証へ進めるようにしました。
+  - `core/api.rs` のルートルーターへ `GET /`（Axum により `HEAD /` も自動対応）を追加し、旧 `/api/*` の有効・無効にかかわらず `Cache-Control: no-store` 付きで `200 {"ok":true}` を返却します。バージョン・パス・トークン状態は一切露出せず、`allow_unauth` のレート制限（超過時 `429`）を維持し、`POST /` や未定義パスは引き続き `404` とします。
+  - 公開疎通チェックは `Stats::hit_public` で計測して認証失敗数やファイル活動統計を汚染しないようにし、単体テストと実 TCP ループバック契約テスト（`tests/tcp_contract.rs`）を追加しました。
+
 ## [v0.5.4] - 2026-12-06
 
 ### 新機能

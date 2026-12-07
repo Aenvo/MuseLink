@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 问题修复与体验优化
+- **修复 Muse 安全卡片提交令牌时根路径 `GET /` 返回 404 导致接入失败的问题**（[#41](https://github.com/Aenvo/MuseLink/issues/41)，感谢 [@KenNakanaka](https://github.com/KenNakanaka) 反馈）：为公网入口根路径 `/` 增加不含敏感信息的最小连通状态响应，使 Muse 安全卡片的前置连通检查能够通过并顺利进入 `/agent/v1` 令牌校验。
+  - 在 `core/api.rs` 的根路由挂载 `GET /`（Axum 同时支持 `HEAD /`），独立于旧版 `/api/*` 开关返回 `200 {"ok":true}` 与 `Cache-Control: no-store`，不暴露版本号、授权路径或令牌状态，且仍受 `allow_unauth` 未鉴权限流保护（超限返回 `429`）；`POST /` 与其余未定义路径仍回退至 `404`。
+  - 公开状态探测改由 `Stats::hit_public` 单独计数（不误记为鉴权失败，也不污染文件活动统计），并补充单元测试与真实 TCP 环回契约测试（`tests/tcp_contract.rs`）。
+
 ## [v0.5.4] - 2026-12-06
 
 ### 新增功能

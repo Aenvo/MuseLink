@@ -6,6 +6,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Fixed & Improved
+- **Fix Muse security card registration failure caused by `404` on root `GET /`** ([#41](https://github.com/Aenvo/MuseLink/issues/41), reported by [@KenNakanaka](https://github.com/KenNakanaka)): Added a minimal, non-sensitive status response at the root path `/` so Muse's security-card connectivity check succeeds and proceeds to token validation under `/agent/v1`.
+  - Mounted `GET /` (also answering `HEAD /` via Axum) on the root router in `core/api.rs`, returning `200 {"ok":true}` with `Cache-Control: no-store` regardless of the legacy `/api/*` toggle, revealing no version, paths, or token state while keeping `allow_unauth` rate limiting (`429` on abuse); `POST /` and unknown paths still fall back to `404`.
+  - Tracked public root checks via `Stats::hit_public` (avoiding false auth-failure increments or file-activity noise), covered by unit tests and a real TCP loopback contract test in `tests/tcp_contract.rs`.
+
 ## [v0.5.4] - 2026-12-06
 
 ### Added
