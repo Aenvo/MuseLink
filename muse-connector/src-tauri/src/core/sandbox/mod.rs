@@ -25,8 +25,18 @@ mod unix_process;
 #[cfg(windows)]
 mod windows;
 
-pub(crate) const DEFAULT_EXEC_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 64;
+pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 256;
+
+pub(crate) fn default_exec_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        windows::default_exec_memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        4 * 1024 * 1024 * 1024
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct JobLimits {

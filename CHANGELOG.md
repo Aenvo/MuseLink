@@ -11,6 +11,11 @@
   - 将 `core/sandbox` 拆分为统一抽象层与平台后端（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`），Linux 优先使用 `bubblewrap`（只读根文件系统、工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁定 `.git/hooks` 只读并 `--tmpfs` 遮蔽 `~/.muse-bridge` / `~/.ssh` 等敏感目录），在未装 `bwrap` 或非特权 userns 受限时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13），两者均不可用时严格 fail-closed 拒绝执行。
   - 在 `unix_process.rs` 通过独立进程组（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）回收整棵孙进程树，并在 `exec_policy.rs` 扩展 POSIX Shell（`sh`/`bash`/`zsh`）与 Unix 提权/系统管理、下载摇篮、混淆、递归强删及敏感路径风险规则；同步更新前端、远程审批台与接入说明四语文案。
 
+### 问题修复与体验优化
+- **修复 Windows 命令执行在重型内存场景（如 PyTorch / CUDA / 大型构建）下触发内存分配失败崩溃及崩溃弹窗阻塞任务的问题**（[#42](https://github.com/Aenvo/MuseLink/issues/42)，感谢 [@teddyztd](https://github.com/teddyztd) 反馈）：放宽并动态适配 Windows 沙箱 JobObject 内存提交与进程数上限，对显式批准的 `unsandboxed` 命令取消人为内存/进程数硬天花板，并为受控子进程继承静默错误模式，避免原生崩溃弹出系统对话框将任务挂死至超时。
+  - Windows 沙箱默认内存提交上限由硬编码 `2 GiB` 调整为按主机物理内存自动推导（`总物理内存 / 2`，钳位至 `4–16 GiB`），默认进程数上限由 `64` 提升至 `256`；本地 `config.json` 新增仅本机可读写的 `exec_memory_limit_mb` 可选字段（`0` 表示不设提交上限，正数钳位至 `512 MiB–256 GiB`）。
+  - 显式批准的 `unsandboxed` 命令改为仅保留 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`（确保取消、超时或退出时仍能清理整棵子进程树），不再施加 `JOB_OBJECT_LIMIT_JOB_MEMORY` 或 `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`；在 `core/sandbox/windows.rs` 启动受控子进程前启用 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`，防止原生访问违规弹窗阻塞作业。
+
 ## [v0.5.5] - 2026-12-07
 
 ### 新增功能

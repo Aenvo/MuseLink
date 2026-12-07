@@ -240,6 +240,7 @@ impl ServiceController {
         let config = loaded.unwrap_or_else(|_| BridgeConfig {
             port: profile.default_port(),
             exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
+            exec_memory_limit_mb: None,
             read_only: true,
             roots: Default::default(),
         });
@@ -249,6 +250,7 @@ impl ServiceController {
             audit: profile.home.join("audit.log"),
         };
         let exec_ceiling = config.exec_concurrency_limit();
+        let exec_memory_limit_mb = config.exec_memory_limit_mb;
         let (api, _) = ApiState::new(
             config,
             loaded_token.unwrap_or_else(|_| token::generate()),
@@ -271,6 +273,7 @@ impl ServiceController {
         }
         let exec = ExecRuntime::new(&profile.home, desktop.exec_enabled, access.clone());
         exec.set_exec_concurrency_limit(exec_ceiling);
+        exec.set_exec_memory_limit_mb(exec_memory_limit_mb);
         exec.attach_audit(Arc::new(ApiAuditSink(api.clone())));
         api.attach_exec(exec.clone());
         let (remote_approval, remote_approval_err) = RemoteApprovalRuntime::open(
@@ -943,9 +946,11 @@ impl ServiceController {
             && policy.mode == ScopeMode::Folders
             && policy.read == GrantScope::Folders
         {
+            let snapshot_cfg = self.api.config_snapshot();
             self.configure(BridgeConfig {
-                port: self.api.config_snapshot().port,
-                exec_concurrency_limit: self.api.config_snapshot().exec_concurrency_limit,
+                port: snapshot_cfg.port,
+                exec_concurrency_limit: snapshot_cfg.exec_concurrency_limit,
+                exec_memory_limit_mb: snapshot_cfg.exec_memory_limit_mb,
                 roots: policy.roots.clone(),
                 read_only: true,
             })
@@ -2012,6 +2017,7 @@ impl ServiceController {
             self.stop_locked(&mut runtime).await?;
         }
         let next_exec_limit = config.exec_concurrency_limit();
+        let next_exec_memory_limit_mb = config.exec_memory_limit_mb;
         if let Err(e) = self.api.update_config(config) {
             if resume {
                 let _ = self.start_locked(&mut runtime).await;
@@ -2019,6 +2025,8 @@ impl ServiceController {
             return Err(e);
         }
         self.exec.set_exec_concurrency_limit(next_exec_limit);
+        self.exec
+            .set_exec_memory_limit_mb(next_exec_memory_limit_mb);
         self.legacy_config_loaded.store(true, Ordering::Relaxed);
         if !self.initialized.load(Ordering::Relaxed) {
             if !self.profile.token_path().exists() {
@@ -2047,8 +2055,10 @@ impl ServiceController {
         if resume && let Err(e) = self.start_locked(&mut runtime).await {
             let _ = self.stop_locked(&mut runtime).await;
             let old_exec_limit = old.exec_concurrency_limit();
+            let old_exec_memory_limit_mb = old.exec_memory_limit_mb;
             if self.api.update_config(old).is_ok() {
                 self.exec.set_exec_concurrency_limit(old_exec_limit);
+                self.exec.set_exec_memory_limit_mb(old_exec_memory_limit_mb);
                 let _ = self.start_locked(&mut runtime).await;
             }
             return Err(msgf(
@@ -2299,9 +2309,11 @@ impl ServiceController {
                         "먼저 「파일 권한」에서 지정 폴더 권한을 저장하세요(구버전 /api는 지정 폴더만 지원합니다)",
                     ));
                 };
+                let snapshot_cfg = self.api.config_snapshot();
                 let mut config = BridgeConfig {
-                    port: self.api.config_snapshot().port,
-                    exec_concurrency_limit: self.api.config_snapshot().exec_concurrency_limit,
+                    port: snapshot_cfg.port,
+                    exec_concurrency_limit: snapshot_cfg.exec_concurrency_limit,
+                    exec_memory_limit_mb: snapshot_cfg.exec_memory_limit_mb,
                     roots: policy.roots.clone(),
                     read_only: true,
                 };

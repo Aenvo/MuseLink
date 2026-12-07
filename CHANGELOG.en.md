@@ -11,6 +11,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - Refactored `core/sandbox` into a shared abstraction with platform backends (`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`). On Linux, MuseLink prefers `bubblewrap` (read-only rootfs, writable workspace + isolated job temp dir only, `--unshare-pid --die-with-parent`, read-only `.git/hooks` lock, and `--tmpfs` masking of `~/.muse-bridge`, `~/.ssh`, etc.), falls back automatically to native kernel Landlock LSM (Kernel ≥ 5.13) when `bwrap` or unprivileged user namespaces are unavailable, and fails closed if neither is available.
   - Added POSIX process-group teardown (`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`) in `unix_process.rs`, extended `exec_policy.rs` with `sh`/`bash`/`zsh` modes and Unix privilege-escalation, service-mutation, download-cradle, obfuscation, destructive-delete, and sensitive-path rules, and updated the UI, remote approval console, and setup prompts across all four locales.
 
+### Fixed & Improved
+- **Fix Windows `exec` memory-limit crashes (e.g., PyTorch / CUDA / large builds) and crash-dialog hangs** ([#42](https://github.com/Aenvo/MuseLink/issues/42), reported by [@teddyztd](https://github.com/teddyztd)): Raised and dynamically scaled the Windows sandbox JobObject commit-memory and process limits, removed artificial memory/process caps for explicitly approved `unsandboxed` commands, and enabled `SEM_NOGPFAULTERRORBOX` inheritance so native child crashes exit immediately instead of stalling jobs behind modal Windows error dialogs.
+  - Replaced the hardcoded `2 GiB` Windows sandbox `JOB_OBJECT_LIMIT_JOB_MEMORY` cap with a host-RAM-scaled default (`total_phys / 2`, clamped to `4–16 GiB`), raised the default sandbox process limit from `64` to `256`, and added a local-only `exec_memory_limit_mb` setting in `config.json` (`0` disables the commit cap; positive values clamp to `512 MiB–256 GiB`).
+  - Explicitly approved `unsandboxed` jobs now attach only `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (preserving clean process-tree teardown on cancel/timeout/exit without imposing `JOB_MEMORY` or `ACTIVE_PROCESS` caps), and `core/sandbox/windows.rs` enables `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX` before spawning child processes.
+
 ## [v0.5.5] - 2026-12-07
 
 ### Added

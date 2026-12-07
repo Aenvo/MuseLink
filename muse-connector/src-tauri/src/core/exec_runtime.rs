@@ -530,6 +530,7 @@ pub(crate) struct ExecRuntime {
     enabled: RwLock<bool>,
     approval_ttl_secs: AtomicU64,
     exec_concurrency_limit: AtomicUsize,
+    exec_memory_limit_mb: RwLock<Option<u64>>,
     state: Mutex<State>,
     audit: OnceLock<AuditHandle>,
     notifier: OnceLock<Arc<dyn Fn(ApprovalEvent) + Send + Sync>>,
@@ -606,6 +607,7 @@ impl ExecRuntime {
             enabled: RwLock::new(initial_enabled),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
             exec_concurrency_limit: AtomicUsize::new(DEFAULT_EXEC_CONCURRENCY_LIMIT),
+            exec_memory_limit_mb: RwLock::new(None),
             state: Mutex::new(State::default()),
             audit: OnceLock::new(),
             notifier: OnceLock::new(),
@@ -637,6 +639,14 @@ impl ExecRuntime {
 
     pub(crate) fn exec_concurrency_limit(&self) -> usize {
         self.exec_concurrency_limit.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_exec_memory_limit_mb(&self, limit_mb: Option<u64>) {
+        *self.exec_memory_limit_mb.write().unwrap() = limit_mb;
+    }
+
+    pub(crate) fn exec_memory_limit_mb(&self) -> Option<u64> {
+        *self.exec_memory_limit_mb.read().unwrap()
     }
 
     pub(crate) fn subscribe_events(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -1852,6 +1862,7 @@ impl ExecRuntime {
         std::thread::spawn(move || {
             let started = Instant::now();
             let job_temp = runtime.temp_root.join(&job_id);
+            let memory_limit_mb = runtime.exec_memory_limit_mb();
             let outcome = run_process(
                 &runtime.access,
                 &runtime.home,
@@ -1859,6 +1870,7 @@ impl ExecRuntime {
                 &validated,
                 &workspace_dir,
                 &job_temp,
+                memory_limit_mb,
                 &cancel_flag,
                 Duration::from_secs(validated.timeout_sec),
             );
@@ -2005,11 +2017,13 @@ fn run_process(
     req: &ValidatedExec,
     workspace_dir: &Path,
     job_temp: &Path,
+    memory_limit_mb: Option<u64>,
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<ProcessOutcome, String> {
+    use super::config::BridgeConfig;
     use super::sandbox::{
-        DEFAULT_EXEC_MAX_PROCESSES, DEFAULT_EXEC_MEMORY_BYTES, ExecCommand, ExecSpec, JobLimits,
+        DEFAULT_EXEC_MAX_PROCESSES, ExecCommand, ExecSpec, JobLimits, default_exec_memory_bytes,
         spawn_exec,
     };
 
@@ -2068,6 +2082,19 @@ fn run_process(
         return Err("file access changed".into());
     }
     let write_workspace = !super::exec_policy::is_read_only_direct(req);
+    // 显式批准的 `unsandboxed` 任务不施加人为内存提交/进程数上限，仅保留 Windows JobObject 的
+    // `KILL_ON_JOB_CLOSE` / Unix 进程组以在取消、超时或退出时干净回收整棵子进程树。
+    let limits = if req.unsandboxed {
+        JobLimits::default()
+    } else {
+        JobLimits {
+            memory_bytes: BridgeConfig::resolve_exec_memory_limit_bytes(
+                memory_limit_mb,
+                default_exec_memory_bytes(),
+            ),
+            max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
+        }
+    };
     let (mut proc, display_cmd) = match spawn_exec(
         &ExecSpec {
             command,
@@ -2075,10 +2102,7 @@ fn run_process(
             temp_dir: job_temp.to_path_buf(),
             sandboxed: !req.unsandboxed,
             write_workspace,
-            limits: JobLimits {
-                memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
-                max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
-            },
+            limits,
             muse_home: Some(muse_home.to_path_buf()),
         },
         Some(cancel),

@@ -12,12 +12,22 @@ pub const DEFAULT_EXEC_CONCURRENCY_LIMIT: usize = 8;
 pub const MIN_EXEC_CONCURRENCY_LIMIT: usize = 1;
 pub const MAX_EXEC_CONCURRENCY_LIMIT: usize = 32;
 
+pub const MIN_EXEC_MEMORY_LIMIT_MB: u64 = 512;
+pub const MAX_EXEC_MEMORY_LIMIT_MB: u64 = 262_144;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BridgeConfig {
     #[serde(default = "default_port")]
     pub port: u16,
     #[serde(default = "default_exec_concurrency_limit")]
     pub exec_concurrency_limit: usize,
+    /// 可选的本机沙箱命令内存提交上限（MiB，仅限本地 `config.json` 配置）：
+    /// - 未配置（`None`）：按主机物理内存动态选择安全默认值（4–16 GiB）；
+    /// - `Some(0)`：沙箱内不施加 JobObject 内存提交上限（仍保留 `KILL_ON_JOB_CLOSE` 与进程数/超时限制）；
+    /// - `Some(mb)`：钳位至 `512 MiB ..= 256 GiB`。
+    /// 显式审批的 `unsandboxed` 命令不施加内存提交上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_memory_limit_mb: Option<u64>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -42,6 +52,7 @@ impl Default for BridgeConfig {
         Self {
             port: DEFAULT_PORT,
             exec_concurrency_limit: DEFAULT_EXEC_CONCURRENCY_LIMIT,
+            exec_memory_limit_mb: None,
             read_only: true,
             roots,
         }
@@ -218,6 +229,20 @@ impl BridgeConfig {
             .clamp(MIN_EXEC_CONCURRENCY_LIMIT, MAX_EXEC_CONCURRENCY_LIMIT)
     }
 
+    pub fn resolve_exec_memory_limit_bytes(
+        configured_mb: Option<u64>,
+        default_bytes: u64,
+    ) -> Option<u64> {
+        match configured_mb {
+            None => Some(default_bytes),
+            Some(0) => None,
+            Some(mb) => Some(
+                mb.clamp(MIN_EXEC_MEMORY_LIMIT_MB, MAX_EXEC_MEMORY_LIMIT_MB)
+                    .saturating_mul(1024 * 1024),
+            ),
+        }
+    }
+
     pub fn load() -> std::io::Result<Self> {
         Self::load_from(&config_path())
     }
@@ -314,6 +339,31 @@ fn expand_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_memory_limit_resolves_default_zero_and_clamped_values() {
+        let default_bytes = 8 * 1024 * 1024 * 1024u64;
+        assert_eq!(
+            BridgeConfig::resolve_exec_memory_limit_bytes(None, default_bytes),
+            Some(default_bytes)
+        );
+        assert_eq!(
+            BridgeConfig::resolve_exec_memory_limit_bytes(Some(0), default_bytes),
+            None
+        );
+        assert_eq!(
+            BridgeConfig::resolve_exec_memory_limit_bytes(Some(64), default_bytes),
+            Some(MIN_EXEC_MEMORY_LIMIT_MB * 1024 * 1024)
+        );
+        assert_eq!(
+            BridgeConfig::resolve_exec_memory_limit_bytes(Some(12_288), default_bytes),
+            Some(12_288 * 1024 * 1024)
+        );
+        assert_eq!(
+            BridgeConfig::resolve_exec_memory_limit_bytes(Some(999_999), default_bytes),
+            Some(MAX_EXEC_MEMORY_LIMIT_MB * 1024 * 1024)
+        );
+    }
 
     #[test]
     fn exec_concurrency_limit_defaults_to_eight_and_clamps() {

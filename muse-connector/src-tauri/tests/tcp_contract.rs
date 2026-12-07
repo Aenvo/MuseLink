@@ -46,6 +46,7 @@ async fn real_http_preserves_encoding_and_audits_wrong_methods() {
     let cfg = BridgeConfig {
         port: 0,
         exec_concurrency_limit: DEFAULT_EXEC_CONCURRENCY_LIMIT,
+        exec_memory_limit_mb: None,
         read_only: false,
         roots: [("r".into(), root.clone())].into(),
     };
@@ -123,6 +124,7 @@ async fn root_status_answers_get_and_head_over_tcp_without_opening_legacy_surfac
     let cfg = BridgeConfig {
         port: 0,
         exec_concurrency_limit: DEFAULT_EXEC_CONCURRENCY_LIMIT,
+        exec_memory_limit_mb: None,
         read_only: false,
         roots: [("r".into(), root.clone())].into(),
     };

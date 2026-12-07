@@ -744,6 +744,7 @@ mod tests {
         let config = BridgeConfig {
             port: 18790,
             exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
+            exec_memory_limit_mb: None,
             read_only: true,
             roots: BTreeMap::from([("selected".into(), PathBuf::from("selected"))]),
         };
