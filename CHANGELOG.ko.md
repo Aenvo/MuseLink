@@ -11,10 +11,12 @@
   - `core/sandbox`를 공용 추상화 계층과 플랫폼별 백엔드(`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`)로 분리했습니다. Linux에서는 `bubblewrap`을 우선 사용해(읽기 전용 루트 FS, 작업 공간·작업별 임시 디렉터리만 쓰기 허용, `--unshare-pid --die-with-parent`, `.git/hooks` 읽기 전용 잠금, `~/.muse-bridge`·`~/.ssh` 등 민감 디렉터리 `--tmpfs` 마스킹) `bwrap`이나 비특권 userns가 불가한 경우 네이티브 커널 Landlock LSM(Kernel ≥ 5.13)으로 자동 폴백하며, 둘 다 불가하면 fail-closed로 거부합니다.
   - `unix_process.rs`에 독립 프로세스 그룹 기반 하위 프로세스 트리 정리(`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`)를 구현하고, `exec_policy.rs`에 `sh`/`bash`/`zsh` 모드 및 Unix 권한 상승·시스템 서비스 변경·다운로드 즉시 실행·난독화·강제 삭제·민감 경로 규칙을 추가했으며, UI·원격 승인 콘솔·연결 안내 4개 언어 문구를 동기화했습니다.
 
+## [v0.5.6] - 2026-12-07
+
 ### 수정 및 개선
 - **Windows 명령 실행 시 PyTorch / CUDA / 대형 빌드 등 고메모리 작업의 크래시 및 오류 대화상자 멈춤 현상 수정**([#42](https://github.com/Aenvo/MuseLink/issues/42), [@teddyztd](https://github.com/teddyztd) 제보): Windows 샌드박스 JobObject의 메모리 커밋 및 프로세스 수 상한을 호스트 물리 메모리에 맞춰 동적으로 상향하고, 명시적으로 승인된 `unsandboxed` 명령에서는 인위적 메모리/프로세스 상한을 제거했으며, `SEM_NOGPFAULTERRORBOX` 상속으로 네이티브 크래시 시 시스템 오류 팝업이 작업을 시간 초과까지 막는 현상을 방지했습니다.
   - 하드코딩되어 있던 `2 GiB` `JOB_OBJECT_LIMIT_JOB_MEMORY` 상한을 호스트 물리 메모리의 50%(`4–16 GiB` 범위로 클램핑)로 변경하고 기본 프로세스 상한을 `64`에서 `256`으로 확대했으며, 로컬 `config.json`에 로컬 전용 `exec_memory_limit_mb` 옵션을 추가했습니다(`0`이면 커밋 상한 비활성화, 양수는 `512 MiB–256 GiB`로 클램핑).
-  - 명시적으로 승인된 `unsandboxed` 작업은 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`만 유지해 취소·시간 초과·종료 시 하위 프로세스 트리를 깔끔히 정리하면서 메모리/프로세스 상한을 적용하지 않도록 했으며, `core/sandbox/windows.rs`에서 자식 프로세스 실행 전 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`를 활성화했습니다.
+  - 명시적으로 승인된 `unsandboxed` 작업은 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`만 유지해 취소·시간 초과·종료 시 하위 프로세스 트리를 깔끔히 정리하면서 메모리/프로세스 상한을 적용하지 않도록 했으며, `core/sandbox.rs`에서 자식 프로세스 실행 전 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`를 활성화했습니다.
 
 ## [v0.5.5] - 2026-12-07
 
