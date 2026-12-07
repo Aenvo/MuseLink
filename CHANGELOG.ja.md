@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.5] - 2026-12-07
+
 ### 新機能
 - **Rust バックエンド全体の 4 言語ローカライズと回帰防止ガードを導入**（[#35](https://github.com/Aenvo/MuseLink/pull/35)・[#36](https://github.com/Aenvo/MuseLink/pull/36)・[#37](https://github.com/Aenvo/MuseLink/pull/37)・[#38](https://github.com/Aenvo/MuseLink/pull/38) · [@andyvandaric](https://github.com/andyvandaric)）：バックエンドのすべてのエラー文言・状態メモ・実行ログがアプリの言語設定（簡体字中国語・英語・日本語・韓国語）に完全追従するようになり、非中国語環境でのハードコードされた中国語出力を解消しました。
   - `profile.rs` に `CURRENT_LANGUAGE`・`msg`/`msgf`/`msg_for`/`msgf_for` および 2 つの静的ガードテスト（除外リスト空の `no_hardcoded_cjk_outside_localization_calls` と、日韓スロットへの英語プレースホルダー混入を防ぐ `no_english_placeholders_in_ja_ko_slots`）を追加し、テストビルドでは `#[cfg(test)] thread_local!` によるスレッド分離で並列テスト間の競合を解消しました。

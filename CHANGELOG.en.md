@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+## [v0.5.5] - 2026-12-07
+
 ### Added
 - **Full four-locale Rust backend localization & regression guards** ([#35](https://github.com/Aenvo/MuseLink/pull/35), [#36](https://github.com/Aenvo/MuseLink/pull/36), [#37](https://github.com/Aenvo/MuseLink/pull/37), [#38](https://github.com/Aenvo/MuseLink/pull/38) by [@andyvandaric](https://github.com/andyvandaric)): All backend errors, status notes, and runtime logs now follow the app language across Simplified Chinese, English, Japanese, and Korean, eliminating hardcoded Chinese backend strings in non-Chinese UI sessions.
   - Added `CURRENT_LANGUAGE`, `msg`/`msgf`/`msg_for`/`msgf_for`, and two static guard tests in `profile.rs`: `no_hardcoded_cjk_outside_localization_calls` (with an empty exemption list) and `no_english_placeholders_in_ja_ko_slots` (preventing English placeholders in Japanese/Korean slots); test builds isolate `CURRENT_LANGUAGE` per thread via `#[cfg(test)] thread_local!` to eliminate cross-test concurrency races.

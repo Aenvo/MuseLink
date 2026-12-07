@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.5] - 2026-12-07
+
 ### 新增功能
 - **Rust 后端全量四语本地化与防回归门禁**（[#35](https://github.com/Aenvo/MuseLink/pull/35)、[#36](https://github.com/Aenvo/MuseLink/pull/36)、[#37](https://github.com/Aenvo/MuseLink/pull/37)、[#38](https://github.com/Aenvo/MuseLink/pull/38)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：后端全部错误提示、状态说明与运行日志现跟随应用界面语言在简体中文、英文、日文、韩文间完整切换，彻底消除非中文界面下的后端中文硬编码。
   - 在 `profile.rs` 引入 `CURRENT_LANGUAGE`、`msg`/`msgf`/`msg_for`/`msgf_for` 与两项静态守卫单测：`no_hardcoded_cjk_outside_localization_calls`（豁免列表归零）与 `no_english_placeholders_in_ja_ko_slots`（禁止日韩槽位残留英文占位）；测试构建下改用 `#[cfg(test)] thread_local!` 隔离各测试线程语言，消除并发单测串扰。
