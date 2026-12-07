@@ -147,6 +147,7 @@
         awaiting_approval: "待审批",
         running: "运行中",
         completed: "成功",
+        exited_nonzero: "异常退出",
         failed: "失败",
         denied: "已拒绝",
         timed_out: "超时",
@@ -299,6 +300,7 @@
         awaiting_approval: "Pending",
         running: "Running",
         completed: "Success",
+        exited_nonzero: "Exited",
         failed: "Failed",
         denied: "Denied",
         timed_out: "Timed out",
@@ -451,6 +453,7 @@
         awaiting_approval: "承認待ち",
         running: "実行中",
         completed: "成功",
+        exited_nonzero: "異常終了",
         failed: "失敗",
         denied: "拒否",
         timed_out: "タイムアウト",
@@ -603,6 +606,7 @@
         awaiting_approval: "승인 대기",
         running: "실행 중",
         completed: "성공",
+        exited_nonzero: "비정상 종료",
         failed: "실패",
         denied: "거부됨",
         timed_out: "시간 초과",
@@ -1395,14 +1399,18 @@
       title.textContent = item.token_label;
 
       const pill = document.createElement("span");
-      const ok = item.status === "completed";
+      const nonzeroExit =
+        item.status === "completed" && item.exit_code != null && item.exit_code !== 0;
+      const ok = item.status === "completed" && !nonzeroExit;
       const bad =
+        nonzeroExit ||
         item.status === "failed" ||
         item.status === "denied" ||
         item.status === "timed_out" ||
         item.status === "expired";
       pill.className = `pill ${ok ? "pill-ok" : bad ? "pill-danger" : "pill-warn"}`;
-      const stText = (d.statuses && d.statuses[item.status]) || item.status;
+      const stKey = nonzeroExit ? "exited_nonzero" : item.status;
+      const stText = (d.statuses && d.statuses[stKey]) || item.status;
       pill.textContent = item.exit_code != null ? `${stText} (${item.exit_code})` : stText;
       head.append(title, pill);
 
