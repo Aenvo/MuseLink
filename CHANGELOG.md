@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.6] - 2026-12-07
+
 ### 问题修复与体验优化
 - **修复 Windows 命令执行在重型内存场景（如 PyTorch / CUDA / 大型构建）下触发内存分配失败崩溃及崩溃弹窗阻塞任务的问题**（[#42](https://github.com/Aenvo/MuseLink/issues/42)，感谢 [@teddyztd](https://github.com/teddyztd) 反馈）：放宽并动态适配 Windows 沙箱 JobObject 内存提交与进程数上限，对显式批准的 `unsandboxed` 命令取消人为内存/进程数硬天花板，并为受控子进程继承静默错误模式，避免原生崩溃弹出系统对话框将任务挂死至超时。
   - Windows 沙箱默认内存提交上限由硬编码 `2 GiB` 调整为按主机物理内存自动推导（`总物理内存 / 2`，钳位至 `4–16 GiB`），默认进程数上限由 `64` 提升至 `256`；本地 `config.json` 新增仅本机可读写的 `exec_memory_limit_mb` 可选字段（`0` 表示不设提交上限，正数钳位至 `512 MiB–256 GiB`）。

@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.6] - 2026-12-07
+
 ### 수정 및 개선
 - **Windows 명령 실행 시 PyTorch / CUDA / 대형 빌드 등 고메모리 작업의 크래시 및 오류 대화상자 멈춤 현상 수정**([#42](https://github.com/Aenvo/MuseLink/issues/42), [@teddyztd](https://github.com/teddyztd) 제보): Windows 샌드박스 JobObject의 메모리 커밋 및 프로세스 수 상한을 호스트 물리 메모리에 맞춰 동적으로 상향하고, 명시적으로 승인된 `unsandboxed` 명령에서는 인위적 메모리/프로세스 상한을 제거했으며, `SEM_NOGPFAULTERRORBOX` 상속으로 네이티브 크래시 시 시스템 오류 팝업이 작업을 시간 초과까지 막는 현상을 방지했습니다.
   - 하드코딩되어 있던 `2 GiB` `JOB_OBJECT_LIMIT_JOB_MEMORY` 상한을 호스트 물리 메모리의 50%(`4–16 GiB` 범위로 클램핑)로 변경하고 기본 프로세스 상한을 `64`에서 `256`으로 확대했으며, 로컬 `config.json`에 로컬 전용 `exec_memory_limit_mb` 옵션을 추가했습니다(`0`이면 커밋 상한 비활성화, 양수는 `512 MiB–256 GiB`로 클램핑).

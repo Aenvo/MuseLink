@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.5.6] - 2026-12-07
+
 ### 不具合修正・改善
 - **Windows のコマンド実行で PyTorch / CUDA / 大規模ビルド等がメモリ上限によりクラッシュする問題とクラッシュダイアログによるハングを修正**（[#42](https://github.com/Aenvo/MuseLink/issues/42) · [@teddyztd](https://github.com/teddyztd) 報告）：Windows サンドボックスの JobObject メモリ・プロセス数上限を物理メモリ連動へ引き上げ、明示承認された `unsandboxed` コマンドでは人為的な上限を撤廃し、`SEM_NOGPFAULTERRORBOX` 継承によりクラッシュ時のモーダルダイアログ待機を防止しました。
   - ハードコードされていた `2 GiB` の `JOB_OBJECT_LIMIT_JOB_MEMORY` をホスト物理メモリの 50%（`4–16 GiB` にクランプ）へ変更し、既定のプロセス上限を `64` から `256` へ拡大。ローカル `config.json` にローカル専用の `exec_memory_limit_mb` を追加しました（`0` でコミット上限無効、正値は `512 MiB–256 GiB` にクランプ）。
