@@ -1,6 +1,6 @@
 import { useLanguage, type Translate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ExternalLink, RefreshCw, Save } from "lucide-react";
+import { AlertTriangle, Check, Clipboard, ExternalLink, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -91,6 +91,11 @@ export default function Connection({
   const [authorized, setAuthorized] = useState(false);
   const [routed, setRouted] = useState(false);
   const [refreshingTools, setRefreshingTools] = useState(false);
+  const [renameCopied, setRenameCopied] = useState(false);
+  const renameCopyTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (renameCopyTimer.current !== null) window.clearTimeout(renameCopyTimer.current);
+  }, []);
   useEffect(() => {
     const before = previous.current;
     previous.current = current;
@@ -245,8 +250,19 @@ export default function Connection({
               ) : null}
               <div className="flex flex-wrap gap-2">
                 <Button type="button" size="sm" disabled={!deviceName.copyRename} onClick={() => void deviceName.copyRename?.().then(ok => {
-                  if (ok) toast.success(t("改名说明已复制，请粘贴给 Muse。"));
-                })}>{t("复制改名说明")}</Button>
+                  if (ok) {
+                    if (renameCopyTimer.current !== null) window.clearTimeout(renameCopyTimer.current);
+                    setRenameCopied(true);
+                    renameCopyTimer.current = window.setTimeout(() => {
+                      renameCopyTimer.current = null;
+                      setRenameCopied(false);
+                    }, 2000);
+                    toast.success(t("改名说明已复制，请粘贴给 Muse。"));
+                  }
+                })}>
+                  {renameCopied ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
+                  {renameCopied ? t("说明已复制") : t("复制改名说明")}
+                </Button>
                 <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void deviceName.confirmUpdate()}>{t("我已在 Muse 更新")}</Button>
               </div>
             </div>

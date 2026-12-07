@@ -56,6 +56,10 @@ export default function SetupGuide({
   const [verification, setVerification] = useState<SetupVerification | null>(() => readSetupVerification(verificationKey));
   const [selectedAlias, setSelectedAlias] = useState<string | null>(verification?.alias ?? null);
   const [copied, setCopied] = useState<{ text: string; scope: string | null; ok: boolean } | null>(null);
+  const [instructionCopiedFlash, setInstructionCopiedFlash] = useState(false);
+  const [tokenCopiedFlash, setTokenCopiedFlash] = useState(false);
+  const instructionCopyTimer = useRef<number | null>(null);
+  const tokenCopyTimer = useRef<number | null>(null);
   const [actionError, setActionError] = useState<{ step: number; message: string } | null>(null);
   const [credentialError, setCredentialError] = useState<{ scope: string | null; message: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -110,7 +114,19 @@ export default function SetupGuide({
     )
     : null;
 
-  useEffect(() => setCopied(null), [deviceName.saved]);
+  useEffect(() => {
+    setCopied(null);
+    setInstructionCopiedFlash(false);
+  }, [deviceName.saved]);
+
+  useEffect(() => {
+    setTokenCopiedFlash(false);
+  }, [primaryToken?.id]);
+
+  useEffect(() => () => {
+    if (instructionCopyTimer.current !== null) window.clearTimeout(instructionCopyTimer.current);
+    if (tokenCopyTimer.current !== null) window.clearTimeout(tokenCopyTimer.current);
+  }, []);
 
   useEffect(() => {
     if (verification && !saved) {
@@ -197,9 +213,21 @@ export default function SetupGuide({
     try {
       await navigator.clipboard.writeText(instructions);
       setCopied({ text: instructions, scope, ok: true });
+      if (tokenCopyTimer.current !== null) {
+        window.clearTimeout(tokenCopyTimer.current);
+        tokenCopyTimer.current = null;
+      }
+      setTokenCopiedFlash(false);
+      if (instructionCopyTimer.current !== null) window.clearTimeout(instructionCopyTimer.current);
+      setInstructionCopiedFlash(true);
+      instructionCopyTimer.current = window.setTimeout(() => {
+        instructionCopyTimer.current = null;
+        setInstructionCopiedFlash(false);
+      }, 2000);
       toast.success(t("说明已复制，可以发给 Muse。"));
     } catch {
       setCopied({ text: instructions, scope, ok: false });
+      setInstructionCopiedFlash(false);
       toast.error(t("复制失败，请手动选中复制。"));
     }
   };
@@ -272,7 +300,21 @@ export default function SetupGuide({
         t("令牌已复制，请粘贴到 Muse 安全卡片"),
         false,
       );
-    if (!result.ok) setCredentialError({ scope, message: result.error });
+    if (result.ok) {
+      if (instructionCopyTimer.current !== null) {
+        window.clearTimeout(instructionCopyTimer.current);
+        instructionCopyTimer.current = null;
+      }
+      setInstructionCopiedFlash(false);
+      if (tokenCopyTimer.current !== null) window.clearTimeout(tokenCopyTimer.current);
+      setTokenCopiedFlash(true);
+      tokenCopyTimer.current = window.setTimeout(() => {
+        tokenCopyTimer.current = null;
+        setTokenCopiedFlash(false);
+      }, 2000);
+    } else {
+      setCredentialError({ scope, message: result.error });
+    }
   };
   const next = (read: boolean) => {
     if (!address || !scope || busy || (read ? !handedOff : !publicReady || !instructions)) return;
@@ -406,13 +448,13 @@ export default function SetupGuide({
           disabled={busy || !instructions}
           onClick={() => void copyInstructions()}
         >
-          {copyState?.ok ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
-          {copyState?.ok ? t("说明已复制") : showCredentialActions ? t("重新复制说明") : t("复制接入说明")}
+          {copyState?.ok && instructionCopiedFlash ? <Check data-icon="inline-start" /> : <Clipboard data-icon="inline-start" />}
+          {copyState?.ok && instructionCopiedFlash ? t("说明已复制") : showCredentialActions ? t("重新复制说明") : t("复制接入说明")}
         </Button>
         {canCopyToken ? (
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void copyToken()}>
-            <Copy data-icon="inline-start" />
-            {t("复制专用令牌")}
+            {tokenCopiedFlash ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+            {tokenCopiedFlash ? t("令牌已复制") : t("复制专用令牌")}
           </Button>
         ) : primaryToken ? (
           <Button size="sm" variant="outline" disabled={busy} onClick={rotateGuideToken}>

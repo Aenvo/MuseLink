@@ -168,6 +168,8 @@ export default function AgentConnection({
   const { language, t, diagnostic } = useLanguage();
   const [clipboard, setClipboard] = useState<{ tokenId: string; instructions: string; copied: boolean } | null>(null);
   const copyResetTimer = useRef<number | null>(null);
+  const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
+  const tokenCopyResetTimer = useRef<number | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<RevealState | null>(null);
@@ -189,12 +191,38 @@ export default function AgentConnection({
   const execEnabled = !!snapshot.desktop.exec_enabled;
   const openFolderTip = isMacOS() ? t("点击在访达中打开") : t("点击在文件管理器中打开");
 
-  const clearCopiedFeedback = () => {
+  const clearInstructionCopiedFeedback = () => {
     if (copyResetTimer.current !== null) {
       window.clearTimeout(copyResetTimer.current);
       copyResetTimer.current = null;
     }
     setClipboard((prev) => (prev?.copied ? null : prev));
+  };
+
+  const clearTokenCopiedFeedback = () => {
+    if (tokenCopyResetTimer.current !== null) {
+      window.clearTimeout(tokenCopyResetTimer.current);
+      tokenCopyResetTimer.current = null;
+    }
+    setCopiedTokenId(null);
+  };
+
+  const clearCopiedFeedback = () => {
+    clearInstructionCopiedFeedback();
+    clearTokenCopiedFeedback();
+  };
+
+  const markTokenCopied = (tokenId: string) => {
+    clearInstructionCopiedFeedback();
+    if (tokenCopyResetTimer.current !== null) {
+      window.clearTimeout(tokenCopyResetTimer.current);
+      tokenCopyResetTimer.current = null;
+    }
+    setCopiedTokenId(tokenId);
+    tokenCopyResetTimer.current = window.setTimeout(() => {
+      tokenCopyResetTimer.current = null;
+      setCopiedTokenId((prev) => (prev === tokenId ? null : prev));
+    }, 2000);
   };
 
   useEffect(() => {
@@ -208,6 +236,9 @@ export default function AgentConnection({
   useEffect(() => () => {
     if (copyResetTimer.current !== null) {
       window.clearTimeout(copyResetTimer.current);
+    }
+    if (tokenCopyResetTimer.current !== null) {
+      window.clearTimeout(tokenCopyResetTimer.current);
     }
   }, []);
 
@@ -288,6 +319,7 @@ export default function AgentConnection({
     }
     setClipboard({ tokenId: token.id, instructions, copied });
     if (copied) {
+      clearTokenCopiedFeedback();
       toast.success(t("说明已复制，可以发给 Muse。"));
       copyResetTimer.current = window.setTimeout(() => {
         copyResetTimer.current = null;
@@ -298,7 +330,7 @@ export default function AgentConnection({
     }
   };
 
-  const copySecret = async (secret: string) => {
+  const copySecret = async (tokenId: string, secret: string) => {
     setRevealCopyError(null);
     const result = await bridge.run(
       t("正在复制专用令牌"),
@@ -308,7 +340,7 @@ export default function AgentConnection({
       false,
     );
     if (result.ok) {
-      clearCopiedFeedback();
+      markTokenCopied(tokenId);
     } else {
       setRevealCopyError(result.error);
     }
@@ -322,7 +354,7 @@ export default function AgentConnection({
       t("令牌已安全复制，请粘贴到 Muse 安全卡片"),
     ).then((result) => {
       if (result.ok) {
-        clearCopiedFeedback();
+        markTokenCopied(token.id);
       }
     });
   };
@@ -802,8 +834,8 @@ export default function AgentConnection({
                             disabled={busy}
                             onClick={() => copyPendingToken(token)}
                           >
-                            <Copy data-icon="inline-start" />
-                            {t("复制令牌")}
+                            {copiedTokenId === token.id ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+                            {copiedTokenId === token.id ? t("令牌已复制") : t("复制令牌")}
                           </Button>
                         ) : null}
                         <Button size="sm" variant="ghost" disabled={busy} onClick={() => openEditDialog(token)}>
@@ -1035,6 +1067,7 @@ export default function AgentConnection({
               clipboard?.tokenId === revealed.token.id &&
               clipboard.instructions === revealedInstructions &&
               clipboard.copied;
+            const revealedTokenCopied = copiedTokenId === revealed.token.id;
             return (
               <div className="flex flex-col gap-3">
                 <div className="flex items-center gap-2 rounded-md border bg-muted/40 p-3">
@@ -1069,10 +1102,10 @@ export default function AgentConnection({
                     size="sm"
                     variant={revealedInstructions ? "outline" : "default"}
                     disabled={busy}
-                    onClick={() => void copySecret(revealed.secret)}
+                    onClick={() => void copySecret(revealed.token.id, revealed.secret)}
                   >
-                    <Copy data-icon="inline-start" />
-                    {t("安全复制令牌")}
+                    {revealedTokenCopied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+                    {revealedTokenCopied ? t("令牌已复制") : t("安全复制令牌")}
                   </Button>
                 </div>
 
