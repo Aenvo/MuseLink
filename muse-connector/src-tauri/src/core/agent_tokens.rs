@@ -214,9 +214,9 @@ pub struct ClientIdentityResult {
     pub changed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IdentityUpdateError {
-    Invalid(&'static str),
+    Invalid(String),
     RateLimited,
     NotFound,
     SaveFailed,
@@ -315,31 +315,51 @@ fn is_bidi_or_invisible_spoof(c: char) -> bool {
     )
 }
 
-pub(crate) fn sanitize_note(raw: &str) -> Result<String, &'static str> {
+pub(crate) fn sanitize_note(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.chars().count() > MAX_NOTE_CHARS {
-        return Err("备注长度不能超过 48 个字符");
+        return Err(crate::profile::msg(
+            "备注长度不能超过 48 个字符",
+            "The note cannot exceed 48 characters",
+            "メモは 48 文字以内にしてください",
+            "메모는 48자를 초과할 수 없습니다",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
     {
-        return Err("备注包含不允许的控制字符");
+        return Err(crate::profile::msg(
+            "备注包含不允许的控制字符",
+            "The note contains disallowed control characters",
+            "メモに許可されていない制御文字が含まれています",
+            "메모에 허용되지 않은 제어 문자가 포함되어 있습니다",
+        ));
     }
     Ok(trimmed.to_owned())
 }
 
-pub(crate) fn sanitize_muse_name(raw: &str) -> Result<String, &'static str> {
+pub(crate) fn sanitize_muse_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let count = trimmed.chars().count();
     if count == 0 || count > MAX_MUSE_NAME_CHARS {
-        return Err("Muse 名称长度须为 1 至 32 个字符");
+        return Err(crate::profile::msg(
+            "Muse 名称长度须为 1 至 32 个字符",
+            "The Muse name must be 1 to 32 characters",
+            "Muse 名は1〜32文字でなければなりません",
+            "Muse 이름은 1~32자여야 합니다",
+        ));
     }
     if trimmed
         .chars()
         .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
     {
-        return Err("Muse 名称包含不允许的控制字符");
+        return Err(crate::profile::msg(
+            "Muse 名称包含不允许的控制字符",
+            "The Muse name contains disallowed control characters",
+            "Muse 名に使用できない制御文字が含まれています",
+            "Muse 이름에 허용되지 않은 제어 문자가 포함되어 있습니다",
+        ));
     }
     Ok(trimmed.to_owned())
 }
@@ -353,12 +373,17 @@ pub(crate) fn split_root_scope(entry: &str) -> (&str, Option<&str>) {
 
 pub(crate) fn sanitize_roots(
     roots: Option<BTreeSet<String>>,
-) -> Result<Option<BTreeSet<String>>, &'static str> {
+) -> Result<Option<BTreeSet<String>>, String> {
     let Some(roots) = roots else {
         return Ok(None);
     };
     if roots.is_empty() {
-        return Err("请至少选择一个授权目录，或设为跟随全局授权");
+        return Err(crate::profile::msg(
+            "请至少选择一个授权目录，或设为跟随全局授权",
+            "Select at least one authorized folder, or set it to follow the global authorization",
+            "認可済みフォルダーを少なくとも1つ選択するか、グローバル認可に従うよう設定してください",
+            "권한이 부여된 폴더를 하나 이상 선택하거나 전역 권한을 따르도록 설정하세요",
+        ));
     }
     let mut normalized = Vec::new();
     for raw in roots {
@@ -370,17 +395,32 @@ pub(crate) fn sanitize_roots(
                 .chars()
                 .any(|c| c.is_control() || is_bidi_or_invisible_spoof(c))
         {
-            return Err("目录范围无效");
+            return Err(crate::profile::msg(
+                "目录范围无效",
+                "The folder scope is invalid",
+                "フォルダーのスコープが無効です",
+                "폴더 범위가 올바르지 않습니다",
+            ));
         }
         let mut segments = Vec::new();
         for seg in trimmed.split('/') {
             if seg.is_empty() || seg == "." || seg == ".." {
-                return Err("目录范围无效");
+                return Err(crate::profile::msg(
+                    "目录范围无效",
+                    "The folder scope is invalid",
+                    "フォルダーのスコープが無効です",
+                    "폴더 범위가 올바르지 않습니다",
+                ));
             }
             segments.push(seg);
         }
         if segments[0].len() > 64 {
-            return Err("目录别名无效");
+            return Err(crate::profile::msg(
+                "目录别名无效",
+                "The folder alias is invalid",
+                "フォルダーのエイリアスが無効です",
+                "폴더 별칭이 올바르지 않습니다",
+            ));
         }
         normalized.push(segments.join("/"));
     }
@@ -401,9 +441,14 @@ pub(crate) fn sanitize_roots(
     Ok(Some(cleaned))
 }
 
-pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32], &'static str> {
+pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32], String> {
     if record.id.trim().is_empty() || record.id.len() > 64 {
-        return Err("无效的令牌 ID");
+        return Err(crate::profile::msg(
+            "无效的令牌 ID",
+            "Invalid token ID",
+            "トークン ID が無効です",
+            "토큰 ID가 올바르지 않습니다",
+        ));
     }
     if let Some(name) = record.muse_name.as_deref() {
         sanitize_muse_name(name)?;
@@ -413,7 +458,12 @@ pub(crate) fn validate_token_record(record: &AgentTokenRecord) -> Result<[u8; 32
     }
     sanitize_note(&record.note)?;
     sanitize_roots(record.roots.clone())?;
-    decode_hex_digest(&record.token_hash).ok_or("无效的令牌哈希")
+    decode_hex_digest(&record.token_hash).ok_or(crate::profile::msg(
+        "无效的令牌哈希",
+        "Invalid token hash",
+        "トークン ハッシュが無効です",
+        "토큰 해시가 올바르지 않습니다",
+    ))
 }
 
 pub(crate) fn load_store(path: &Path) -> io::Result<Vec<LoadedAgentToken>> {

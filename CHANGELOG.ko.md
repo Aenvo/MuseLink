@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 추가됨
+- **Rust 백엔드 전체 4개 언어 현지화 및 회귀 방지 가드 도입**([#35](https://github.com/Aenvo/MuseLink/pull/35), [#36](https://github.com/Aenvo/MuseLink/pull/36), [#37](https://github.com/Aenvo/MuseLink/pull/37), [#38](https://github.com/Aenvo/MuseLink/pull/38), [@andyvandaric](https://github.com/andyvandaric) 기여): 백엔드의 모든 오류 메시지, 상태 안내 및 런타임 로그가 앱 언어 설정(간체 중국어·영어·일본어·한국어)을 완전히 따르도록 전환해 비중국어 환경의 중국어 하드코딩 출력을 해소했습니다.
+  - `profile.rs`에 `CURRENT_LANGUAGE`, `msg`/`msgf`/`msg_for`/`msgf_for` 및 두 가지 정적 가드 테스트(예외 목록이 빈 `no_hardcoded_cjk_outside_localization_calls`와 일본어/한국어 슬롯의 영어 자리표시자를 차단하는 `no_english_placeholders_in_ja_ko_slots`)를 추가하고, 테스트 빌드에서는 `#[cfg(test)] thread_local!` 스레드 격리로 병렬 테스트 간 경쟁 상태를 제거했습니다.
+  - `v0.5.4`에서 추가된 `core/everything.rs` 저하 진단 로그와 `tunnel.rs` 포트 재배치 오류를 포함해 백엔드 프로덕션 소스 24개 전체의 일본어·한국어 번역을 빠짐없이 완성했습니다.
+
 ### 수정 및 개선
 - **Muse 보안 카드 토큰 등록 시 루트 `GET /`가 404를 반환해 연결에 실패하던 문제 수정**([#41](https://github.com/Aenvo/MuseLink/issues/41), [@KenNakanaka](https://github.com/KenNakanaka) 제보): 공개 주소 루트 경로 `/`에 민감 정보가 없는 최소 상태 응답을 추가해 보안 카드의 사전 연결 확인이 통과하고 `/agent/v1` 토큰 검증으로 정상 진행되도록 했습니다.
   - `core/api.rs` 루트 라우터에 `GET /`(Axum이 `HEAD /`도 함께 처리)을 등록해 레거시 `/api/*` 활성화 여부와 무관하게 `Cache-Control: no-store`와 함께 `200 {"ok":true}`를 반환합니다. 버전·경로·토큰 상태는 노출하지 않으며 `allow_unauth` 속도 제한(초과 시 `429`)을 유지하고 `POST /` 및 미정의 경로는 기존대로 `404`를 반환합니다.

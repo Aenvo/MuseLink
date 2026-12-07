@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 新增功能
+- **Rust 后端全量四语本地化与防回归门禁**（[#35](https://github.com/Aenvo/MuseLink/pull/35)、[#36](https://github.com/Aenvo/MuseLink/pull/36)、[#37](https://github.com/Aenvo/MuseLink/pull/37)、[#38](https://github.com/Aenvo/MuseLink/pull/38)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：后端全部错误提示、状态说明与运行日志现跟随应用界面语言在简体中文、英文、日文、韩文间完整切换，彻底消除非中文界面下的后端中文硬编码。
+  - 在 `profile.rs` 引入 `CURRENT_LANGUAGE`、`msg`/`msgf`/`msg_for`/`msgf_for` 与两项静态守卫单测：`no_hardcoded_cjk_outside_localization_calls`（豁免列表归零）与 `no_english_placeholders_in_ja_ko_slots`（禁止日韩槽位残留英文占位）；测试构建下改用 `#[cfg(test)] thread_local!` 隔离各测试线程语言，消除并发单测串扰。
+  - 全量覆盖 24 个后端生产源文件（含 `v0.5.4` 新增的 `core/everything.rs` 降级日志与 `tunnel.rs` 端口重定位提示），补齐全部日文与韩文翻译并保持占位符顺序与脱敏边界一致。
+
 ### 问题修复与体验优化
 - **修复 Muse 安全卡片提交令牌时根路径 `GET /` 返回 404 导致接入失败的问题**（[#41](https://github.com/Aenvo/MuseLink/issues/41)，感谢 [@KenNakanaka](https://github.com/KenNakanaka) 反馈）：为公网入口根路径 `/` 增加不含敏感信息的最小连通状态响应，使 Muse 安全卡片的前置连通检查能够通过并顺利进入 `/agent/v1` 令牌校验。
   - 在 `core/api.rs` 的根路由挂载 `GET /`（Axum 同时支持 `HEAD /`），独立于旧版 `/api/*` 开关返回 `200 {"ok":true}` 与 `Cache-Control: no-store`，不暴露版本号、授权路径或令牌状态，且仍受 `allow_unauth` 未鉴权限流保护（超限返回 `429`）；`POST /` 与其余未定义路径仍回退至 `404`。

@@ -6,6 +6,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Added
+- **Full four-locale Rust backend localization & regression guards** ([#35](https://github.com/Aenvo/MuseLink/pull/35), [#36](https://github.com/Aenvo/MuseLink/pull/36), [#37](https://github.com/Aenvo/MuseLink/pull/37), [#38](https://github.com/Aenvo/MuseLink/pull/38) by [@andyvandaric](https://github.com/andyvandaric)): All backend errors, status notes, and runtime logs now follow the app language across Simplified Chinese, English, Japanese, and Korean, eliminating hardcoded Chinese backend strings in non-Chinese UI sessions.
+  - Added `CURRENT_LANGUAGE`, `msg`/`msgf`/`msg_for`/`msgf_for`, and two static guard tests in `profile.rs`: `no_hardcoded_cjk_outside_localization_calls` (with an empty exemption list) and `no_english_placeholders_in_ja_ko_slots` (preventing English placeholders in Japanese/Korean slots); test builds isolate `CURRENT_LANGUAGE` per thread via `#[cfg(test)] thread_local!` to eliminate cross-test concurrency races.
+  - Localized all 24 production backend source files (including `v0.5.4` additions in `core/everything.rs` degradation logs and `tunnel.rs` port-relocation errors) with complete Japanese and Korean translations while preserving placeholder order and redaction boundaries.
+
 ### Fixed & Improved
 - **Fix Muse security card registration failure caused by `404` on root `GET /`** ([#41](https://github.com/Aenvo/MuseLink/issues/41), reported by [@KenNakanaka](https://github.com/KenNakanaka)): Added a minimal, non-sensitive status response at the root path `/` so Muse's security-card connectivity check succeeds and proceeds to token validation under `/agent/v1`.
   - Mounted `GET /` (also answering `HEAD /` via Axum) on the root router in `core/api.rs`, returning `200 {"ok":true}` with `Cache-Control: no-store` regardless of the legacy `/api/*` toggle, revealing no version, paths, or token state while keeping `allow_unauth` rate limiting (`429` on abuse); `POST /` and unknown paths still fall back to `404`.

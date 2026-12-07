@@ -131,11 +131,15 @@ impl Everything {
         }
         let mut state = self.processes.lock().ok()?;
         if let Err(err) = std::fs::create_dir_all(&self.state) {
+            let io_err = format_io_error(&err);
             self.log_degraded(
                 &mut state,
-                &format!(
+                &crate::profile::msgf(
                     "Everything 索引目录准备失败，已降级目录扫描：{}",
-                    format_io_error(&err)
+                    "Failed to prepare the Everything index directory; fell back to folder scan: {}",
+                    "Everything インデックスディレクトリの準備に失敗したため、フォルダー走査へフォールバックしました: {}",
+                    "Everything 인덱스 디렉터리를 준비하지 못해 폴더 스캔으로 대체했습니다: {}",
+                    &[&io_err],
                 ),
             );
             return None;
@@ -213,16 +217,26 @@ impl Everything {
                 Ok(Some(status)) => {
                     self.log_degraded(
                         state,
-                        &format!("托管 Everything 索引进程已意外退出（{status}），正在重建实例"),
+                        &crate::profile::msgf(
+                            "托管 Everything 索引进程已意外退出（{}），正在重建实例",
+                            "The managed Everything indexing process exited unexpectedly ({}); rebuilding the instance",
+                            "管理対象の Everything インデックスプロセスが予期せず終了しました（{}）。インスタンスを再構築します",
+                            "관리형 Everything 인덱싱 프로세스가 예기치 않게 종료되었습니다({}). 인스턴스를 다시 생성합니다",
+                            &[&status],
+                        ),
                     );
                     instance = None;
                 }
                 Err(err) => {
+                    let io_err = format_io_error(&err);
                     self.log_degraded(
                         state,
-                        &format!(
+                        &crate::profile::msgf(
                             "检查托管 Everything 进程状态失败（{}），正在重建实例",
-                            format_io_error(&err)
+                            "Failed to check the managed Everything process status ({}); rebuilding the instance",
+                            "管理対象の Everything プロセス状態の確認に失敗しました（{}）。インスタンスを再構築します",
+                            "관리형 Everything 프로세스 상태를 확인하지 못했습니다({}). 인스턴스를 다시 생성합니다",
+                            &[&io_err],
                         ),
                     );
                     instance = None;
@@ -234,11 +248,15 @@ impl Everything {
             None => match self.start(roots, Vec::new()) {
                 Ok(started) => started,
                 Err(err) => {
+                    let io_err = format_io_error(&err);
                     self.log_degraded(
                         state,
-                        &format!(
+                        &crate::profile::msgf(
                             "托管 Everything 启动失败，已降级目录扫描：{}",
-                            format_io_error(&err)
+                            "Failed to start managed Everything; fell back to folder scan: {}",
+                            "管理対象の Everything の起動に失敗したため、フォルダー走査へフォールバックしました: {}",
+                            "관리형 Everything을 시작하지 못해 폴더 스캔으로 대체했습니다: {}",
+                            &[&io_err],
                         ),
                     );
                     return None;
@@ -315,7 +333,13 @@ impl Everything {
             if let Some(reason) = exited {
                 self.log_degraded(
                     state,
-                    &format!("Everything NTFS 索引进程已意外退出（{reason}），将尝试重建"),
+                    &crate::profile::msgf(
+                        "Everything NTFS 索引进程已意外退出（{}），将尝试重建",
+                        "The Everything NTFS indexing process exited unexpectedly ({}); will try to rebuild",
+                        "Everything NTFS インデックスプロセスが予期せず終了しました（{}）。再構築を試みます",
+                        "Everything NTFS 인덱싱 프로세스가 예기치 않게 종료되었습니다({}). 다시 생성을 시도합니다",
+                        &[&reason],
+                    ),
                 );
                 state.ntfs = None;
             } else if scope_changed {
@@ -326,11 +350,15 @@ impl Everything {
             match self.start(authorized_roots, volumes) {
                 Ok(instance) => state.ntfs = Some(instance),
                 Err(err) => {
+                    let io_err = format_io_error(&err);
                     self.log_degraded(
                         state,
-                        &format!(
+                        &crate::profile::msgf(
                             "Everything NTFS 模式启动失败，已降级常规索引：{}",
-                            format_io_error(&err)
+                            "Failed to start Everything NTFS mode; fell back to standard indexing: {}",
+                            "Everything NTFS モードの起動に失敗したため、通常インデックスへフォールバックしました: {}",
+                            "Everything NTFS 모드를 시작하지 못해 일반 인덱싱으로 대체했습니다: {}",
+                            &[&io_err],
                         ),
                     );
                     state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30));
@@ -385,8 +413,12 @@ impl Everything {
                     state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30));
                     self.log_degraded(
                         state,
-                        &format!(
-                            "Everything NTFS 卷索引校验未就绪（已验证 {verified}/{total} 卷），已临时降级常规索引"
+                        &crate::profile::msgf(
+                            "Everything NTFS 卷索引校验未就绪（已验证 {}/{} 卷），已临时降级常规索引",
+                            "Everything NTFS volume index verification is not ready ({}/{} volumes verified); temporarily fell back to standard indexing",
+                            "Everything NTFS ボリュームのインデックス検証が未完了のため（{}/{} ボリューム検証済み）、一時的に通常インデックスへフォールバックしました",
+                            "Everything NTFS 볼륨 인덱스 검증이 준비되지 않아({}/{}개 볼륨 확인됨) 일시적으로 일반 인덱싱으로 대체했습니다",
+                            &[&verified, &total],
                         ),
                     );
                     return None;
@@ -957,6 +989,7 @@ mod tests {
 
     #[test]
     fn managed_start_failure_logs_sanitized_index_warning_and_throttles_duplicates() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
         let dir = std::env::temp_dir().join(format!(
             "muse-everything-diag-{}",
             super::super::token::generate()
