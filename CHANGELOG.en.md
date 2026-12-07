@@ -6,6 +6,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Added
+- **Linux write-restricted command sandboxing & cross-device remote approval**: Linux hosts now support controlled command execution (`direct`, `sh`, `bash`), local approval dialogs, 4-hour per-project sessions, tiered timed auto-approve, and the `/approval` cross-device remote approval console on top of a unified cross-platform sandbox abstraction (macOS Seatbelt support is wired into the same abstraction and awaits macOS hardware verification before being enabled).
+  - Refactored `core/sandbox` into a shared abstraction with platform backends (`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`). On Linux, MuseLink prefers `bubblewrap` (read-only rootfs, writable workspace + isolated job temp dir only, `--unshare-pid --die-with-parent`, read-only `.git/hooks` lock, and `--tmpfs` masking of `~/.muse-bridge`, `~/.ssh`, etc.), falls back automatically to native kernel Landlock LSM (Kernel ≥ 5.13) when `bwrap` or unprivileged user namespaces are unavailable, and fails closed if neither is available.
+  - Added POSIX process-group teardown (`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`) in `unix_process.rs`, extended `exec_policy.rs` with `sh`/`bash`/`zsh` modes and Unix privilege-escalation, service-mutation, download-cradle, obfuscation, destructive-delete, and sensitive-path rules, and updated the UI, remote approval console, and setup prompts across all four locales.
+
 ## [v0.5.5] - 2026-12-07
 
 ### Added

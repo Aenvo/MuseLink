@@ -2,7 +2,7 @@
 //! 沙箱初始化失败直接返回错误，绝不静默降级为无隔离裸跑。
 #![cfg(windows)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -47,7 +47,9 @@ use windows_sys::Win32::System::Threading::{
     ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
-use super::job::{ChildJob, JobLimits};
+use super::super::exec_policy::ExecMode;
+use super::super::job::ChildJob;
+use super::{ExecCommand, ExecSpec, JobLimits, clean_env_pairs};
 
 /// MuseLink 专用合成限制 SID 域前缀：每个工作目录通过 SHA-256 派生唯一 SID，
 /// 彻底隔离不同项目与父子目录之间的写权限（即便父目录或兄弟项目曾运行过沙箱命令也互不可写）。
@@ -64,8 +66,6 @@ const SUB_CONTAINERS_AND_OBJECTS_INHERIT_FLAG: u32 =
 const SANDBOX_WRITE_MASK: u32 =
     FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
 
-pub(crate) const DEFAULT_EXEC_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 64;
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 const MAX_ACL_PREP_TIME: Duration = Duration::from_millis(800);
 const MAX_ACL_PREP_ENTRIES: usize = 1_500;
@@ -82,14 +82,14 @@ pub(crate) struct SpawnConfig {
     pub(crate) limits: JobLimits,
 }
 
-pub(crate) struct SpawnedProcess {
+pub(crate) struct WindowsProcess {
     process: OwnedHandle,
     job: ChildJob,
     pub(crate) stdout: Option<File>,
     pub(crate) stderr: Option<File>,
 }
 
-impl SpawnedProcess {
+impl WindowsProcess {
     pub(crate) fn take_pipes(&mut self) -> Option<(File, File)> {
         Some((self.stdout.take()?, self.stderr.take()?))
     }
@@ -252,10 +252,102 @@ impl Drop for LocalSid {
     }
 }
 
+pub(crate) fn spawn_exec(
+    spec: &ExecSpec,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<(WindowsProcess, String)> {
+    let (application, command_line, display_cmd) = match &spec.command {
+        ExecCommand::Direct { program, args } => {
+            let (resolved_exe, is_batch) = resolve_program(program).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("program not found in PATH: {program}"),
+                )
+            })?;
+            if is_batch {
+                // 对 .cmd/.bat（如 pnpm.cmd/npm.cmd）拒绝危险 cmd 元字符，防止参数逃逸为多条命令
+                for arg in args {
+                    if arg
+                        .chars()
+                        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!'))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "batch tool argument contains shell metacharacters; use powershell or cmd mode",
+                        ));
+                    }
+                }
+                let cmd_exe = system_executable(r"System32\cmd.exe")
+                    .map_err(|e| io::Error::new(e.kind(), format!("cmd.exe unavailable: {e}")))?;
+                let inner = build_windows_cmdline(&strip_verbatim(&resolved_exe), args);
+                let line = format!(
+                    "{} /d /s /c \"{}\"",
+                    quote_windows_arg(&strip_verbatim(&cmd_exe)),
+                    inner
+                );
+                (cmd_exe, line, format!("{program} {}", args.join(" ")))
+            } else {
+                let line = build_windows_cmdline(&strip_verbatim(&resolved_exe), args);
+                (resolved_exe, line, format!("{program} {}", args.join(" ")))
+            }
+        }
+        ExecCommand::Shell { mode, script } => match mode {
+            ExecMode::Powershell => {
+                let ps_exe = system_executable(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                    .map_err(|e| {
+                    io::Error::new(e.kind(), format!("powershell.exe unavailable: {e}"))
+                })?;
+                let line = build_windows_cmdline(
+                    &strip_verbatim(&ps_exe),
+                    &[
+                        "-NoProfile".into(),
+                        "-NonInteractive".into(),
+                        "-ExecutionPolicy".into(),
+                        "Bypass".into(),
+                        "-Command".into(),
+                        script.clone(),
+                    ],
+                );
+                (ps_exe, line, format!("powershell: {script}"))
+            }
+            ExecMode::Cmd => {
+                let cmd_exe = system_executable(r"System32\cmd.exe")
+                    .map_err(|e| io::Error::new(e.kind(), format!("cmd.exe unavailable: {e}")))?;
+                let line = format!(
+                    "{} /d /s /c \"{}\"",
+                    quote_windows_arg(&strip_verbatim(&cmd_exe)),
+                    script
+                );
+                (cmd_exe, line, format!("cmd: {script}"))
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsupported shell mode on Windows",
+                ));
+            }
+        },
+    };
+
+    let proc = spawn(
+        &SpawnConfig {
+            application,
+            command_line,
+            cwd: spec.cwd.clone(),
+            temp_dir: spec.temp_dir.clone(),
+            sandboxed: spec.sandboxed,
+            write_workspace: spec.write_workspace,
+            limits: spec.limits,
+        },
+        cancel,
+    )?;
+    Ok((proc, display_cmd))
+}
+
 pub(crate) fn spawn(
     config: &SpawnConfig,
     cancel: Option<&AtomicBool>,
-) -> io::Result<SpawnedProcess> {
+) -> io::Result<WindowsProcess> {
     std::fs::create_dir_all(&config.temp_dir)?;
     let sandbox_sid = if config.sandboxed {
         let sid = if config.write_workspace {
@@ -358,7 +450,7 @@ pub(crate) fn spawn(
         return Err(error);
     }
 
-    Ok(SpawnedProcess {
+    Ok(WindowsProcess {
         process,
         job,
         stdout: Some(File::from(stdout_read)),
@@ -891,24 +983,8 @@ fn build_clean_env_from<I>(vars_iter: I, temp_dir: &Path) -> Vec<u16>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
-    let mut vars: BTreeMap<String, (OsString, OsString)> = BTreeMap::new();
-    for (k, v) in vars_iter {
-        let upper = k.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("MUSE_CONNECTOR_")
-            || upper.starts_with("MUSE_LINK_")
-            || upper.contains("AGENT_TOKEN")
-            || super::env_scrub::is_sensitive_env_name(&upper)
-        {
-            continue;
-        }
-        vars.insert(upper, (k, v));
-    }
-    let clean_tmp = OsString::from(strip_verbatim(temp_dir));
-    vars.insert("TEMP".into(), (OsString::from("TEMP"), clean_tmp.clone()));
-    vars.insert("TMP".into(), (OsString::from("TMP"), clean_tmp));
-
     let mut block = Vec::new();
-    for (_, (k, v)) in vars {
+    for (k, v) in clean_env_pairs(vars_iter, temp_dir) {
         block.extend(k.encode_wide());
         block.push(b'=' as u16);
         block.extend(v.encode_wide());
@@ -1020,6 +1096,7 @@ pub(crate) fn resolve_program(name: &str) -> Option<(PathBuf, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{DEFAULT_EXEC_MAX_PROCESSES, DEFAULT_EXEC_MEMORY_BYTES};
     use super::*;
     use std::io::Read;
 
@@ -1034,7 +1111,7 @@ mod tests {
     fn write_restricted_sandbox_allows_workspace_and_blocks_outside_writes() {
         let base = std::env::temp_dir().join(format!(
             "muse-sandbox-test-{}",
-            super::super::token::generate()
+            super::super::super::token::generate()
         ));
         let _cleanup = Cleanup(base.clone());
         let workspace = base.join("workspace");

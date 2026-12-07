@@ -16,7 +16,6 @@ pub(crate) mod job;
 pub mod path_guard;
 pub(crate) mod remote_approval;
 pub(crate) mod remote_approval_api;
-#[cfg(windows)]
 pub(crate) mod sandbox;
 pub mod search;
 #[cfg(target_os = "macos")]

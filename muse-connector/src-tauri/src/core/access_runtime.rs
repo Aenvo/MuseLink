@@ -435,7 +435,7 @@ impl AccessRuntime {
         let effective_search = !search_roots.is_empty();
         let effective_read = !read_roots.is_empty();
         let effective_write = !write_roots.is_empty();
-        let effective_exec = cfg!(windows)
+        let effective_exec = super::sandbox::platform_exec_supported()
             && global_exec_enabled
             && record.enabled
             && principal.allows_exec()

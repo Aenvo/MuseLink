@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 新機能
+- **Linux 書き込み制限付きサンドボックス実行とクロスデバイス リモート承認に対応**：Linux 環境でも制御されたコマンド実行（`direct`・`sh`・`bash`）、ローカル承認ダイアログ、4 時間プロジェクトセッション、段階別自動承認、および `/approval` クロスデバイス リモート承認コンソールを利用できるようになり、クロスプラットフォーム共通サンドボックス基盤を整備しました（macOS の Seatbelt バックエンドも同一抽象へ組み込み済みで、実機検証後に解放予定）。
+  - `core/sandbox` を共通抽象とプラットフォーム別実装（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）へ分割。Linux は `bubblewrap` を優先（読み取り専用ルート FS、作業ディレクトリ・ジョブ専用一時ディレクトリのみ書き込み可、`--unshare-pid --die-with-parent`、`.git/hooks` の読み取り専用固定、`~/.muse-bridge`・`~/.ssh` 等の `--tmpfs` 遮蔽）し、`bwrap` または非特権 userns が使えない場合はカーネル標準の Landlock LSM（Kernel ≥ 5.13）へ自動フォールバック、いずれも利用不可の場合はフェイルクローズで拒否します。
+  - `unix_process.rs` に独立プロセスグループ単位の子プロセスツリー回収（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）を追加し、`exec_policy.rs` へ `sh`/`bash`/`zsh` および Unix の権限昇格・システム変更・ダウンロード即実行・難読化・強制削除・機密パス検知ルールを拡張。UI・リモート承認コンソール・接続手順の 4 言語文言も同期しました。
+
 ## [v0.5.5] - 2026-12-07
 
 ### 新機能

@@ -113,6 +113,7 @@ export default function SetupGuide({
       primaryToken ? tokenCapabilities(primaryToken) : snapshot.exec_available,
       primaryToken?.note ?? "",
       kind === "tailscale_serve",
+      snapshot.platform,
     )
     : null;
 

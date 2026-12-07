@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 新增功能
+- **Linux 写受限沙箱命令执行与跨设备远程审批适配**：Linux 设备现已支持受控命令执行（`direct`、`sh`、`bash`）、本地审批弹窗、4 小时项目会话授权、分档限时免审批及 `/approval` 跨设备远程审批台，并建立跨平台沙箱统一抽象（macOS Seatbelt 沙箱已接入同套抽象，待 macOS 实机验收后解锁）。
+  - 将 `core/sandbox` 拆分为统一抽象层与平台后端（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`），Linux 优先使用 `bubblewrap`（只读根文件系统、工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁定 `.git/hooks` 只读并 `--tmpfs` 遮蔽 `~/.muse-bridge` / `~/.ssh` 等敏感目录），在未装 `bwrap` 或非特权 userns 受限时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13），两者均不可用时严格 fail-closed 拒绝执行。
+  - 在 `unix_process.rs` 通过独立进程组（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）回收整棵孙进程树，并在 `exec_policy.rs` 扩展 POSIX Shell（`sh`/`bash`/`zsh`）与 Unix 提权/系统管理、下载摇篮、混淆、递归强删及敏感路径风险规则；同步更新前端、远程审批台与接入说明四语文案。
+
 ## [v0.5.5] - 2026-12-07
 
 ### 新增功能

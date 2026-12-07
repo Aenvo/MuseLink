@@ -11,11 +11,7 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct JobLimits {
-    pub(crate) memory_bytes: Option<u64>,
-    pub(crate) max_processes: Option<u32>,
-}
+use super::sandbox::JobLimits;
 
 pub(crate) struct ChildJob {
     handle: OwnedHandle,

@@ -75,6 +75,7 @@ pub struct Snapshot {
     pub exec_supported: bool,
     pub exec_enabled: bool,
     pub exec_available: bool,
+    pub sandbox_backend: crate::core::sandbox::SandboxBackend,
     pub legacy_api_enabled: bool,
     pub legacy_api_can_enable: bool,
     pub pending_approvals: Vec<ApprovalView>,
@@ -256,8 +257,9 @@ impl ServiceController {
         );
         api.attach_access(access.clone());
         api.set_legacy_api_enabled(desktop.legacy_api_enabled);
-        desktop.exec_enabled &= cfg!(windows);
-        desktop.remote_approval_enabled &= cfg!(windows);
+        let exec_supported = crate::core::sandbox::platform_exec_supported();
+        desktop.exec_enabled &= exec_supported;
+        desktop.remote_approval_enabled &= exec_supported;
         if desktop.provider.kind == ProviderKind::CloudflareNamed
             && desktop.saved_cloudflare.is_none()
             && crate::tunnel::validate_provider(&desktop.provider).is_ok()
@@ -431,9 +433,10 @@ impl ServiceController {
             agent_ready,
             agent_token_version: self.access.agent_token_version(),
             agent_tokens: self.access.agent_token_views(self.exec.is_enabled()),
-            exec_supported: cfg!(windows),
+            exec_supported: crate::core::sandbox::platform_exec_supported(),
             exec_enabled: self.exec.is_enabled(),
             exec_available,
+            sandbox_backend: crate::core::sandbox::detect_sandbox_backend(),
             legacy_api_enabled,
             legacy_api_can_enable,
             pending_approvals: self.exec.pending_approvals(),
@@ -2229,12 +2232,23 @@ impl ServiceController {
     }
 
     pub async fn set_exec_enabled(&self, enabled: bool) -> Result<(), String> {
-        if enabled && !cfg!(windows) {
+        if enabled && !crate::core::sandbox::platform_exec_supported() {
             return Err(msg(
-                "本机命令执行仅支持 Windows",
-                "Local command execution is only supported on Windows",
-                "ローカルコマンド実行は Windows のみ対応しています",
-                "로컬 명령 실행은 Windows에서만 지원됩니다",
+                "当前平台暂未开放本机命令执行",
+                "Local command execution is not yet enabled on this platform",
+                "ローカルコマンド実行はこのプラットフォームではまだ利用できません",
+                "이 플랫폼에서는 아직 로컬 명령 실행을 지원하지 않습니다",
+            ));
+        }
+        if enabled
+            && crate::core::sandbox::detect_sandbox_backend()
+                == crate::core::sandbox::SandboxBackend::Unsupported
+        {
+            return Err(msg(
+                "未检测到可用的系统沙箱（请安装 bubblewrap 或使用支持 Landlock 的 Linux 内核）",
+                "No supported OS sandbox was detected (install bubblewrap or use a Linux kernel with Landlock enabled)",
+                "利用可能な OS サンドボックスが見つかりません（bubblewrap をインストールするか、Landlock 対応 Linux カーネルを使用してください）",
+                "사용 가능한 OS 샌드박스를 찾을 수 없습니다(bubblewrap을 설치하거나 Landlock이 활성화된 Linux 커널을 사용하세요)",
             ));
         }
         let _operation = self.runtime.lock().await;
@@ -2455,12 +2469,12 @@ impl ServiceController {
         enabled: bool,
         mode: RemoteApprovalMode,
     ) -> Result<(), String> {
-        if enabled && !cfg!(windows) {
+        if enabled && !crate::core::sandbox::platform_exec_supported() {
             return Err(msg(
-                "跨设备远程命令审批仅支持 Windows",
-                "Cross-device remote command approval is only supported on Windows",
-                "クロスデバイスリモートコマンド承認は Windows のみ対応しています",
-                "기기 간 원격 명령 승인은 Windows에서만 지원됩니다",
+                "当前平台暂未开放跨设备远程命令审批",
+                "Cross-device remote command approval is not yet enabled on this platform",
+                "クロスデバイスリモートコマンド承認はこのプラットフォームではまだ利用できません",
+                "이 플랫폼에서는 아직 기기 간 원격 명령 승인을 지원하지 않습니다",
             ));
         }
         let _operation = self.runtime.lock().await;
@@ -3811,7 +3825,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     #[tokio::test]
     async fn old_exec_preference_cannot_advertise_an_unsupported_runtime() {
         let profile = profile();
@@ -3832,7 +3846,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[tokio::test]
     async fn exec_availability_requires_readable_and_writable_scope() {
         let profile = profile();
@@ -4716,7 +4730,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[tokio::test]
     async fn agent_exec_enforces_toggle_approval_session_and_sandbox_boundary() {
         let profile = profile();
@@ -4726,6 +4740,12 @@ mod tests {
         let outside = home.join("outside-sibling");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
+
+        let (direct_prog, direct_arg, shell_mode) = if cfg!(windows) {
+            ("where", "cmd.exe", "cmd")
+        } else {
+            ("which", "sh", "sh")
+        };
 
         let controller = ServiceController::open_inner(profile.clone(), Some(0));
         controller
@@ -4800,8 +4820,8 @@ mod tests {
                 "root": "work",
                 "cwd": "demo-project",
                 "mode": "direct",
-                "program": "where",
-                "args": ["cmd.exe"]
+                "program": direct_prog,
+                "args": [direct_arg]
             }))
             .send()
             .await
@@ -4818,13 +4838,29 @@ mod tests {
                 "root": "work",
                 "cwd": "demo-project",
                 "mode": "direct",
-                "program": "where",
-                "args": ["cmd.exe"]
+                "program": direct_prog,
+                "args": [direct_arg]
             }))
             .send()
             .await
             .unwrap();
         assert_eq!(legacy_resp.status(), 401);
+
+        // 2b) 跨平台模式防护：拒绝当前平台不支持的 shell 模式（如 Linux 传 cmd、Windows 传 sh）
+        let wrong_shell = if cfg!(windows) { "sh" } else { "cmd" };
+        let wrong_mode_resp = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&agent_key)
+            .json(&json!({
+                "root": "work",
+                "cwd": "demo-project",
+                "mode": wrong_shell,
+                "command": "echo hi"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_mode_resp.status(), 400);
 
         // 3) Direct 常规只读工具：无感自动放行并短等待直返 200（CI 慢启动时允许 202 running 后长轮询收尾）
         let direct_resp = client
@@ -4834,8 +4870,8 @@ mod tests {
                 "root": "work",
                 "cwd": "demo-project",
                 "mode": "direct",
-                "program": "where",
-                "args": ["cmd.exe"],
+                "program": direct_prog,
+                "args": [direct_arg],
                 "wait_ms": 10000
             }))
             .send()
@@ -4846,14 +4882,14 @@ mod tests {
         assert_eq!(direct_body["exit_code"], 0);
         assert_eq!(direct_body["sandboxed"], true);
 
-        // 4) 首次在该项目使用 cmd：进入 202 awaiting_approval，并出现在 pending_approvals
+        // 4) 首次在该项目使用 Shell：进入 202 awaiting_approval，并出现在 pending_approvals
         let first_cmd = client
             .post(format!("{origin}/agent/v1/exec"))
             .bearer_auth(&agent_key)
             .json(&json!({
                 "root": "work",
                 "cwd": "demo-project",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo inside-ok> inside.txt",
                 "reason": "write test marker"
             }))
@@ -4896,7 +4932,7 @@ mod tests {
         assert_eq!(finished["exit_code"], 0);
         assert!(project.join("inside.txt").is_file());
 
-        // 6) 同一项目第二次 cmd：命中本会话豁免直接无感放行，但尝试写工作区外仍被写受限沙箱拦截
+        // 6) 同一项目第二次 Shell：命中本会话豁免直接无感放行，但尝试写工作区外仍被写受限沙箱拦截
         let escaped_file = outside.join("nope.txt");
         let second_cmd = client
             .post(format!("{origin}/agent/v1/exec"))
@@ -4904,7 +4940,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "demo-project",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": format!("echo nope> \"{}\"", escaped_file.display()),
                 "wait_ms": 10000
             }))
@@ -4926,8 +4962,8 @@ mod tests {
                 "root": "work",
                 "cwd": "demo-project",
                 "mode": "direct",
-                "program": "where",
-                "args": ["cmd.exe"]
+                "program": direct_prog,
+                "args": [direct_arg]
             }))
             .send()
             .await
@@ -6442,7 +6478,7 @@ mod tests {
     #[tokio::test]
     async fn agent_connection_endpoint_reports_readonly_posture_across_providers() {
         use crate::core::access::{AccessPolicy, GrantScope, ScopeMode};
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         use crate::core::remote_approval::RemoteApprovalMode;
 
         let home = std::env::temp_dir().join(format!("muse-conn-posture-{}", token::generate()));
@@ -6524,7 +6560,7 @@ mod tests {
             )
             .await
             .unwrap();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             controller.set_exec_enabled(true).await.unwrap();
             controller
@@ -6548,13 +6584,13 @@ mod tests {
         assert_eq!(body["exposure"], "tailnet");
         assert_eq!(body["tailnet_only"], true);
         assert_eq!(body["https_port"], 443);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             assert_eq!(body["remote_approval"]["enabled"], true);
             assert_eq!(body["remote_approval"]["mode"], "remote_preferred");
             assert_eq!(body["remote_approval"]["pin_configured"], true);
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             assert_eq!(body["remote_approval"]["enabled"], false);
             assert_eq!(body["remote_approval"]["pin_configured"], false);
@@ -7303,6 +7339,152 @@ mod tests {
         assert!(
             setup_error.contains("ローカルファイルの認可設定を読み取れませんでした"),
             "expected Japanese early startup error, got: {setup_error:?}"
+        );
+
+        controller.shutdown().await;
+        drop(controller);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_remote_approval_exec_and_sandbox_work_end_to_end() {
+        use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::core::remote_approval::RemoteApprovalMode;
+        use reqwest::header::COOKIE;
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let proj = home.join("files/linux-remote-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller
+            .set_remote_approval_config(true, RemoteApprovalMode::RemoteOnly)
+            .await
+            .unwrap();
+        controller.set_remote_approval_pin("246810").unwrap();
+
+        let tok = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "linux-remote-muse".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: true,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // 1) 生成一次性配对码并完成远程审批浏览器配对
+        let issued = controller
+            .create_remote_pairing_code("Phone Browser")
+            .unwrap();
+        let pair_resp = client
+            .post(format!("{origin}/approval/api/pair"))
+            .json(&json!({"code": issued.code, "label": "Phone Browser"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), 200);
+        let cookie_pair = pair_resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|s| s.split(';').next().map(str::to_owned))
+            .expect("missing approval session cookie");
+        let pair_body: Value = pair_resp.json().await.unwrap();
+        let csrf = pair_body["csrf_token"].as_str().unwrap().to_owned();
+
+        // 2) 提交一条 bash 命令（进入待审批）
+        let exec_resp = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "linux-remote-proj",
+                "mode": "bash",
+                "command": "echo remote-linux-ok > remote.txt",
+                "reason": "verify linux remote approval"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(exec_resp.status(), 202);
+        let exec_body: Value = exec_resp.json().await.unwrap();
+        assert_eq!(exec_body["status"], "awaiting_approval");
+        let job_id = exec_body["job_id"].as_str().unwrap().to_owned();
+        let approval_id = exec_body["approval"]["id"].as_str().unwrap().to_owned();
+
+        // RemoteOnly 模式下禁止本机直接放行
+        assert!(
+            controller
+                .resolve_exec_approval(&approval_id, ApprovalDecision::AllowOnce)
+                .is_err()
+        );
+
+        // 3) 经远程审批台批准该命令
+        let decide_resp = client
+            .post(format!(
+                "{origin}/approval/api/approvals/{approval_id}/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("X-MuseLink-CSRF", &csrf)
+            .json(&json!({"decision": "allow_once"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(decide_resp.status(), 200);
+
+        // 4) 轮询作业完成并验证沙箱内写入成功
+        let mut finished = Value::Null;
+        for _ in 0..5 {
+            let poll: Value = client
+                .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=10000"))
+                .bearer_auth(&tok.secret)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if poll["status"] != "running" {
+                finished = poll;
+                break;
+            }
+        }
+        assert_eq!(finished["status"], "completed");
+        assert_eq!(finished["exit_code"], 0);
+        assert!(
+            std::fs::read_to_string(proj.join("remote.txt"))
+                .unwrap()
+                .contains("remote-linux-ok")
         );
 
         controller.shutdown().await;

@@ -38,7 +38,13 @@ export interface TunnelStatus {
   relocated_from?: number | null;
 }
 export type DeviceNameUpdate = { id: string; pending: boolean };
-export type ExecMode = "direct" | "powershell" | "cmd";
+export type ExecMode = "direct" | "powershell" | "cmd" | "sh" | "bash" | "zsh";
+export type SandboxBackend =
+  | "windows_restricted_token"
+  | "linux_bubblewrap"
+  | "linux_landlock"
+  | "macos_seatbelt"
+  | "unsupported";
 export type RiskTier = "auto" | "session" | "always";
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
 export type TimedGrantTier = "sandbox" | "full";
@@ -207,6 +213,7 @@ export interface Snapshot {
   exec_supported: boolean;
   exec_enabled: boolean;
   exec_available: boolean;
+  sandbox_backend?: SandboxBackend;
   legacy_api_enabled: boolean;
   legacy_api_can_enable: boolean;
   pending_approvals: ApprovalView[];

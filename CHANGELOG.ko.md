@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+### 추가됨
+- **Linux 쓰기 제한 샌드박스 명령 실행 및 크로스 디바이스 원격 승인 지원**: Linux 환경에서도 제어된 명령 실행(`direct`, `sh`, `bash`), 로컬 승인 창, 4시간 프로젝트 세션, 단계별 시간 제한 자동 승인 및 `/approval` 크로스 디바이스 원격 승인 콘솔을 사용할 수 있으며, 공용 크로스 플랫폼 샌드박스 추상화를 구축했습니다(macOS Seatbelt 백엔드도 동일 추상화에 통합되어 실기기 검증 후 활성화 예정).
+  - `core/sandbox`를 공용 추상화 계층과 플랫폼별 백엔드(`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`)로 분리했습니다. Linux에서는 `bubblewrap`을 우선 사용해(읽기 전용 루트 FS, 작업 공간·작업별 임시 디렉터리만 쓰기 허용, `--unshare-pid --die-with-parent`, `.git/hooks` 읽기 전용 잠금, `~/.muse-bridge`·`~/.ssh` 등 민감 디렉터리 `--tmpfs` 마스킹) `bwrap`이나 비특권 userns가 불가한 경우 네이티브 커널 Landlock LSM(Kernel ≥ 5.13)으로 자동 폴백하며, 둘 다 불가하면 fail-closed로 거부합니다.
+  - `unix_process.rs`에 독립 프로세스 그룹 기반 하위 프로세스 트리 정리(`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`)를 구현하고, `exec_policy.rs`에 `sh`/`bash`/`zsh` 모드 및 Unix 권한 상승·시스템 서비스 변경·다운로드 즉시 실행·난독화·강제 삭제·민감 경로 규칙을 추가했으며, UI·원격 승인 콘솔·연결 안내 4개 언어 문구를 동기화했습니다.
+
 ## [v0.5.5] - 2026-12-07
 
 ### 추가됨

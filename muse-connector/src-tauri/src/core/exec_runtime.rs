@@ -525,6 +525,7 @@ fn bump_state(tx: &tokio::sync::watch::Sender<u64>) {
 
 pub(crate) struct ExecRuntime {
     access: Arc<AccessRuntime>,
+    home: PathBuf,
     temp_root: PathBuf,
     enabled: RwLock<bool>,
     approval_ttl_secs: AtomicU64,
@@ -600,6 +601,7 @@ impl ExecRuntime {
         let (events_tx, _) = tokio::sync::watch::channel(0u64);
         Arc::new(Self {
             access,
+            home: home.to_path_buf(),
             temp_root: home.join("exec-tmp"),
             enabled: RwLock::new(initial_enabled),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
@@ -646,7 +648,10 @@ impl ExecRuntime {
     }
 
     pub(crate) fn available(&self) -> bool {
-        if !cfg!(windows) || !self.is_enabled() || !self.access.agent_ready() {
+        if !super::sandbox::platform_exec_supported()
+            || !self.is_enabled()
+            || !self.access.agent_ready()
+        {
             return false;
         }
         let read = self.access.agent_roots(Operation::Read).unwrap_or_default();
@@ -658,7 +663,9 @@ impl ExecRuntime {
     }
 
     pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
-        cfg!(windows) && self.is_enabled() && self.access.principal_can_exec(principal)
+        super::sandbox::platform_exec_supported()
+            && self.is_enabled()
+            && self.access.principal_can_exec(principal)
     }
 
     pub(crate) fn attach_audit(&self, sink: Arc<dyn AuditSink>) {
@@ -864,7 +871,7 @@ impl ExecRuntime {
         duration_sec: u64,
         actor: ApprovalActor,
     ) -> Result<TimedGrantView, String> {
-        if !cfg!(windows) || !self.is_enabled() {
+        if !super::sandbox::platform_exec_supported() || !self.is_enabled() {
             return Err(crate::profile::msg(
                 "请先开启本机命令执行能力",
                 "Enable local command execution first",
@@ -1245,7 +1252,7 @@ impl ExecRuntime {
         guard: std::sync::RwLockReadGuard<'_, ()>,
         client: &str,
     ) -> Result<(u16, ExecJobView), ExecSubmitError> {
-        if !cfg!(windows) || !self.is_enabled() {
+        if !super::sandbox::platform_exec_supported() || !self.is_enabled() {
             return Err(ExecSubmitError::Disabled);
         }
         if !principal.allows_exec() {
@@ -1255,6 +1262,11 @@ impl ExecRuntime {
             return Err(ExecSubmitError::Disabled);
         }
         let validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
+        if !validated.mode.is_supported_on_current_os() {
+            return Err(ExecSubmitError::Invalid(
+                "shell mode is not supported on this platform",
+            ));
+        }
 
         let (workspace_dir, sensitive_workspace) =
             authorized_workspace_for(&self.access, principal, &validated.root, &validated.cwd_rel)?;
@@ -1842,6 +1854,7 @@ impl ExecRuntime {
             let job_temp = runtime.temp_root.join(&job_id);
             let outcome = run_process(
                 &runtime.access,
+                &runtime.home,
                 &token_id,
                 &validated,
                 &workspace_dir,
@@ -1985,9 +1998,9 @@ struct ProcessOutcome {
     display_cmd: String,
 }
 
-#[cfg(windows)]
 fn run_process(
     access: &AccessRuntime,
+    muse_home: &Path,
     token_id: &str,
     req: &ValidatedExec,
     workspace_dir: &Path,
@@ -1995,79 +2008,30 @@ fn run_process(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<ProcessOutcome, String> {
-    use super::job::JobLimits;
     use super::sandbox::{
-        DEFAULT_EXEC_MAX_PROCESSES, DEFAULT_EXEC_MEMORY_BYTES, SpawnConfig, build_windows_cmdline,
-        quote_windows_arg, resolve_program, spawn, strip_verbatim, system_executable,
+        DEFAULT_EXEC_MAX_PROCESSES, DEFAULT_EXEC_MEMORY_BYTES, ExecCommand, ExecSpec, JobLimits,
+        spawn_exec,
     };
 
-    let (application, command_line, display_cmd) = match req.mode {
-        ExecMode::Direct => {
-            let (resolved_exe, is_batch) = resolve_program(&req.program)
-                .ok_or_else(|| format!("program not found in PATH: {}", req.program))?;
-            if is_batch {
-                // 对 .cmd/.bat（如 pnpm.cmd/npm.cmd）拒绝危险 cmd 元字符，防止参数逃逸为多条命令
-                for arg in &req.args {
-                    if arg
-                        .chars()
-                        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!'))
-                    {
-                        return Err(
-                            "batch tool argument contains shell metacharacters; use powershell or cmd mode"
-                                .into(),
-                        );
-                    }
-                }
-                let cmd_exe = system_executable(r"System32\cmd.exe")
-                    .map_err(|e| format!("cmd.exe unavailable: {e}"))?;
-                let inner = build_windows_cmdline(&strip_verbatim(&resolved_exe), &req.args);
-                let line = format!(
-                    "{} /d /s /c \"{}\"",
-                    quote_windows_arg(&strip_verbatim(&cmd_exe)),
-                    inner
-                );
-                (
-                    cmd_exe,
-                    line,
-                    format!("{} {}", req.program, req.args.join(" ")),
-                )
-            } else {
-                let line = build_windows_cmdline(&strip_verbatim(&resolved_exe), &req.args);
-                (
-                    resolved_exe,
-                    line,
-                    format!("{} {}", req.program, req.args.join(" ")),
-                )
+    let command = match req.mode {
+        ExecMode::Direct => ExecCommand::Direct {
+            program: req.program.clone(),
+            args: req.args.clone(),
+        },
+        ExecMode::Powershell | ExecMode::Cmd | ExecMode::Sh | ExecMode::Bash | ExecMode::Zsh => {
+            ExecCommand::Shell {
+                mode: req.mode,
+                script: req.command.clone().unwrap_or_default(),
             }
         }
-        ExecMode::Powershell => {
-            let ps_exe = system_executable(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-                .map_err(|e| format!("powershell.exe unavailable: {e}"))?;
-            let script = req.command.as_deref().unwrap_or_default();
-            let line = build_windows_cmdline(
-                &strip_verbatim(&ps_exe),
-                &[
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-Command".into(),
-                    script.to_owned(),
-                ],
-            );
-            (ps_exe, line, format!("powershell: {script}"))
-        }
-        ExecMode::Cmd => {
-            let cmd_exe = system_executable(r"System32\cmd.exe")
-                .map_err(|e| format!("cmd.exe unavailable: {e}"))?;
-            let script = req.command.as_deref().unwrap_or_default();
-            let line = format!(
-                "{} /d /s /c \"{}\"",
-                quote_windows_arg(&strip_verbatim(&cmd_exe)),
-                script
-            );
-            (cmd_exe, line, format!("cmd: {script}"))
-        }
+    };
+    let fallback_display = match req.mode {
+        ExecMode::Direct => format!("{} {}", req.program, req.args.join(" ")),
+        ExecMode::Powershell => format!("powershell: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Cmd => format!("cmd: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Sh => format!("sh: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Bash => format!("bash: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Zsh => format!("zsh: {}", req.command.as_deref().unwrap_or("")),
     };
 
     if cancel.load(Ordering::Acquire) {
@@ -2078,7 +2042,7 @@ fn run_process(
             truncated: false,
             timed_out: false,
             cancelled: true,
-            display_cmd,
+            display_cmd: fallback_display,
         });
     }
 
@@ -2092,7 +2056,7 @@ fn run_process(
             truncated: false,
             timed_out: false,
             cancelled: true,
-            display_cmd,
+            display_cmd: fallback_display,
         });
     }
     let Some(principal) = access.principal_by_id(token_id) else {
@@ -2104,10 +2068,9 @@ fn run_process(
         return Err("file access changed".into());
     }
     let write_workspace = !super::exec_policy::is_read_only_direct(req);
-    let mut proc = match spawn(
-        &SpawnConfig {
-            application,
-            command_line,
+    let (mut proc, display_cmd) = match spawn_exec(
+        &ExecSpec {
+            command,
             cwd: workspace_dir.to_path_buf(),
             temp_dir: job_temp.to_path_buf(),
             sandboxed: !req.unsandboxed,
@@ -2116,10 +2079,11 @@ fn run_process(
                 memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
                 max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
             },
+            muse_home: Some(muse_home.to_path_buf()),
         },
         Some(cancel),
     ) {
-        Ok(proc) => proc,
+        Ok(spawned) => spawned,
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted || cancel.load(Ordering::Acquire) => {
             return Ok(ProcessOutcome {
                 exit_code: None,
@@ -2128,7 +2092,7 @@ fn run_process(
                 truncated: false,
                 timed_out: false,
                 cancelled: true,
-                display_cmd,
+                display_cmd: fallback_display,
             });
         }
         Err(e) => return Err(format!("failed to launch sandboxed command: {e}")),
@@ -2169,7 +2133,7 @@ fn run_process(
         }
     }
 
-    // 主进程已退出或超时/取消：立即清理 Job Object 中的残留子进程树，
+    // 主进程已退出或超时/取消：立即清理子进程树（Windows Job Object / Unix 进程组），
     // 防止被后台孙进程继承的 stdout/stderr 管道写端保持打开导致读线程永久阻塞在 running。
     proc.terminate();
     drop(proc);
@@ -2186,19 +2150,6 @@ fn run_process(
         cancelled,
         display_cmd,
     })
-}
-
-#[cfg(not(windows))]
-fn run_process(
-    _access: &AccessRuntime,
-    _token_id: &str,
-    _req: &ValidatedExec,
-    _workspace_dir: &Path,
-    _job_temp: &Path,
-    _cancel: &AtomicBool,
-    _timeout: Duration,
-) -> Result<ProcessOutcome, String> {
-    Err("sandboxed execution is only supported on Windows".into())
 }
 
 fn read_bounded(reader: &mut impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
@@ -2226,7 +2177,14 @@ fn read_bounded(reader: &mut impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
 }
 
 fn normalize_workspace_key(path: &Path) -> PathBuf {
-    PathBuf::from(display_clean_path(path).to_ascii_lowercase())
+    #[cfg(windows)]
+    {
+        PathBuf::from(display_clean_path(path).to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(display_clean_path(path))
+    }
 }
 
 fn display_clean_path(path: &Path) -> String {
@@ -2385,7 +2343,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn pending_approval_queue_enforces_per_token_and_global_limits() {
         let home = std::env::temp_dir().join(format!(
@@ -2426,6 +2384,11 @@ mod tests {
                 exec: true,
             },
         };
+        let shell_mode = if cfg!(windows) {
+            ExecMode::Cmd
+        } else {
+            ExecMode::Sh
+        };
         let submit_approval = |principal: &AgentPrincipal, idx: usize| {
             let guard = access.legacy_requests.read().unwrap();
             exec.submit(
@@ -2433,7 +2396,7 @@ mod tests {
                 ExecRequest {
                     root: "work".into(),
                     cwd: None,
-                    mode: ExecMode::Cmd,
+                    mode: shell_mode,
                     command: Some(format!("echo approval-{idx}")),
                     program: None,
                     args: Vec::new(),
