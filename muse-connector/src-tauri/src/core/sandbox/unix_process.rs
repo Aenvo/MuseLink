@@ -5,7 +5,7 @@
 
 #![cfg(unix)]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -149,8 +149,54 @@ pub(crate) fn resolve_unix_command(
     }
 }
 
+/// 为 Unix 子进程和 `direct` 程序查找补全常见开发工具路径：
+/// macOS 桌面应用（`.app` 从访达/Dock/登录项启动）默认只继承极简 `PATH`（`/usr/bin:/bin:/usr/sbin:/sbin`），
+/// 不会包含 Homebrew（`/opt/homebrew/bin`）、`/usr/local/bin`、`~/.cargo/bin` 等目录。
+/// 始终保留原 `PATH` 顺序在最前，仅追加本机实际存在且尚未收录的标准目录。
+pub(crate) fn effective_unix_path(base: Option<&OsStr>) -> OsString {
+    let mut dirs_out: Vec<PathBuf> = Vec::new();
+    if let Some(raw) = base {
+        for dir in std::env::split_paths(raw) {
+            if !dir.as_os_str().is_empty() && !dirs_out.contains(&dir) {
+                dirs_out.push(dir);
+            }
+        }
+    }
+    let mut fallbacks: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        fallbacks.push(PathBuf::from("/opt/homebrew/bin"));
+        fallbacks.push(PathBuf::from("/opt/homebrew/sbin"));
+    }
+    fallbacks.push(PathBuf::from("/usr/local/bin"));
+    fallbacks.push(PathBuf::from("/usr/local/sbin"));
+    if let Some(home) = dirs::home_dir() {
+        fallbacks.push(home.join(".cargo/bin"));
+        fallbacks.push(home.join(".local/bin"));
+        #[cfg(target_os = "macos")]
+        fallbacks.push(home.join("Library/pnpm"));
+        #[cfg(not(target_os = "macos"))]
+        fallbacks.push(home.join(".local/share/pnpm"));
+        fallbacks.push(home.join(".volta/bin"));
+        fallbacks.push(home.join(".asdf/shims"));
+        fallbacks.push(home.join(".local/share/mise/shims"));
+    }
+    for sys in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        fallbacks.push(PathBuf::from(sys));
+    }
+    for dir in fallbacks {
+        if dir.is_dir() && !dirs_out.contains(&dir) {
+            dirs_out.push(dir);
+        }
+    }
+    std::env::join_paths(dirs_out).unwrap_or_else(|_| {
+        base.map(OsStr::to_os_string)
+            .unwrap_or_else(|| OsString::from("/usr/bin:/bin"))
+    })
+}
+
 pub(crate) fn resolve_unix_program(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+    let path_var = effective_unix_path(std::env::var_os("PATH").as_deref());
     for dir in std::env::split_paths(&path_var) {
         let candidate = dir.join(name);
         if is_executable_file(&candidate) {
@@ -223,8 +269,17 @@ where
         .stderr(Stdio::piped())
         .env_clear();
 
+    let mut has_path = false;
     for (k, v) in clean_env_pairs(std::env::vars_os(), &spec.temp_dir) {
-        cmd.env(k, v);
+        if k == OsStr::new("PATH") {
+            has_path = true;
+            cmd.env(&k, effective_unix_path(Some(v.as_os_str())));
+        } else {
+            cmd.env(k, v);
+        }
+    }
+    if !has_path {
+        cmd.env("PATH", effective_unix_path(None));
     }
 
     // SAFETY: `pre_exec` 闭包仅调用 async-signal-safe 的 POSIX/Linux 系统调用
@@ -331,5 +386,25 @@ mod tests {
             "grandchild kept pipe open after process group termination"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn effective_unix_path_preserves_order_dedups_and_appends_standard_dirs() {
+        let joined = effective_unix_path(Some(OsStr::new("/usr/bin:/bin:/usr/bin")));
+        let parts: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(
+            parts.first().map(PathBuf::as_path),
+            Some(Path::new("/usr/bin"))
+        );
+        assert_eq!(parts.get(1).map(PathBuf::as_path), Some(Path::new("/bin")));
+        assert_eq!(
+            parts.iter().filter(|p| *p == Path::new("/usr/bin")).count(),
+            1,
+            "duplicate PATH entries should be removed"
+        );
+        #[cfg(target_os = "macos")]
+        if Path::new("/opt/homebrew/bin").is_dir() {
+            assert!(parts.contains(&PathBuf::from("/opt/homebrew/bin")));
+        }
     }
 }

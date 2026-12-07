@@ -7,9 +7,13 @@
 ## [Unreleased]
 
 ### 추가됨
-- **Linux 쓰기 제한 샌드박스 명령 실행 및 크로스 디바이스 원격 승인 지원**: Linux 환경에서도 제어된 명령 실행(`direct`, `sh`, `bash`), 로컬 승인 창, 4시간 프로젝트 세션, 단계별 시간 제한 자동 승인 및 `/approval` 크로스 디바이스 원격 승인 콘솔을 사용할 수 있으며, 공용 크로스 플랫폼 샌드박스 추상화를 구축했습니다(macOS Seatbelt 백엔드도 동일 추상화에 통합되어 실기기 검증 후 활성화 예정).
-  - `core/sandbox`를 공용 추상화 계층과 플랫폼별 백엔드(`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`)로 분리했습니다. Linux에서는 `bubblewrap`을 우선 사용해(읽기 전용 루트 FS, 작업 공간·작업별 임시 디렉터리만 쓰기 허용, `--unshare-pid --die-with-parent`, `.git/hooks` 읽기 전용 잠금, `~/.muse-bridge`·`~/.ssh` 등 민감 디렉터리 `--tmpfs` 마스킹) `bwrap`이나 비특권 userns가 불가한 경우 네이티브 커널 Landlock LSM(Kernel ≥ 5.13)으로 자동 폴백하며, 둘 다 불가하면 fail-closed로 거부합니다.
-  - `unix_process.rs`에 독립 프로세스 그룹 기반 하위 프로세스 트리 정리(`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`)를 구현하고, `exec_policy.rs`에 `sh`/`bash`/`zsh` 모드 및 Unix 권한 상승·시스템 서비스 변경·다운로드 즉시 실행·난독화·강제 삭제·민감 경로 규칙을 추가했으며, UI·원격 승인 콘솔·연결 안내 4개 언어 문구를 동기화했습니다.
+- **Linux 및 macOS 쓰기 제한 샌드박스 명령 실행과 크로스 디바이스 원격 승인 지원**: Windows에 이어 Linux와 macOS에서도 제어된 명령 실행(Linux: `direct`/`sh`/`bash`, macOS: `direct`/`zsh`/`bash`/`sh`), 로컬 승인 창, 4시간 프로젝트 세션, 단계별 시간 제한 자동 승인 및 `/approval` 크로스 디바이스 원격 승인 콘솔을 완전히 지원합니다.
+  - `core/sandbox`를 공용 추상화 계층과 3개 플랫폼 백엔드(`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`)로 분리했습니다. Linux는 `bubblewrap`(읽기 전용 루트 FS, 작업 공간·작업별 임시 디렉터리만 쓰기 허용, `--unshare-pid --die-with-parent`, `.git/hooks` 읽기 전용 잠금, 민감 디렉터리 `--tmpfs` 마스킹)을 우선 사용하고 불가 시 네이티브 커널 Landlock LSM(Kernel ≥ 5.13)으로 자동 폴백합니다. macOS는 내장 `/usr/bin/sandbox-exec`(Seatbelt) 가용성을 경량 프로브로 확인한 뒤 쓰기 제한 프로필을 동적 생성하여 작업 공간·작업별 임시 디렉터리 외 쓰기를 기본 거부하고, `.git/hooks` 쓰기 차단 및 `.git` 이름 변경/삭제 우회 방지, `LaunchAgents`/`LaunchDaemons` 보호, `~/.muse-bridge`·`~/.ssh`·`~/Library/Keychains` 등 읽기/쓰기 차단을 적용하며 `TMPDIR` 중간 상위 디렉터리에는 `file-read-metadata`만 허용합니다. 어떤 플랫폼에서도 샌드박스를 사용할 수 없으면 fail-closed로 거부합니다.
+  - `unix_process.rs`에 독립 프로세스 그룹 기반 하위 프로세스 트리 정리(`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`)와 Finder/Dock에서 실행된 macOS 앱용 `PATH` 보완(`/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin` 등)을 추가했습니다. `exec_policy.rs`에 `sh`/`bash`/`zsh` 모드 및 Unix/macOS 권한 상승·시스템 관리(`launchctl`, `security`, `spctl`, `sandbox-exec`, `osascript` 등)·다운로드 즉시 실행·난독화·강제 삭제·민감 경로(`Library/Keychains`, `LaunchAgents`, `.git/hooks`) 규칙을 확장하고, `lib.rs`에 macOS 승인·연결 전환 창의 전체 Space 임시 표시, 비포커스 상태(전체 화면 앱 포함) 시스템 알림 배너 및 클릭 시 포커스 이동, 자동 숨김 시 이전 앱으로 포커스 반환 및 Dock 클릭 복원을 추가했으며, UI·원격 승인 콘솔·4개 언어 연결 안내 및 문서를 동기화했습니다.
+
+### 수정 및 개선
+- **macOS에서 아래로 스크롤하거나 입력란에 포커스한 뒤 다시 위로 올릴 때 상단 제목 표시줄과 내비게이션 탭이 가려져 돌아오지 않는 문제 수정**: 루트 문서와 스크롤 컨테이너의 `overflow` 및 `overscroll-behavior` 경계를 고정해 긴 페이지에서도 상단 영역이 항상 유지되도록 했습니다.
+  - `src/index.css`, `src/App.tsx`, `src/components/ui/scroll-area.tsx`에서 `html`/`body`/`#root`, `<main>`, `<Tabs>`, `ScrollArea`에 `overflow: hidden`과 `overscroll-behavior`를 적용해 WKWebView 오버스크롤 전파 및 `scrollIntoView`로 인한 외부 문서 스크롤을 차단했습니다.
 
 ## [v0.5.6] - 2026-12-07
 

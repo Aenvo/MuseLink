@@ -2254,6 +2254,14 @@ impl ServiceController {
             && crate::core::sandbox::detect_sandbox_backend()
                 == crate::core::sandbox::SandboxBackend::Unsupported
         {
+            if cfg!(target_os = "macos") {
+                return Err(msg(
+                    "未检测到可用的 macOS 系统沙箱（/usr/bin/sandbox-exec 不可用）",
+                    "No supported macOS OS sandbox was detected (/usr/bin/sandbox-exec is unavailable)",
+                    "利用可能な macOS サンドボックスが見つかりません（/usr/bin/sandbox-exec を利用できません）",
+                    "사용 가능한 macOS 샌드박스를 찾을 수 없습니다(/usr/bin/sandbox-exec를 사용할 수 없음)",
+                ));
+            }
             return Err(msg(
                 "未检测到可用的系统沙箱（请安装 bubblewrap 或使用支持 Landlock 的 Linux 内核）",
                 "No supported OS sandbox was detected (install bubblewrap or use a Linux kernel with Landlock enabled)",
@@ -3837,7 +3845,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     #[tokio::test]
     async fn old_exec_preference_cannot_advertise_an_unsupported_runtime() {
         let profile = profile();
@@ -3858,7 +3866,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn exec_availability_requires_readable_and_writable_scope() {
         let profile = profile();
@@ -4388,11 +4396,16 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn exec_ceiling_busy_gate_is_global_across_principals() {
         use crate::core::exec_policy::{ExecMode, ExecRequest};
         use crate::core::exec_runtime::{ExecJobStatus, ExecSubmitError};
+        let (shell_mode, sleep_cmd) = if cfg!(windows) {
+            (ExecMode::Cmd, "ping -n 30 127.0.0.1")
+        } else {
+            (ExecMode::Sh, "sleep 30")
+        };
         let profile = profile();
         let home = profile.home.clone();
         let controller = ServiceController::open_inner(profile, Some(0));
@@ -4432,8 +4445,8 @@ mod tests {
                 principal,
                 ExecRequest {
                     root: alias.into(),
-                    mode: ExecMode::Cmd,
-                    command: Some("ping -n 30 127.0.0.1".into()),
+                    mode: shell_mode,
+                    command: Some(sleep_cmd.into()),
                     ..Default::default()
                 },
                 controller.access.legacy_requests.read().unwrap(),
@@ -4511,11 +4524,16 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn exec_submit_returns_promptly_despite_large_wait_ms() {
         use crate::core::exec_policy::{ExecMode, ExecRequest};
         use crate::core::exec_runtime::ExecJobStatus;
+        let (shell_mode, sleep_cmd) = if cfg!(windows) {
+            (ExecMode::Cmd, "ping -n 30 127.0.0.1")
+        } else {
+            (ExecMode::Sh, "sleep 30")
+        };
         let profile = profile();
         let home = profile.home.clone();
         let controller = ServiceController::open_inner(profile, Some(0));
@@ -4543,8 +4561,8 @@ mod tests {
                 &principal,
                 ExecRequest {
                     root: "a".into(),
-                    mode: ExecMode::Cmd,
-                    command: Some("ping -n 30 127.0.0.1".into()),
+                    mode: shell_mode,
+                    command: Some(sleep_cmd.into()),
                     wait_ms: Some(10_000),
                     ..Default::default()
                 },
@@ -4571,9 +4589,17 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn agent_exec_submit_awaiting_approval_returns_promptly_despite_large_wait_ms() {
+        let (shell_mode, grandchild_cmd) = if cfg!(windows) {
+            (
+                "cmd",
+                "start /b cmd /c \"ping -n 30 127.0.0.1 >nul\" & echo longpoll-ok",
+            )
+        } else {
+            ("sh", "sleep 30 & echo longpoll-ok")
+        };
         let profile = profile();
         let home = profile.home.clone();
         profile.initialize_development().unwrap();
@@ -4619,8 +4645,8 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "demo-longpoll",
-                "mode": "cmd",
-                "command": "start /b cmd /c \"ping -n 30 127.0.0.1 >nul\" & echo longpoll-ok",
+                "mode": shell_mode,
+                "command": grandchild_cmd,
                 "wait_ms": 10000
             }))
             .send()
@@ -4635,11 +4661,16 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn tightening_access_only_revokes_affected_jobs() {
         use crate::core::exec_policy::{ExecMode, ExecRequest};
         use crate::core::exec_runtime::ExecJobStatus;
+        let (shell_mode, sleep_cmd) = if cfg!(windows) {
+            (ExecMode::Cmd, "ping -n 30 127.0.0.1")
+        } else {
+            (ExecMode::Sh, "sleep 30")
+        };
         let profile = profile();
         let home = profile.home.clone();
         let controller = ServiceController::open_inner(profile, Some(0));
@@ -4669,8 +4700,8 @@ mod tests {
                     &principal,
                     ExecRequest {
                         root: alias.into(),
-                        mode: ExecMode::Cmd,
-                        command: Some("ping -n 30 127.0.0.1".into()),
+                        mode: shell_mode,
+                        command: Some(sleep_cmd.into()),
                         ..Default::default()
                     },
                     controller.access.legacy_requests.read().unwrap(),
@@ -4742,7 +4773,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn agent_exec_enforces_toggle_approval_session_and_sandbox_boundary() {
         let profile = profile();
@@ -4987,7 +5018,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn agent_exec_long_poll_wakes_on_approval_denial_and_grandchild_exit() {
         let profile = profile();
@@ -4995,6 +5026,14 @@ mod tests {
         profile.initialize_development().unwrap();
         let project = home.join("files/demo-longpoll");
         std::fs::create_dir_all(&project).unwrap();
+        let (shell_mode, grandchild_cmd) = if cfg!(windows) {
+            (
+                "cmd",
+                "start /b cmd /c \"ping -n 30 127.0.0.1 >nul\" & echo longpoll-ok",
+            )
+        } else {
+            ("sh", "sleep 30 & echo longpoll-ok")
+        };
 
         let controller = ServiceController::open_inner(profile.clone(), Some(0));
         controller
@@ -5031,8 +5070,8 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "demo-longpoll",
-                "mode": "cmd",
-                "command": "start /b cmd /c \"ping -n 30 127.0.0.1 >nul\" & echo longpoll-ok"
+                "mode": shell_mode,
+                "command": grandchild_cmd
             }))
             .send()
             .await
@@ -5096,7 +5135,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "demo-longpoll",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo should-deny"
             }))
             .send()
@@ -5138,7 +5177,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "demo-longpoll",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo concurrent-and-revoke"
             }))
             .send()
@@ -5395,10 +5434,11 @@ mod tests {
         std::fs::remove_dir_all(agent_home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn multi_token_exec_isolates_jobs_sessions_and_single_token_revocation() {
         use crate::core::agent_tokens::AgentTokenScopes;
+        let shell_mode = if cfg!(windows) { "cmd" } else { "sh" };
 
         let profile = profile();
         let home = profile.home.clone();
@@ -5480,7 +5520,7 @@ mod tests {
                 .json(&json!({
                     "root": "work",
                     "cwd": "team-proj",
-                    "mode": "cmd",
+                    "mode": shell_mode,
                     "command": "echo hi",
                 }))
                 .send()
@@ -5497,7 +5537,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "team-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo from-a",
             }))
             .send()
@@ -5546,7 +5586,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "team-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo from-b",
             }))
             .send()
@@ -5598,12 +5638,19 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn remote_approval_isolation_pairing_csrf_pin_and_routing_work_end_to_end() {
         use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
         use crate::core::remote_approval::RemoteApprovalMode;
         use reqwest::header::{COOKIE, HeaderValue};
+        let shell_mode = if cfg!(windows) {
+            "cmd"
+        } else if cfg!(target_os = "macos") {
+            "zsh"
+        } else {
+            "sh"
+        };
 
         let profile = profile();
         let home = profile.home.clone();
@@ -5736,11 +5783,21 @@ mod tests {
             401
         );
 
-        // Approval session secret MUST NOT work on /agent/v1/*
+        // Approval session secret MUST NOT work on /agent/v1/* (neither Bearer nor Cookie)
         assert_eq!(
             client
                 .get(format!("{origin}/agent/v1/roots"))
                 .bearer_auth(raw_sid)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            client
+                .get(format!("{origin}/agent/v1/roots"))
+                .header(COOKIE, &cookie_pair)
                 .send()
                 .await
                 .unwrap()
@@ -5779,7 +5836,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "diag-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo remote-ok",
             }))
             .send()
@@ -5806,6 +5863,21 @@ mod tests {
                     "{origin}/approval/api/approvals/{approval_id}/decide"
                 ))
                 .header(COOKIE, &cookie_pair)
+                .json(&json!({"decision": "allow_once"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        // Wrong CSRF header -> 403
+        assert_eq!(
+            client
+                .post(format!(
+                    "{origin}/approval/api/approvals/{approval_id}/decide"
+                ))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", "wrong-csrf-token")
                 .json(&json!({"decision": "allow_once"}))
                 .send()
                 .await
@@ -5865,7 +5937,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "diag-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo unsandboxed-check",
                 "unsandboxed": true,
             }))
@@ -5956,11 +6028,12 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn timed_auto_approve_tiers_hard_floor_and_memory_only() {
         use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
         use crate::core::exec_runtime::TimedGrantTier;
+        let shell_mode = if cfg!(windows) { "cmd" } else { "sh" };
 
         let profile = profile();
         let home = profile.home.clone();
@@ -6021,7 +6094,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo tier2-ok",
             }))
             .send()
@@ -6038,7 +6111,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo need-prompt",
                 "unsandboxed": true,
             }))
@@ -6055,7 +6128,7 @@ mod tests {
             .unwrap();
 
         // Tier 2 (Sandbox) still requires manual approval for obfuscated_command.
-        // Use a benign `cmd` echo containing `-enc` instead of spawning real `powershell -enc`,
+        // Use a benign shell echo containing `-enc` instead of spawning real `powershell -enc`,
         // so Windows AV/HIPS (e.g. Huorong) never flags `cargo test` as suspicious PowerShell.
         let obf_tier2: Value = client
             .post(format!("{origin}/agent/v1/exec"))
@@ -6063,7 +6136,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo -enc benign-fixture",
             }))
             .send()
@@ -6089,7 +6162,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo tier3-ok",
                 "unsandboxed": true,
             }))
@@ -6107,7 +6180,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "ops-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo -enc benign-fixture",
             }))
             .send()
@@ -6148,12 +6221,17 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn remote_approval_v051_hardening_r7_r8_audit_and_env_scrub() {
         use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
         use crate::core::remote_approval::RemoteApprovalMode;
         use reqwest::header::COOKIE;
+        let (shell_mode, env_echo_cmd) = if cfg!(windows) {
+            ("cmd", "echo KEY=[%MUSE_R14_TEST_API_KEY%]")
+        } else {
+            ("sh", "echo KEY=[$MUSE_R14_TEST_API_KEY]")
+        };
 
         let profile = profile();
         let home = profile.home.clone();
@@ -6318,7 +6396,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "hardening-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo token-a-cmd",
             }))
             .send()
@@ -6341,8 +6419,8 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "hardening-proj",
-                "mode": "cmd",
-                "command": "echo KEY=[%MUSE_R14_TEST_API_KEY%]",
+                "mode": shell_mode,
+                "command": env_echo_cmd,
             }))
             .send()
             .await
@@ -6439,7 +6517,7 @@ mod tests {
             .json(&json!({
                 "root": "work",
                 "cwd": "hardening-proj",
-                "mode": "cmd",
+                "mode": shell_mode,
                 "command": "echo local-deny-ok",
             }))
             .send()
@@ -6490,7 +6568,7 @@ mod tests {
     #[tokio::test]
     async fn agent_connection_endpoint_reports_readonly_posture_across_providers() {
         use crate::core::access::{AccessPolicy, GrantScope, ScopeMode};
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         use crate::core::remote_approval::RemoteApprovalMode;
 
         let home = std::env::temp_dir().join(format!("muse-conn-posture-{}", token::generate()));
@@ -6572,7 +6650,7 @@ mod tests {
             )
             .await
             .unwrap();
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             controller.set_exec_enabled(true).await.unwrap();
             controller
@@ -6596,13 +6674,13 @@ mod tests {
         assert_eq!(body["exposure"], "tailnet");
         assert_eq!(body["tailnet_only"], true);
         assert_eq!(body["https_port"], 443);
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             assert_eq!(body["remote_approval"]["enabled"], true);
             assert_eq!(body["remote_approval"]["mode"], "remote_preferred");
             assert_eq!(body["remote_approval"]["pin_configured"], true);
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             assert_eq!(body["remote_approval"]["enabled"], false);
             assert_eq!(body["remote_approval"]["pin_configured"], false);
@@ -7498,6 +7576,226 @@ mod tests {
                 .unwrap()
                 .contains("remote-linux-ok")
         );
+
+        controller.shutdown().await;
+        drop(controller);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_remote_approval_exec_and_sandbox_work_end_to_end() {
+        use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::core::remote_approval::RemoteApprovalMode;
+        use crate::core::sandbox::SandboxBackend;
+        use reqwest::header::COOKIE;
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let proj = home.join("files/macos-remote-proj");
+        let outside = home.join("outside-macos");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        assert_eq!(
+            controller.snapshot().sandbox_backend,
+            SandboxBackend::MacosSeatbelt
+        );
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller
+            .set_remote_approval_config(true, RemoteApprovalMode::RemoteOnly)
+            .await
+            .unwrap();
+        controller.set_remote_approval_pin("246810").unwrap();
+
+        let tok = controller
+            .create_agent_token(AgentTokenDraft {
+                note: "macos-remote-muse".into(),
+                scopes: AgentTokenScopes {
+                    search: true,
+                    read: true,
+                    write: true,
+                    exec: true,
+                },
+                roots: None,
+            })
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // 1) 生成一次性配对码并完成远程审批浏览器配对
+        let issued = controller.create_remote_pairing_code("Mac Safari").unwrap();
+        let pair_resp = client
+            .post(format!("{origin}/approval/api/pair"))
+            .json(&json!({"code": issued.code, "label": "Mac Safari"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), 200);
+        let cookie_pair = pair_resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|s| s.split(';').next().map(str::to_owned))
+            .expect("missing approval session cookie");
+        let pair_body: Value = pair_resp.json().await.unwrap();
+        let csrf = pair_body["csrf_token"].as_str().unwrap().to_owned();
+
+        // 2) 提交一条 zsh 命令（进入待审批）
+        let exec_resp = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "macos-remote-proj",
+                "mode": "zsh",
+                "command": "echo remote-macos-ok > remote.txt",
+                "reason": "verify macos remote approval"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(exec_resp.status(), 202);
+        let exec_body: Value = exec_resp.json().await.unwrap();
+        assert_eq!(exec_body["status"], "awaiting_approval");
+        let job_id = exec_body["job_id"].as_str().unwrap().to_owned();
+        let approval_id = exec_body["approval"]["id"].as_str().unwrap().to_owned();
+
+        // RemoteOnly 模式下禁止本机直接放行
+        assert!(
+            controller
+                .resolve_exec_approval(&approval_id, ApprovalDecision::AllowOnce)
+                .is_err()
+        );
+
+        // 3) 经远程审批台批准该命令（校验 CSRF）
+        let decide_resp = client
+            .post(format!(
+                "{origin}/approval/api/approvals/{approval_id}/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("X-MuseLink-CSRF", &csrf)
+            .json(&json!({"decision": "allow_once"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(decide_resp.status(), 200);
+
+        let mut finished = Value::Null;
+        for _ in 0..5 {
+            let poll: Value = client
+                .get(format!("{origin}/agent/v1/exec/{job_id}?wait_ms=10000"))
+                .bearer_auth(&tok.secret)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if poll["status"] != "running" {
+                finished = poll;
+                break;
+            }
+        }
+        assert_eq!(finished["status"], "completed");
+        assert_eq!(finished["exit_code"], 0);
+        assert_eq!(finished["sandboxed"], true);
+        assert!(
+            std::fs::read_to_string(proj.join("remote.txt"))
+                .unwrap()
+                .contains("remote-macos-ok")
+        );
+
+        // 4) 高风险命令（写工作区外且触发 Always 档）经远程审批必须验证 PIN，且放行后仍被 Seatbelt 拦截写工作区外
+        let escaped_file = outside.join("macos-escaped.txt");
+        let high_resp = client
+            .post(format!("{origin}/agent/v1/exec"))
+            .bearer_auth(&tok.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "macos-remote-proj",
+                "mode": "zsh",
+                "command": format!("rm -rf nonexistent_tmp && echo escape > \"{}\"", escaped_file.display()),
+                "reason": "verify high-risk PIN and Seatbelt boundary"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(high_resp.status(), 202);
+        let high_body: Value = high_resp.json().await.unwrap();
+        assert_eq!(high_body["status"], "awaiting_approval");
+        let high_job_id = high_body["job_id"].as_str().unwrap().to_owned();
+        let high_apr_id = high_body["approval"]["id"].as_str().unwrap().to_owned();
+
+        // 缺少 PIN 必须被拒绝
+        let no_pin_resp = client
+            .post(format!(
+                "{origin}/approval/api/approvals/{high_apr_id}/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("X-MuseLink-CSRF", &csrf)
+            .json(&json!({"decision": "allow_once"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_pin_resp.status(), 403);
+
+        // 带正确 PIN 放行后，Seatbelt 仍拒绝写工作区外部路径
+        let with_pin_resp = client
+            .post(format!(
+                "{origin}/approval/api/approvals/{high_apr_id}/decide"
+            ))
+            .header(COOKIE, &cookie_pair)
+            .header("X-MuseLink-CSRF", &csrf)
+            .json(&json!({"decision": "allow_once", "pin": "246810"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_pin_resp.status(), 200);
+
+        let mut high_finished = Value::Null;
+        for _ in 0..5 {
+            let poll: Value = client
+                .get(format!(
+                    "{origin}/agent/v1/exec/{high_job_id}?wait_ms=10000"
+                ))
+                .bearer_auth(&tok.secret)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if poll["status"] != "running" {
+                high_finished = poll;
+                break;
+            }
+        }
+        assert_eq!(high_finished["status"], "completed");
+        assert_ne!(high_finished["exit_code"], 0);
+        assert!(!escaped_file.exists());
 
         controller.shutdown().await;
         drop(controller);

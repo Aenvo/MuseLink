@@ -7,9 +7,13 @@
 ## [Unreleased]
 
 ### 新增功能
-- **Linux 写受限沙箱命令执行与跨设备远程审批适配**：Linux 设备现已支持受控命令执行（`direct`、`sh`、`bash`）、本地审批弹窗、4 小时项目会话授权、分档限时免审批及 `/approval` 跨设备远程审批台，并建立跨平台沙箱统一抽象（macOS Seatbelt 沙箱已接入同套抽象，待 macOS 实机验收后解锁）。
-  - 将 `core/sandbox` 拆分为统一抽象层与平台后端（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`），Linux 优先使用 `bubblewrap`（只读根文件系统、工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁定 `.git/hooks` 只读并 `--tmpfs` 遮蔽 `~/.muse-bridge` / `~/.ssh` 等敏感目录），在未装 `bwrap` 或非特权 userns 受限时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13），两者均不可用时严格 fail-closed 拒绝执行。
-  - 在 `unix_process.rs` 通过独立进程组（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）回收整棵孙进程树，并在 `exec_policy.rs` 扩展 POSIX Shell（`sh`/`bash`/`zsh`）与 Unix 提权/系统管理、下载摇篮、混淆、递归强删及敏感路径风险规则；同步更新前端、远程审批台与接入说明四语文案。
+- **Linux 与 macOS 写受限沙箱命令执行及跨设备远程审批适配**：Linux 与 macOS 现已与 Windows 一样完整支持受控命令执行（Linux 支持 `direct`/`sh`/`bash`，macOS 支持 `direct`/`zsh`/`bash`/`sh`）、本地审批弹窗、4 小时项目会话授权、分档限时免审批及 `/approval` 跨设备远程审批台。
+  - 将 `core/sandbox` 拆分为统一抽象层与三平台后端（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）：Linux 优先使用 `bubblewrap`（只读根文件系统、工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁定 `.git/hooks` 只读并 `--tmpfs` 遮蔽敏感目录），不可用时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13）；macOS 使用内置 `/usr/bin/sandbox-exec`（Seatbelt）动态生成写受限规则，启动前轻探针核实可用性，默认拒绝全盘写入并放行当前工作区与单任务临时目录，锁死 `.git/hooks` 不可写且禁止重命名/删除 `.git` 目录，拦截 `LaunchAgents`/`LaunchDaemons` 写入，遮蔽 `~/.muse-bridge`、`~/.ssh`、`~/Library/Keychains` 等敏感目录并对 `TMPDIR` 中间祖先目录仅放行 `file-read-metadata`；任一平台沙箱不可用时严格 fail-closed 拒绝执行。
+  - 在 `unix_process.rs` 通过独立进程组（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）回收整棵孙进程树，并自动为从访达/Dock 启动的 macOS 桌面应用补全 Homebrew（`/opt/homebrew/bin`）、`/usr/local/bin`、`~/.cargo/bin` 等标准开发工具 `PATH`；在 `exec_policy.rs` 扩展 POSIX Shell（`sh`/`bash`/`zsh`）及 Unix/macOS 提权与系统管理（含 `launchctl`/`security`/`spctl`/`sandbox-exec`/`osascript`）、下载摇篮、混淆、递归强删及敏感路径（含 `Library/Keychains`/`LaunchAgents`/`.git/hooks`）风险规则；在 `lib.rs` 为 macOS 审批与通道切换弹窗补充跨 Space 临时可见、未聚焦时（含全屏应用）系统通知横幅提醒与点击直达、自动收起后交还前台焦点及 Dock 点击恢复；同步更新前端、远程审批台与四语接入说明及文档。
+
+### 问题修复与体验优化
+- **修复 macOS 窗口向下滚动或聚焦输入框后顶部标题栏与导航栏被顶出视口且无法回滚的问题**：锁定根文档与滚动容器的 `overflow` 与 `overscroll-behavior` 边界，确保长页面回滑时顶部栏始终固定可见。
+  - 在 `src/index.css`、`src/App.tsx` 与 `src/components/ui/scroll-area.tsx` 为 `html`/`body`/`#root`、`<main>`、`<Tabs>` 及 `ScrollArea` 统一设置 `overflow: hidden` 与 `overscroll-behavior`，阻断 WKWebView 惯性回弹及 `scrollIntoView` 触发外层文档滚动。
 
 ## [v0.5.6] - 2026-12-07
 

@@ -7,9 +7,13 @@
 ## [Unreleased]
 
 ### 新機能
-- **Linux 書き込み制限付きサンドボックス実行とクロスデバイス リモート承認に対応**：Linux 環境でも制御されたコマンド実行（`direct`・`sh`・`bash`）、ローカル承認ダイアログ、4 時間プロジェクトセッション、段階別自動承認、および `/approval` クロスデバイス リモート承認コンソールを利用できるようになり、クロスプラットフォーム共通サンドボックス基盤を整備しました（macOS の Seatbelt バックエンドも同一抽象へ組み込み済みで、実機検証後に解放予定）。
-  - `core/sandbox` を共通抽象とプラットフォーム別実装（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）へ分割。Linux は `bubblewrap` を優先（読み取り専用ルート FS、作業ディレクトリ・ジョブ専用一時ディレクトリのみ書き込み可、`--unshare-pid --die-with-parent`、`.git/hooks` の読み取り専用固定、`~/.muse-bridge`・`~/.ssh` 等の `--tmpfs` 遮蔽）し、`bwrap` または非特権 userns が使えない場合はカーネル標準の Landlock LSM（Kernel ≥ 5.13）へ自動フォールバック、いずれも利用不可の場合はフェイルクローズで拒否します。
-  - `unix_process.rs` に独立プロセスグループ単位の子プロセスツリー回収（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）を追加し、`exec_policy.rs` へ `sh`/`bash`/`zsh` および Unix の権限昇格・システム変更・ダウンロード即実行・難読化・強制削除・機密パス検知ルールを拡張。UI・リモート承認コンソール・接続手順の 4 言語文言も同期しました。
+- **Linux・macOS の書き込み制限付きサンドボックス実行とクロスデバイス リモート承認に対応**：Windows に加え Linux・macOS でも、制御されたコマンド実行（Linux は `direct`/`sh`/`bash`、macOS は `direct`/`zsh`/`bash`/`sh`）、ローカル承認ダイアログ、4 時間プロジェクトセッション、段階別自動承認、および `/approval` クロスデバイス リモート承認コンソールを完全サポートしました。
+  - `core/sandbox` を共通抽象と 3 プラットフォーム別バックエンド（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）へ分割。Linux は `bubblewrap`（読み取り専用ルート FS・作業ディレクトリとジョブ専用一時ディレクトリのみ書き込み可・`--unshare-pid --die-with-parent`・`.git/hooks` 読み取り専用固定・機密ディレクトリの `--tmpfs` 遮蔽）を優先し、利用不可時はカーネル標準の Landlock LSM（Kernel ≥ 5.13）へ自動フォールバック。macOS は内蔵 `/usr/bin/sandbox-exec`（Seatbelt）の軽量プローブ後に書き込み制限プロファイルを動的生成し、作業ディレクトリとジョブ専用一時ディレクトリ以外の書き込みを既定拒否、`.git/hooks` 書き込み禁止および `.git` リネーム／削除回避の阻止、`LaunchAgents`/`LaunchDaemons` 保護、`~/.muse-bridge`・`~/.ssh`・`~/Library/Keychains` 等の読み書き遮蔽、ならびに `TMPDIR` 中間祖先ディレクトリへの `file-read-metadata` のみ許可を実装。いずれのプラットフォームでもサンドボックス利用不可時はフェイルクローズで拒否します。
+  - `unix_process.rs` に独立プロセスグループ単位の子プロセスツリー回収（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）および Finder / Dock 起動の macOS アプリ向け `PATH` 補完（`/opt/homebrew/bin`・`/usr/local/bin`・`~/.cargo/bin` 等）を追加。`exec_policy.rs` に `sh`/`bash`/`zsh` および Unix・macOS の権限昇格／システム管理（`launchctl`・`security`・`spctl`・`sandbox-exec`・`osascript` 等）・ダウンロード即実行・難読化・強制削除・機密パス（`Library/Keychains`・`LaunchAgents`・`.git/hooks`）ルールを拡張し、`lib.rs` に macOS 承認・接続切替ダイアログの一時的スペース横断表示、非フォーカス時（フルスクリーンアプリ上を含む）のシステム通知バナーとクリック復帰、自動非表示後のフォーカス返還および Dock クリック復元を追加。UI・リモート承認コンソール・4 言語の接続手順およびドキュメントも同期しました。
+
+### 不具合修正・改善
+- **macOS で画面を下へスクロールしたり入力欄へフォーカスした後に、上部のヘッダーとナビゲーションバーが押し出されて戻らなくなる不具合を修正**：ルート文書とスクロールコンテナの `overflow`・`overscroll-behavior` を固定し、長いページでも上部バーが常に表示されるようにしました。
+  - `src/index.css`・`src/App.tsx`・`src/components/ui/scroll-area.tsx` で `html`/`body`/`#root`・`<main>`・`<Tabs>`・`ScrollArea` に `overflow: hidden` と `overscroll-behavior` を適用し、WKWebView のオーバースクロール連鎖や `scrollIntoView` による外側文書のスクロールを防止しました。
 
 ## [v0.5.6] - 2026-12-07
 

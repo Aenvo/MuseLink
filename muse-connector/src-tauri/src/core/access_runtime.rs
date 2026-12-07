@@ -2668,6 +2668,7 @@ mod tests {
         assert_eq!(access.index_status().bytes, Some(0));
         drop(access);
 
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut access = fixture.open();
         #[cfg(windows)]
         {

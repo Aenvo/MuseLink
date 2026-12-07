@@ -1,7 +1,7 @@
 //! 跨平台命令执行沙箱抽象：
 //! - Windows: Restricted Token (WRITE_RESTRICTED) + 工作区合成 SID ACL + Job Object
 //! - Linux: Bubblewrap (`bwrap`) 优先 + Landlock LSM 内核写受限自动回退；均不可用时严格 fail-closed
-//! - macOS: Seatbelt (`sandbox-exec`) 动态配置（本轮已接入统一抽象，待 macOS 实机验收后解锁开关）
+//! - macOS: Seatbelt (`/usr/bin/sandbox-exec`) 动态配置，不可用时严格 fail-closed
 //!
 //! 任何平台的沙箱初始化失败都直接返回错误，绝不静默降级为无隔离裸跑。
 
@@ -80,9 +80,8 @@ pub(crate) struct ExecSpec {
 }
 
 /// 当前平台是否已开放受控命令执行能力。
-/// macOS 的 `sandbox-exec` 后端已接入共享抽象，待实机验证后加入此处即可解锁。
 pub(crate) const fn platform_exec_supported() -> bool {
-    cfg!(any(windows, target_os = "linux"))
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
 /// 探测当前平台可用的写受限沙箱后端。
@@ -191,8 +190,8 @@ pub(crate) fn strip_verbatim_path(path: &Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
 }
 
-/// 收集 Unix 沙箱需额外保护的敏感目录（仅返回实际存在且安全可遮蔽的路径）。
-#[cfg(unix)]
+/// 收集 Linux 沙箱需额外保护的敏感目录（仅返回实际存在且安全可遮蔽的路径）。
+#[cfg(target_os = "linux")]
 pub(crate) fn collect_unix_sensitive_dirs(muse_home: Option<&Path>, cwd: &Path) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(home) = muse_home {
@@ -206,6 +205,7 @@ pub(crate) fn collect_unix_sensitive_dirs(muse_home: Option<&Path>, cwd: &Path) 
             ".aws",
             ".kube",
             ".docker",
+            ".azure",
             ".config/gcloud",
             ".config/gh",
         ] {

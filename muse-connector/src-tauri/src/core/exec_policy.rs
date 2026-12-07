@@ -424,6 +424,7 @@ fn classify_direct(program: &str, args: &[String]) -> (RiskTier, Vec<&'static st
             | "diskutil"
             | "dscl"
             | "security"
+            | "spctl"
             | "osascript"
     ) {
         return (RiskTier::Always, vec!["system_admin_tool"]);
@@ -785,15 +786,19 @@ fn inspect_shell_high_risk(command: &str) -> Vec<&'static str> {
             "chroot",
             "nsenter",
             "unshare",
+            "bwrap",
+            "sandbox-exec",
             "csrutil",
             "diskutil",
             "dscl",
+            "spctl",
             "osascript",
         ],
     ) || lower.contains("-verb runas")
         || has_non_readonly_reg_or_sc(&lower)
         || has_non_readonly_registry_provider(&lower)
         || has_non_readonly_unix_service(&lower)
+        || has_macos_security_cli(&lower)
     {
         push("system_admin_tool");
     }
@@ -831,6 +836,7 @@ fn inspect_shell_high_risk(command: &str) -> Vec<&'static str> {
         || lower.contains("/etc/sudoers")
         || lower.contains("launchagents")
         || lower.contains("launchdaemons")
+        || lower.contains("library/keychains")
         || lower.contains("config/autostart")
     {
         push("sensitive_path");
@@ -860,6 +866,25 @@ fn has_unix_base64_exec(lower: &str) -> bool {
         }
     }
     false
+}
+
+fn has_macos_security_cli(lower: &str) -> bool {
+    lower.split([';', '|', '&', '\n']).any(|segment| {
+        let tokens = shell_tokens(segment);
+        let Some(first) = tokens.first().copied() else {
+            return false;
+        };
+        let cmd = if matches!(first, "env" | "command" | "exec") {
+            tokens
+                .iter()
+                .skip(1)
+                .find(|t| !t.starts_with('-') && !t.contains('='))
+                .copied()
+        } else {
+            Some(first)
+        };
+        cmd.is_some_and(|t| t.rsplit(['\\', '/']).next() == Some("security"))
+    })
 }
 
 fn has_non_readonly_unix_service(lower: &str) -> bool {
@@ -1482,6 +1507,14 @@ mod tests {
             ("echo hi > .git/hooks/pre-commit", "sensitive_path"),
             ("cat ~/.ssh/id_rsa", "sensitive_path"),
             ("cat ~/.muse-bridge/token", "sensitive_path"),
+            ("ls ~/Library/Keychains", "sensitive_path"),
+            ("security find-generic-password -w", "system_admin_tool"),
+            ("/usr/bin/security dump-keychain", "system_admin_tool"),
+            ("spctl --master-disable", "system_admin_tool"),
+            (
+                "sandbox-exec -p '(version 1)(allow default)' /bin/sh",
+                "system_admin_tool",
+            ),
         ] {
             let v = evaluate(&req_unix_shell(ExecMode::Bash, cmd), false);
             assert_eq!(v.tier, RiskTier::Always, "cmd {cmd}");
@@ -1492,6 +1525,15 @@ mod tests {
                 v.risk_tags
             );
         }
+
+        // 普通参数里的英文单词 "security" 不应误判为 macOS `security` CLI
+        let benign = evaluate(
+            &req_unix_shell(ExecMode::Zsh, "echo \"security check\""),
+            false,
+        );
+        assert_eq!(benign.tier, RiskTier::Session);
+        assert!(benign.allow_session);
+        assert!(!benign.risk_tags.contains(&"system_admin_tool"));
 
         // 直调 bash/sh 伪装按 shell 规则升级
         let disguised = evaluate(&req_direct("bash", &["-c", "sudo id"]), false);

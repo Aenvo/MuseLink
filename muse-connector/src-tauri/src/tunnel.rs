@@ -198,6 +198,7 @@ pub fn discover_executable(name: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 pub fn command(exe: &std::path::Path) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut native = std::process::Command::new(exe);
     #[cfg(windows)]
     {
