@@ -12,7 +12,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -64,13 +64,63 @@ const SUB_CONTAINERS_AND_OBJECTS_INHERIT_FLAG: u32 =
 const SANDBOX_WRITE_MASK: u32 =
     FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
 
-pub(crate) const DEFAULT_EXEC_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 64;
+const DEFAULT_EXEC_MEMORY_MIN_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const DEFAULT_EXEC_MEMORY_MAX_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 256;
+const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 const MAX_ACL_PREP_TIME: Duration = Duration::from_millis(800);
 const MAX_ACL_PREP_ENTRIES: usize = 1_500;
 
 static ACL_PREP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static NO_ERROR_DIALOG_INIT: Once = Once::new();
+
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+unsafe extern "system" {
+    fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    fn SetErrorMode(u_mode: u32) -> u32;
+}
+
+/// 根据主机总物理内存动态推导沙箱默认内存提交上限（总物理内存的 50%，钳位在 4–16 GiB）。
+/// Windows 的 `JOB_OBJECT_LIMIT_JOB_MEMORY` 统计整棵进程树的虚拟内存提交量（Commit Charge），
+/// 过去的 2 GiB 硬编码极易导致 PyTorch/CUDA/Rust/Node 等合法工具在低 RSS 下触发分配失败崩溃。
+pub(crate) fn default_exec_memory_bytes() -> u64 {
+    let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
+    status.dw_length = std::mem::size_of::<MemoryStatusEx>() as u32;
+    // SAFETY: `status` 已初始化 `dw_length` 且内存布局匹配 Win32 `MEMORYSTATUSEX`。
+    if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 && status.ull_total_phys > 0 {
+        (status.ull_total_phys / 2)
+            .clamp(DEFAULT_EXEC_MEMORY_MIN_BYTES, DEFAULT_EXEC_MEMORY_MAX_BYTES)
+    } else {
+        DEFAULT_EXEC_MEMORY_MIN_BYTES
+    }
+}
+
+/// 为当前进程开启 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`，
+/// 使 `CreateProcess*` 启动的受控子进程默认继承该错误模式：子进程若发生原生异常（如 `0xC0000005`），
+/// 将直接以对应异常码退出而不会弹出模态崩溃对话框卡死 `exec` 作业直到超时。
+fn ensure_no_error_dialog_mode() {
+    NO_ERROR_DIALOG_INIT.call_once(|| {
+        // SAFETY: `SetErrorMode` 为标准线程安全的 Win32 进程级标志操作；保留已有标志并追加静默标志。
+        unsafe {
+            let current = SetErrorMode(0);
+            SetErrorMode(current | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        }
+    });
+}
 
 pub(crate) struct SpawnConfig {
     pub(crate) application: PathBuf,
@@ -292,6 +342,7 @@ pub(crate) fn spawn(
     let cwd_wide = to_wide(&strip_verbatim(&config.cwd));
     let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    ensure_no_error_dialog_mode();
 
     let created = if let Some(sid) = &sandbox_sid {
         let restricted = create_write_restricted_token(sid.0)?;
@@ -1063,7 +1114,7 @@ mod tests {
                 sandboxed: true,
                 write_workspace: false,
                 limits: JobLimits {
-                    memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
+                    memory_bytes: Some(default_exec_memory_bytes()),
                     max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
                 },
             },
@@ -1093,7 +1144,7 @@ mod tests {
                 sandboxed: true,
                 write_workspace: true,
                 limits: JobLimits {
-                    memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
+                    memory_bytes: Some(default_exec_memory_bytes()),
                     max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
                 },
             },
@@ -1130,7 +1181,7 @@ mod tests {
                 sandboxed: true,
                 write_workspace: true,
                 limits: JobLimits {
-                    memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
+                    memory_bytes: Some(default_exec_memory_bytes()),
                     max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
                 },
             },
@@ -1175,7 +1226,7 @@ mod tests {
                     sandboxed: true,
                     write_workspace: true,
                     limits: JobLimits {
-                        memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
+                        memory_bytes: Some(default_exec_memory_bytes()),
                         max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
                     },
                 },
@@ -1211,7 +1262,7 @@ mod tests {
                 sandboxed: true,
                 write_workspace: true,
                 limits: JobLimits {
-                    memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
+                    memory_bytes: Some(default_exec_memory_bytes()),
                     max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
                 },
             },
@@ -1230,6 +1281,21 @@ mod tests {
             !parent_escape.exists(),
             "child workspace escaped into previously-sandboxed parent directory!"
         );
+    }
+
+    #[test]
+    fn default_exec_memory_bytes_is_bounded_and_no_error_dialog_mode_is_inherited() {
+        let limit = default_exec_memory_bytes();
+        assert!(
+            (DEFAULT_EXEC_MEMORY_MIN_BYTES..=DEFAULT_EXEC_MEMORY_MAX_BYTES).contains(&limit),
+            "expected default_exec_memory_bytes in 4..=16 GiB, got {limit}"
+        );
+
+        ensure_no_error_dialog_mode();
+        let current = unsafe { SetErrorMode(0) };
+        let _ = unsafe { SetErrorMode(current) };
+        assert_ne!(current & SEM_NOGPFAULTERRORBOX, 0);
+        assert_ne!(current & SEM_FAILCRITICALERRORS, 0);
     }
 
     #[test]

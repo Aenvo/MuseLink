@@ -738,6 +738,7 @@ impl RuntimeProfile {
             let cfg = BridgeConfig {
                 port: 18795,
                 exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
+                exec_memory_limit_mb: None,
                 read_only: true,
                 roots: [("development".into(), root)].into(),
             };
