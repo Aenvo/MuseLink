@@ -4,15 +4,18 @@
 
 このファイルは MuseLink の機能追加、セキュリティ強化、不具合修正を記録し、リポジトリのプッシュおよびリリースと同期して更新されます。
 
-## [Unreleased]
+## [v0.6.0] - 2026-12-08
 
 ### 新機能
-- **Linux・macOS の書き込み制限付きサンドボックス実行とクロスデバイス リモート承認に対応**：Windows に加え Linux・macOS でも、制御されたコマンド実行（Linux は `direct`/`sh`/`bash`、macOS は `direct`/`zsh`/`bash`/`sh`）、ローカル承認ダイアログ、4 時間プロジェクトセッション、段階別自動承認、および `/approval` クロスデバイス リモート承認コンソールを完全サポートしました。
+- **Linux・macOS の書き込み制限付きサンドボックス実行とクロスデバイス リモート承認に対応**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：Windows に加え Linux・macOS でも、制御されたコマンド実行（Linux は `direct`/`sh`/`bash`、macOS は `direct`/`zsh`/`bash`/`sh`）、ローカル承認ダイアログ、4 時間プロジェクトセッション、段階別自動承認、および `/approval` クロスデバイス リモート承認コンソールを完全サポートしました。
   - `core/sandbox` を共通抽象と 3 プラットフォーム別バックエンド（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）へ分割。Linux は `bubblewrap`（読み取り専用ルート FS・作業ディレクトリとジョブ専用一時ディレクトリのみ書き込み可・`--unshare-pid --die-with-parent`・`.git/hooks` 読み取り専用固定・機密ディレクトリの `--tmpfs` 遮蔽）を優先し、利用不可時はカーネル標準の Landlock LSM（Kernel ≥ 5.13）へ自動フォールバック。macOS は内蔵 `/usr/bin/sandbox-exec`（Seatbelt）の軽量プローブ後に書き込み制限プロファイルを動的生成し、作業ディレクトリとジョブ専用一時ディレクトリ以外の書き込みを既定拒否、`.git/hooks` 書き込み禁止および `.git` リネーム／削除回避の阻止、`LaunchAgents`/`LaunchDaemons` 保護、`~/.muse-bridge`・`~/.ssh`・`~/Library/Keychains` 等の読み書き遮蔽、ならびに `TMPDIR` 中間祖先ディレクトリへの `file-read-metadata` のみ許可を実装。いずれのプラットフォームでもサンドボックス利用不可時はフェイルクローズで拒否します。
   - `unix_process.rs` に独立プロセスグループ単位の子プロセスツリー回収（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）および Finder / Dock 起動の macOS アプリ向け `PATH` 補完（`/opt/homebrew/bin`・`/usr/local/bin`・`~/.cargo/bin` 等）を追加。`exec_policy.rs` に `sh`/`bash`/`zsh` および Unix・macOS の権限昇格／システム管理（`launchctl`・`security`・`spctl`・`sandbox-exec`・`osascript` 等）・ダウンロード即実行・難読化・強制削除・機密パス（`Library/Keychains`・`LaunchAgents`・`.git/hooks`）ルールを拡張し、`lib.rs` に macOS 承認・接続切替ダイアログの一時的スペース横断表示、非フォーカス時（フルスクリーンアプリ上を含む）のシステム通知バナーとクリック復帰、自動非表示後のフォーカス返還および Dock クリック復元を追加。UI・リモート承認コンソール・4 言語の接続手順およびドキュメントも同期しました。
 
 ### 不具合修正・改善
-- **macOS で画面を下へスクロールしたり入力欄へフォーカスした後に、上部のヘッダーとナビゲーションバーが押し出されて戻らなくなる不具合を修正**：ルート文書とスクロールコンテナの `overflow`・`overscroll-behavior` を固定し、長いページでも上部バーが常に表示されるようにしました。
+- **Windows 書き込み制限付きサンドボックスの `.git/hooks`・`.git` 保護を強化し、リモート承認の非 0 終了表示と Windows コマンド出力の文字化けを修正**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：Windows サンドボックスでも Linux・macOS と同様に `.git/hooks`・`.git/config` への書き込み・削除および `.git` リネーム回避を遮断し、リモート承認コンソールで非 0 終了コードが緑色の「成功」表示になる不具合と非 UTF-8 の Windows 出力文字化けを解消しました。
+  - `core/sandbox/windows.rs` で `<cwd>/.git/hooks`（継承および既存子項目）と `<cwd>/.git/config` にワークスペース固有合成 SID 向けの `DENY_ACCESS` 書き込み保護を適用（ACL 高速パス経由時も無条件検証）し、子プロセス実行中は `.git`・`.git/config`・`.git/hooks` および既存 hook ファイルへ非継承・`FILE_SHARE_DELETE` なしの読み取りガードハンドルを保持して削除／リネーム回避を阻止（終了時に自動解放され通常ホストプロセスへ影響なし）。
+  - `core/remote_approval_assets/app.js` に 4 言語の非 0 終了ステータス（`異常終了` / `Exited` / `异常退出` / `비정상 종료`）と警告スタイルを追加し、`core/exec_runtime.rs` に UTF-8 優先＋Windows OEM/ANSI コードページ（`MultiByteToWideChar`）フォールバックの `decode_process_output` を導入しました。
+- **macOS で画面を下へスクロールしたり入力欄へフォーカスした後に、上部のヘッダーとナビゲーションバーが押し出されて戻らなくなる不具合を修正**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：ルート文書とスクロールコンテナの `overflow`・`overscroll-behavior` を固定し、長いページでも上部バーが常に表示されるようにしました。
   - `src/index.css`・`src/App.tsx`・`src/components/ui/scroll-area.tsx` で `html`/`body`/`#root`・`<main>`・`<Tabs>`・`ScrollArea` に `overflow: hidden` と `overscroll-behavior` を適用し、WKWebView のオーバースクロール連鎖や `scrollIntoView` による外側文書のスクロールを防止しました。
 
 ## [v0.5.6] - 2026-12-07
