@@ -16,6 +16,40 @@ const WORKER_SHA256: &str = "d8ea0ae1a057f04f3be5855fe915885e184171d4d38048b53a1
 const MAX_OUTPUT: u64 = 512 * 1024;
 const COMPLETE: DesktopError = DesktopError(409, "window_observation_incomplete");
 
+// Overlap file-only preparation with the first Chromium probe. A healthy or
+// rejected primary never waits for an unused fallback. Only NotReady waits
+// for preparation, and cancellation wins at either stage. This launches no
+// driver and reads no window; the normal fallback still checks authorization.
+pub(super) async fn prepare_during_probe(
+    probe: impl std::future::Future<Output = Result<Value, super::SnapshotError>>,
+    preparation: impl std::future::Future,
+    mut cancelled: watch::Receiver<bool>,
+) -> Result<Value, super::SnapshotError> {
+    tokio::pin!(probe, preparation);
+    let mut prepared = false;
+    let mut observed = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|stop| *stop) => {
+                return Err(DesktopError::INTERRUPTED.into());
+            }
+            result = &mut probe, if observed.is_none() => {
+                if prepared || !matches!(result, Err(super::SnapshotError::NotReady)) {
+                    return result;
+                }
+                observed = Some(result);
+            }
+            _ = &mut preparation, if !prepared => {
+                prepared = true;
+                if let Some(result) = observed.take() {
+                    return result;
+                }
+            }
+        }
+    }
+}
+
 // Cached bytes stay write/delete protected for this runtime's lifetime. No
 // driver process, UI tree, policy, window or actionable reference is cached.
 pub(super) struct Verified {
@@ -277,6 +311,109 @@ fn project(result: Value, pid: u32, hwnd: usize, title: &str) -> DesktopResult<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn healthy_and_rejected_probes_do_not_wait_for_preparation() {
+        let (_stop, cancelled) = watch::channel(false);
+        for expected in [Ok(json!({"primary": true})), Err(DesktopError::FORBIDDEN)] {
+            let result = expected.clone().map_err(super::super::SnapshotError::from);
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let preparation = async {
+                started.send(()).unwrap();
+                std::future::pending::<()>().await;
+            };
+            let probe = async {
+                ready.await.unwrap();
+                result
+            };
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(1),
+                prepare_during_probe(probe, preparation, cancelled.clone()),
+            )
+            .await
+            .unwrap()
+            .map_err(DesktopError::from);
+            assert_eq!(outcome, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn not_ready_waits_for_the_same_preparation_and_can_be_cancelled() {
+        for cancel in [false, true] {
+            let (stop, cancelled) = watch::channel(false);
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (finish, release) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(prepare_during_probe(
+                async { Err(super::super::SnapshotError::NotReady) },
+                async move {
+                    started.send(()).unwrap();
+                    release.await.unwrap();
+                },
+                cancelled,
+            ));
+            ready.await.unwrap();
+            assert!(!task.is_finished());
+            if cancel {
+                stop.send(true).unwrap();
+            } else {
+                finish.send(()).unwrap();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            if cancel {
+                assert_eq!(
+                    result.map_err(DesktopError::from),
+                    Err(DesktopError::INTERRUPTED)
+                );
+            } else {
+                assert!(matches!(result, Err(super::super::SnapshotError::NotReady)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_preparation_does_not_override_primary_or_disable_cancellation() {
+        for cancel in [false, true] {
+            let (stop, cancelled) = watch::channel(false);
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (prepared, preparation_done) = tokio::sync::oneshot::channel();
+            let probe = async move {
+                ready.await.unwrap();
+                if cancel {
+                    std::future::pending::<()>().await;
+                }
+                Ok(json!({"primary": true}))
+            };
+            let task = tokio::spawn(prepare_during_probe(
+                probe,
+                async move {
+                    started.send(()).unwrap();
+                    prepared.send(()).unwrap();
+                    Err::<(), _>(DesktopError::UNAVAILABLE)
+                },
+                cancelled,
+            ));
+            preparation_done.await.unwrap();
+            if cancel {
+                stop.send(true).unwrap();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .map_err(DesktopError::from);
+            assert_eq!(
+                result,
+                if cancel {
+                    Err(DesktopError::INTERRUPTED)
+                } else {
+                    Ok(json!({"primary": true}))
+                }
+            );
+        }
+    }
 
     #[test]
     fn cached_binaries_stay_pinned_and_reject_another_file_identity() {

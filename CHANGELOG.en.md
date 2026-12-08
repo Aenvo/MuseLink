@@ -17,6 +17,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ### Fixes & Improvements
 - **Faster first Electron observation**. Reduce the initial wait for approved window content while retaining read-only fallback and per-read window checks.
+  - The first Chromium probe overlaps fallback driver file verification. A successful or rejected primary does not wait for preparation, and revocation still interrupts observation immediately. The two control trees are not read concurrently.
   - The first Chromium primary probe uses a 750 ms budget. An explicit not-ready result or timeout can select read-only fallback; fallback failure and later recovery retain the full primary budget. Driver SHA-256 now uses Windows CNG to verify every byte through the existing write- and replacement-protected handles.
 - **Shorter waits for desktop observations and approval feedback**. Repeated reads of a timed-out window prefer read-only fallback, and approval state changes can return promptly.
   - Primary timeout preference lasts up to 30 seconds within the same session and window. Verified driver files stay protected against writing and replacement, with file identity checked before each launch. Two read-only action checks share one process; dispatch and readback remain separate. Status queries support waits of up to 25 seconds; the default still returns immediately.

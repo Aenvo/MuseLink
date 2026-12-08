@@ -147,7 +147,7 @@ async fn desktop_action_wait_compared_with_three_second_polling() {
 #[tokio::test]
 #[ignore = "requires interactive Windows, pinned drivers and a disposable Electron executable"]
 async fn windows_performance_electron() {
-    electron_performance(3, 4).await;
+    electron_performance(3, 4, false).await;
 }
 
 #[tokio::test]
@@ -157,11 +157,20 @@ async fn windows_performance_electron_cold() {
         eprintln!("DESKTOP_COLD_CONTEXT run={run}");
         // New runtime, credentials, HTTP clients, Electron process/profile and
         // driver verification cache for every sample. No extra tree warmup.
-        electron_performance(1, 1).await;
+        electron_performance(1, 1, false).await;
     }
 }
 
-async fn electron_performance(rounds: usize, calls: usize) {
+#[tokio::test]
+#[ignore = "requires interactive Windows, pinned drivers and a disposable Electron executable"]
+async fn windows_performance_electron_quality_cold() {
+    for run in 1..=5 {
+        eprintln!("DESKTOP_COLD_CONTEXT quality run={run}");
+        electron_performance(1, 1, true).await;
+    }
+}
+
+async fn electron_performance(rounds: usize, calls: usize, quality: bool) {
     let (home, controller) = temporary_controller();
     let clients =
         LoopbackClients::start(&controller, issue(&controller.api, "Performance sample")).await;
@@ -180,12 +189,19 @@ app.commandLine.appendSwitch('disable-background-networking');
 let windows = [];
 app.whenReady().then(async () => {
   for (const label of ['Submit fixture', 'Cover only marker']) {
-    const w = new BrowserWindow({title:'MuseLink Performance QA', show:false, width:460, height:300,
+    const quality = process.argv.includes('--quality') && label === 'Submit fixture';
+    const w = new BrowserWindow({title:'MuseLink Performance QA', show:false, width:quality?720:460, height:quality?580:300,
       x:label==='Submit fixture'?40:540,y:100,
       webPreferences:{contextIsolation:true,sandbox:true,nodeIntegration:false}});
     windows.push(w);
     const page = path.join(__dirname, windows.length+'.html');
-    fs.writeFileSync(page, '<title>MuseLink Performance QA</title><button>'+label+'</button><p>Completed: 0</p>');
+    let content = '<button>'+label+'</button><p>Completed: 0</p>';
+    if (quality) {
+      content += '<main style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">';
+      for (let i=0;i<24;i++) content += '<section><div><button>Quality action '+i+'</button><p>Quality row '+i+'</p></div></section>';
+      content += '</main><p>Content quality final marker</p>';
+    }
+    fs.writeFileSync(page, '<title>MuseLink Performance QA</title>'+content);
     await w.loadFile(page);
     w.showInactive();
   }
@@ -194,14 +210,18 @@ app.whenReady().then(async () => {
     cover:windows[1].getNativeWindowHandle().readUInt32LE(0)}));
 });
 "#).unwrap();
-    let mut worker =
-        tokio::process::Command::new(std::env::var_os("MUSELINK_DESKTOP_ELECTRON").unwrap())
-            .arg(sample_path)
-            .current_dir(home.path())
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+    let mut command =
+        tokio::process::Command::new(std::env::var_os("MUSELINK_DESKTOP_ELECTRON").unwrap());
+    command.arg(sample_path);
+    if quality {
+        command.arg("--quality");
+    }
+    let mut worker = command
+        .current_dir(home.path())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
     let state_path = home.path().join("state.json");
     let ready = wait_fixture(&state_path, |s| s["handle"].is_u64()).await;
     assert_ne!(ready["handle"], ready["cover"]);
@@ -230,7 +250,11 @@ app.whenReady().then(async () => {
             let begin = Instant::now();
             let observed = response(clients.agent(GET, &format!("{base}/observe")), 200).await;
             sample(
-                "electron",
+                if quality {
+                    "electron_quality"
+                } else {
+                    "electron"
+                },
                 round,
                 call,
                 "observe",
@@ -239,13 +263,35 @@ app.whenReady().then(async () => {
                     "source": observed["observation_source"], "read_only": observed["read_only"], "success": true
                 }),
             );
-            assert_eq!(observed["read_only"], true, "{observed}");
+            if !quality {
+                assert_eq!(observed["read_only"], true, "{observed}");
+            }
             let text = observed["tree"].to_string();
             assert!(
                 text.contains("Submit fixture") && !text.contains("Cover only marker"),
                 "{text}"
             );
-            assert!(!text.contains("reference") && !text.contains("operations"));
+            if observed["read_only"] == true {
+                assert!(!text.contains("reference") && !text.contains("operations"));
+            }
+            if quality {
+                for index in 0..24 {
+                    assert!(
+                        text.contains(&format!("Quality action {index}\"")),
+                        "{text}"
+                    );
+                    assert!(text.contains(&format!("Quality row {index}\"")), "{text}");
+                }
+                assert!(text.contains("Content quality final marker"), "{text}");
+                eprintln!(
+                    "DESKTOP_QUALITY {}",
+                    json!({
+                        "buttons_present":24,"rows_present":24,"final_marker_present":true,
+                        "cover_marker_present":false,"read_only":observed["read_only"],
+                        "complete":observed["complete"],"tree":observed["tree"]
+                    })
+                );
+            }
             response(
                 clients
                     .agent(POST, &format!("{base}/actions"))

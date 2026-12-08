@@ -1161,16 +1161,27 @@ impl DesktopRuntime {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         let first_chromium_read = false;
         let timeout_ms = if first_chromium_read { "750" } else { "6500" };
-        let snapshot = self
-            .snapshot_with_timeout(
-                id,
-                active,
-                &active.target,
-                "window",
+        let snapshot = self.snapshot_with_timeout(
+            id,
+            active,
+            &active.target,
+            "window",
+            cancelled.clone(),
+            timeout_ms,
+        );
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let snapshot = if first_chromium_read {
+            cua::prepare_during_probe(
+                snapshot,
+                self.cua_engine.get_or_try_init(cua::Verified::open),
                 cancelled.clone(),
-                timeout_ms,
             )
-            .await;
+            .await
+        } else {
+            snapshot.await
+        };
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let snapshot = snapshot.await;
         let data = match snapshot {
             Ok(data) => data,
             #[cfg(all(windows, target_arch = "x86_64"))]
