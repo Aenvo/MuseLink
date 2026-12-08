@@ -203,6 +203,10 @@ Muse 运行在云端，本身碰不到你本地的文件和开发环境。MuseLi
 
 不是。Windows、Linux 与 macOS 三端均支持受控命令执行，但默认全部关闭；只有当你在本机「文件权限」主动开启并至少授权一个可读写的项目目录后，MuseLink 才会向 Muse 公布命令能力（详见 [权限与连接边界](#权限与连接边界)）。
 
+### 使用 Tailscale Serve 时，本机显示正常连接但 Muse 连不上或报空回复断开怎么办？
+
+请按以下顺序排查：① **Muse 侧代理路由（最优先）**——若 Muse 运行在带 HTTP 代理的沙箱或云端环境中，访问 `*.ts.net` 地址可能需要走该环境为 Tailnet 预留的专用代理路由或端口，而不是默认外网出口；走错默认出口时常见现象是连接被远端无响应断开（如 `RemoteDisconnected` / `Empty reply`），表现极像电脑离线或应用未运行，应先核对代理路由再判断设备状态；② **Tailnet 与证书配置**——确认 Muse 与本机已加入同一 Tailnet，且 Tailscale 管理台已开启 MagicDNS 与 HTTPS Certificates；③ **本机服务状态**——在 MuseLink「连接」页核对服务处于「已连接」状态、HTTPS 端口与 Muse 中配置的地址一致（详见 [权限与连接边界](#权限与连接边界)）。
+
 ### macOS 提示「已损坏」或被 Gatekeeper 拦截怎么办？
 
 由于 macOS 预构建包目前尚未经 Apple Developer ID 签名与公证，从浏览器下载后首次打开会被系统拦截。先双击尝试打开一次后前往 **系统设置 → 隐私与安全性** 点击 **仍要打开**；若在 macOS Sequoia（15+）仍提示已损坏，在终端执行一次 `xattr -dr com.apple.quarantine /Applications/MuseLink.app` 即可（详见 [下载与安装](#下载与安装)）。

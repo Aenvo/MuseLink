@@ -13,7 +13,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **Window screenshots on Windows**. Local approval can give Muse on-demand screenshot access to the selected window.
   - Screenshot access is off by default and can be granted per session, including view-only sessions. Audit logs record requests and outcomes without storing images.
 - **Single-window desktop assistance on Windows**. Allow requests per Muse token and select a window locally for temporary viewing or control.
-  - The first version uses a separate agent-desktop 1.4.0 installation and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
+  - The first version uses agent-desktop 1.4.0 and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
 
 ### Fixes & Improvements
 - **Remote emergency disable ends desktop assistance**. Disabling a Muse token clears its pending request, ends its active session, and invalidates its control and screenshot references.
@@ -23,6 +23,9 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **Desktop approval dialog**. Long window titles wrap, the approval controls stay visible, and the selected window can be confirmed throughout the approval countdown.
 - **Approval dialog priority**. A local connection switch takes precedence. Any pending desktop approval reappears when the switch prompt closes.
 - **Built-in Windows desktop drivers**. The installer and portable package include the drivers. A timed-out control-tree request can return read-only labels from the approved window.
+- **Improve Tailscale Serve proxy-routing troubleshooting guidance and `exec` parameter hints**: Added proxy-routing troubleshooting order to all four-locale setup briefs and README FAQs (preventing sandbox/proxy misrouting empty replies from being misdiagnosed as offline hosts), and documented `exec` `timeout_sec` and bare `program` name rules.
+  - Updated the four-locale `tailnetOnly` hint in `src/lib/agent-setup.ts` with an environment-agnostic troubleshooting sequence (check dedicated Tailnet proxy routing for `.ts.net` first, then Tailnet membership/certificates, then temporary Funnel fallback), and documented optional `timeout_sec` (default 60s, max 300s) plus the bare-executable-name requirement (no `/`, `\`, or `:`) for `direct` mode in `POST /agent/v1/exec`.
+  - Added a matching FAQ entry across all four `README*.md` files covering Tailscale Serve unreachable / empty-reply troubleshooting order.
 
 ## [v0.6.0] - 2026-12-08
 
