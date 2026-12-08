@@ -147,6 +147,21 @@ async fn desktop_action_wait_compared_with_three_second_polling() {
 #[tokio::test]
 #[ignore = "requires interactive Windows, pinned drivers and a disposable Electron executable"]
 async fn windows_performance_electron() {
+    electron_performance(3, 4).await;
+}
+
+#[tokio::test]
+#[ignore = "requires interactive Windows, pinned drivers and a disposable Electron executable"]
+async fn windows_performance_electron_cold() {
+    for run in 1..=5 {
+        eprintln!("DESKTOP_COLD_CONTEXT run={run}");
+        // New runtime, credentials, HTTP clients, Electron process/profile and
+        // driver verification cache for every sample. No extra tree warmup.
+        electron_performance(1, 1).await;
+    }
+}
+
+async fn electron_performance(rounds: usize, calls: usize) {
     let (home, controller) = temporary_controller();
     let clients =
         LoopbackClients::start(&controller, issue(&controller.api, "Performance sample")).await;
@@ -190,7 +205,7 @@ app.whenReady().then(async () => {
     let state_path = home.path().join("state.json");
     let ready = wait_fixture(&state_path, |s| s["handle"].is_u64()).await;
     assert_ne!(ready["handle"], ready["cover"]);
-    for round in 1..=3 {
+    for round in 1..=rounds {
         let begin = Instant::now();
         let id = choose_fixture(
             &controller.computer_use,
@@ -210,7 +225,7 @@ app.whenReady().then(async () => {
             Value::Null,
         );
         let base = format!("{SESSIONS}/{id}");
-        for call in 1..=4 {
+        for call in 1..=calls {
             eprintln!("DESKTOP_CONTEXT electron round={round} call={call}");
             let begin = Instant::now();
             let observed = response(clients.agent(GET, &format!("{base}/observe")), 200).await;

@@ -50,7 +50,7 @@ pub(crate) struct DesktopError(pub u16, pub &'static str);
 type DesktopResult<T> = Result<T, DesktopError>;
 
 enum SnapshotError {
-    Timeout,
+    NotReady,
     Rejected(DesktopError),
 }
 
@@ -60,10 +60,19 @@ impl From<DesktopError> for SnapshotError {
     }
 }
 
+fn primary_tree_not_ready(reply: &Value, chromium: bool) -> bool {
+    reply["ok"] == false
+        && (reply["error"]["code"] == "TIMEOUT"
+            || (chromium
+                && reply["error"]["code"] == "ACTION_FAILED"
+                && reply["error"]["message"]
+                    == "The Chromium tree is still thin after its accessibility build settled"))
+}
+
 impl From<SnapshotError> for DesktopError {
     fn from(error: SnapshotError) -> Self {
         match error {
-            SnapshotError::Timeout => Self(409, "window_observation_incomplete"),
+            SnapshotError::NotReady => Self(409, "window_observation_incomplete"),
             SnapshotError::Rejected(error) => error,
         }
     }
@@ -253,6 +262,8 @@ struct Session {
     actions: Actions,
     #[cfg(all(windows, target_arch = "x86_64"))]
     primary_retry_at: Option<Instant>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    initial_primary_probe_done: bool,
     #[cfg(test)]
     receipts: HashMap<String, StoredReceipt>,
     #[cfg(test)]
@@ -480,6 +491,8 @@ impl DesktopRuntime {
             actions: Actions::default(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             primary_retry_at: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            initial_primary_probe_done: false,
             #[cfg(test)]
             receipts: HashMap::new(),
             #[cfg(test)]
@@ -1107,7 +1120,7 @@ impl DesktopRuntime {
         cancelled: watch::Receiver<bool>,
         allow_fallback: bool,
     ) -> DesktopResult<Value> {
-        // Remember a proven primary timeout only within this approved HWND
+        // Remember a primary readiness failure only within this approved HWND
         // instance. Action preflight/readback always uses the primary engine.
         #[cfg(all(windows, target_arch = "x86_64"))]
         if allow_fallback {
@@ -1135,20 +1148,52 @@ impl DesktopRuntime {
                 return result;
             }
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let first_chromium_read = if allow_fallback && active.target.is_chromium() {
+            let mut state = self.state.lock().unwrap();
+            let session = state.current_mut(id)?;
+            let first = !session.initial_primary_probe_done;
+            session.initial_primary_probe_done = true;
+            first
+        } else {
+            false
+        };
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let first_chromium_read = false;
+        let timeout_ms = if first_chromium_read { "750" } else { "6500" };
         let snapshot = self
-            .snapshot(id, active, &active.target, "window", cancelled.clone())
+            .snapshot_with_timeout(
+                id,
+                active,
+                &active.target,
+                "window",
+                cancelled.clone(),
+                timeout_ms,
+            )
             .await;
         let data = match snapshot {
             Ok(data) => data,
             #[cfg(all(windows, target_arch = "x86_64"))]
-            Err(SnapshotError::Timeout) if allow_fallback => {
-                let result = self.capture_read_only(id, active, cancelled).await;
+            Err(SnapshotError::NotReady) if allow_fallback => {
+                let result = self.capture_read_only(id, active, cancelled.clone()).await;
                 if result.is_ok()
                     && let Ok(session) = self.state.lock().unwrap().current_mut(id)
                 {
                     session.primary_retry_at = Some(Instant::now() + PRIMARY_RETRY_INTERVAL);
                 }
-                return result;
+                match result {
+                    Ok(result) => return Ok(result),
+                    Err(error @ (DesktopError::WINDOW_CHANGED | DesktopError::NOT_INTERACTIVE)) => {
+                        return Err(error);
+                    }
+                    // If the short probe cannot obtain a fallback, preserve
+                    // the normal primary budget for a slower healthy window.
+                    Err(_) if first_chromium_read => self
+                        .snapshot(id, active, &active.target, "window", cancelled.clone())
+                        .await
+                        .map_err(DesktopError::from)?,
+                    Err(error) => return Err(error),
+                }
             }
             Err(error) => {
                 let _ = allow_fallback;
@@ -1228,7 +1273,7 @@ impl DesktopRuntime {
         .await
         .map_err(|error| match error {
             DesktopError::WINDOW_CHANGED | DesktopError::NOT_INTERACTIVE => error,
-            _ => SnapshotError::Timeout.into(),
+            _ => SnapshotError::NotReady.into(),
         })?;
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
@@ -1255,6 +1300,19 @@ impl DesktopRuntime {
         surface: &str,
         cancelled: watch::Receiver<bool>,
     ) -> Result<Value, SnapshotError> {
+        self.snapshot_with_timeout(id, active, target, surface, cancelled, "6500")
+            .await
+    }
+
+    async fn snapshot_with_timeout(
+        &self,
+        id: &str,
+        active: &Active,
+        target: &WindowPin,
+        surface: &str,
+        cancelled: watch::Receiver<bool>,
+        timeout_ms: &str,
+    ) -> Result<Value, SnapshotError> {
         let response = active
             .engine
             .run(
@@ -1267,7 +1325,7 @@ impl DesktopRuntime {
                     "--surface",
                     surface,
                     "--timeout-ms",
-                    "6500",
+                    timeout_ms,
                 ],
                 None,
                 cancelled,
@@ -1278,8 +1336,8 @@ impl DesktopRuntime {
         if response["error"]["code"] == "PERM_DENIED" {
             return Err(DesktopError(409, "desktop_access_denied").into());
         }
-        if response["ok"] == false && response["error"]["code"] == "TIMEOUT" && target.is_live() {
-            return Err(SnapshotError::Timeout);
+        if primary_tree_not_ready(&response, target.is_chromium()) && target.is_live() {
+            return Err(SnapshotError::NotReady);
         }
         if response["ok"] != true
             || data["window"]["id"] != target.window.id

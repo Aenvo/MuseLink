@@ -2,6 +2,28 @@ use super::*;
 use crate::core::agent_tokens::AgentTokenScopes;
 
 #[test]
+fn only_a_proven_primary_readiness_failure_can_select_fallback() {
+    let thin = json!({"ok":false,"error":{"code":"ACTION_FAILED","message":"The Chromium tree is still thin after its accessibility build settled"}});
+    assert!(primary_tree_not_ready(&thin, true));
+    assert!(!primary_tree_not_ready(&thin, false));
+    for code in [
+        "PERM_DENIED",
+        "WINDOW_NOT_FOUND",
+        "STALE_REF",
+        "ACTION_FAILED",
+    ] {
+        assert!(!primary_tree_not_ready(
+            &json!({"ok":false,"error":{"code":code,"message":"other error"}}),
+            true
+        ));
+    }
+    assert!(!primary_tree_not_ready(
+        &json!({"ok":true,"data":{"complete":false}}),
+        true
+    ));
+}
+
+#[test]
 fn old_token_scopes_do_not_gain_desktop_access() {
     let old = json!({ "search": true, "read": true, "write": true, "exec": true });
     let scopes: AgentTokenScopes = serde_json::from_value(old.clone()).unwrap();
@@ -93,6 +115,7 @@ pub(crate) mod windows {
             refs: HashMap::new(),
             actions: Actions::default(),
             primary_retry_at: None,
+            initial_primary_probe_done: false,
             receipts: HashMap::new(),
             input_frame: None,
         }

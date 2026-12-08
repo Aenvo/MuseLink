@@ -11,6 +11,10 @@ use tokio::sync::watch;
 
 use super::{DesktopError, DesktopResult};
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "engine_hash.rs"]
+mod hash;
+
 pub(super) fn bundled_directory() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
@@ -19,8 +23,7 @@ pub(super) fn bundled_directory() -> Option<PathBuf> {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn open_verified(path: &Path, digest: &str) -> std::io::Result<std::fs::File> {
-    use sha2::{Digest, Sha256};
-    use std::io::{Error, ErrorKind, Read};
+    use std::io::{Error, ErrorKind};
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
@@ -35,16 +38,11 @@ pub(super) fn open_verified(path: &Path, digest: &str) -> std::io::Result<std::f
             "invalid desktop engine file",
         ));
     }
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest) {
+    let actual = hash::sha256(&mut file)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if !actual.eq_ignore_ascii_case(digest) {
         return Err(Error::new(
             ErrorKind::InvalidData,
             "invalid desktop engine digest",
@@ -362,6 +360,12 @@ impl WindowPin {
         platform::is_minimized(self.handle)
     }
 
+    pub(super) fn is_chromium(&self) -> bool {
+        // A routing hint only; launch and returned data still prove the pinned
+        // window instance independently. Never infer authorization from class.
+        platform::is_chromium(self.handle)
+    }
+
     pub(super) fn popover(self: &Arc<Self>, id: &str) -> Option<Arc<Self>> {
         let mut window = self.window.clone();
         window.id = id.to_owned();
@@ -396,8 +400,8 @@ mod platform {
         GetCurrentThreadId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GW_OWNER, GetPropW, GetWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, RemovePropW, SetPropW,
+        GW_OWNER, GetClassNameW, GetPropW, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, RemovePropW, SetPropW,
     };
 
     pub(in super::super) fn on_input_desktop() -> bool {
@@ -438,6 +442,16 @@ mod platform {
 
     pub(super) fn is_minimized(handle: usize) -> bool {
         unsafe { IsIconic(handle as HWND) != 0 }
+    }
+
+    pub(super) fn is_chromium(handle: usize) -> bool {
+        let mut name = [0u16; 64];
+        let length = unsafe { GetClassNameW(handle as HWND, name.as_mut_ptr(), name.len() as i32) };
+        length > 0
+            && name[..length as usize]
+                .iter()
+                .copied()
+                .eq("Chrome_WidgetWin_1".encode_utf16())
     }
 
     pub(super) fn window_title(handle: usize) -> Option<String> {
@@ -498,6 +512,9 @@ mod platform {
         None
     }
     pub(super) fn is_minimized(_: usize) -> bool {
+        false
+    }
+    pub(super) fn is_chromium(_: usize) -> bool {
         false
     }
     pub(super) fn window_title(_: usize) -> Option<String> {
