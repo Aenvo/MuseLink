@@ -1305,6 +1305,7 @@ impl DesktopRuntime {
             token_id: Some(session.principal.token_id.clone()),
             token_name: Some(session.principal.display_label()),
             actor: Some(actor.to_owned()),
+            error: None,
         });
     }
 }

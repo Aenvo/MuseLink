@@ -7,6 +7,7 @@ import type { Language } from "@/lib/i18n";
 
 export type ProviderKind = "tailscale" | "tailscale_serve" | "cloudflare_named";
 export interface ProviderSettings { kind: ProviderKind; tunnel_id: string; hostname: string; https_port?: number }
+export interface SavedCloudflareSettings { tunnel_id: string; hostname: string }
 export interface BridgeConfig { port: number; read_only: boolean; roots: Record<string, string> }
 export type FileAccessMode = "folders" | "full";
 export type FileGrantScope = "off" | "folders" | "all_local";
@@ -33,9 +34,17 @@ export interface TunnelStatus {
   cloudflare_diagnostic?: { message: string; time: string } | null;
   agent_probe_at?: string | null;
   public_verified: boolean | null; agent_public_verified: boolean | null;
+  effective_https_port?: number | null;
+  relocated_from?: number | null;
 }
 export type DeviceNameUpdate = { id: string; pending: boolean };
-export type ExecMode = "direct" | "powershell" | "cmd";
+export type ExecMode = "direct" | "powershell" | "cmd" | "sh" | "bash" | "zsh";
+export type SandboxBackend =
+  | "windows_restricted_token"
+  | "linux_bubblewrap"
+  | "linux_landlock"
+  | "macos_seatbelt"
+  | "unsupported";
 export type RiskTier = "auto" | "session" | "always";
 export type ApprovalDecision = "allow_once" | "allow_session" | "deny";
 export type TimedGrantTier = "sandbox" | "full";
@@ -98,6 +107,26 @@ export interface ApprovalView {
   sandboxed: boolean;
   risk_tags: string[];
   reason: string | null;
+  created_at: string;
+  expires_at_ms: number;
+}
+export type SwitchExposureChange = "expand_to_public" | "narrow_to_tailnet" | "same_public";
+export interface ConnectionSwitchView {
+  id: string;
+  token_id: string;
+  muse_name: string | null;
+  previous_muse_name: string | null;
+  token_note: string;
+  token_hint: string;
+  from_provider: "tailscale_funnel" | "tailscale_serve" | "cloudflare_named";
+  from_exposure: "public" | "tailnet";
+  from_https_port: number | null;
+  to_provider: "tailscale_funnel" | "tailscale_serve" | "cloudflare_named";
+  to_exposure: "public" | "tailnet";
+  to_https_port: number | null;
+  exposure_change: SwitchExposureChange;
+  address_will_change: boolean;
+  reason: string;
   created_at: string;
   expires_at_ms: number;
 }
@@ -164,6 +193,12 @@ export interface RemoteApprovalSnapshot {
   devices: RemoteApprovalDeviceView[];
   pending_pairing: PendingPairingView | null;
 }
+export type TailscalePreflightState = "not_installed" | "logged_out" | "https_disabled" | "ready" | "unknown";
+export interface TailscalePreflight {
+  state: TailscalePreflightState;
+  backend_state: string | null;
+  checked_at: string;
+}
 export interface Snapshot {
   run_id: string; profile: "development" | "production"; initialized: boolean; fresh_setup: boolean; setup_error: string | null;
   file_token_version: string | null;
@@ -181,15 +216,17 @@ export interface Snapshot {
   computer_use_engine_installed: boolean;
   exec_enabled: boolean;
   exec_available: boolean;
+  sandbox_backend?: SandboxBackend;
   legacy_api_enabled: boolean;
   legacy_api_can_enable: boolean;
   pending_approvals: ApprovalView[];
+  pending_connection_switch?: ConnectionSwitchView | null;
   exec_sessions: SessionGrantView[];
   timed_grants: TimedGrantView[];
   recent_execs: RecentExecView[];
   remote_approval: RemoteApprovalSnapshot;
   home: string; config: BridgeConfig;
-  desktop: { desired_enabled: boolean; provider: ProviderSettings; start_minimized: boolean; close_to_tray: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean; remote_approval_enabled?: boolean; remote_approval_mode?: RemoteApprovalMode; legacy_api_enabled?: boolean };
+  desktop: { desired_enabled: boolean; provider: ProviderSettings; saved_cloudflare?: SavedCloudflareSettings | null; start_minimized: boolean; close_to_tray: boolean; update_notifications_enabled?: boolean; permission_mode: string; language: Language; device_name: string; device_name_update?: DeviceNameUpdate | null; exec_enabled?: boolean; remote_approval_enabled?: boolean; remote_approval_mode?: RemoteApprovalMode; legacy_api_enabled?: boolean };
   suggested_device_name: string | null;
   status: TunnelStatus;
   stats: ActivityStats & { file_activity: ActivityStats };
@@ -216,21 +253,38 @@ export function useBridge() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [legacy, setLegacy] = useState<LegacyState | null>(null);
+  const [tailscalePreflight, setTailscalePreflight] = useState<TailscalePreflight | null>(null);
+  const [preflightChecking, setPreflightChecking] = useState(false);
   const [nativeVisible, setNativeVisible] = useState(false);
   const [documentVisible, setDocumentVisible] = useState(() => !document.hidden);
   const windowVisible = nativeVisible && documentVisible;
   const legacyRequest = useRef(0);
+  const preflightRequest = useRef(0);
   const request = useRef(0);
   const operationId = useRef(0);
   const operations = useRef(new Map<number, string>());
   const legacyChecked = useRef(false);
   const refresh = useCallback(async (refreshDependencies = false) => {
-    if (!isTauri()) { setError("请从 Muse 连接器桌面程序打开。浏览器页面不会连接或操作本机服务。"); return; }
+    if (!isTauri()) { setError("请从 MuseLink 桌面程序打开。浏览器页面不会连接或操作本机服务。"); return; }
     const id = ++request.current;
     try { const result = await invoke<Snapshot>("get_snapshot", { refreshDependencies }); if (id === request.current) setSnapshot(result); }
     catch (e) { if (id === request.current) setError(`读取连接器状态失败：${String(e)}`); }
   }, []);
   const refreshNow = useCallback(() => refresh(true), [refresh]);
+  const checkTailscalePreflight = useCallback(async (force = false): Promise<TailscalePreflight | null> => {
+    if (!isTauri()) return null;
+    const id = ++preflightRequest.current;
+    setPreflightChecking(true);
+    try {
+      const result = await invoke<TailscalePreflight | null>("check_tailscale_preflight", { force });
+      if (id === preflightRequest.current) setTailscalePreflight(result);
+      return result;
+    } catch {
+      return null;
+    } finally {
+      if (id === preflightRequest.current) setPreflightChecking(false);
+    }
+  }, []);
   const checkLegacy = useCallback(async () => {
     if (!isTauri()) return;
     const id = ++legacyRequest.current;
@@ -281,12 +335,27 @@ export function useBridge() {
     || Boolean(snapshot?.pending_approvals?.length)
     || Boolean(snapshot?.timed_grants?.length)
     || Boolean(snapshot?.remote_approval?.pending_pairing);
+  const toolMissing = Boolean(
+    snapshot
+    && snapshot.profile === "production"
+    && (snapshot.desktop.provider.kind === "cloudflare_named"
+      ? !snapshot.dependencies.cloudflared
+      : !snapshot.dependencies.tailscale),
+  );
+  const preflightNeedsRecheck = Boolean(
+    snapshot
+    && snapshot.profile === "production"
+    && snapshot.dependencies.tailscale
+    && tailscalePreflight
+    && tailscalePreflight.state !== "ready",
+  );
   useEffect(() => {
     if (!windowVisible) return;
-    void refresh();
-    const timer = setInterval(refresh, fastPoll ? 1500 : 15000);
+    void refresh(toolMissing);
+    if (preflightNeedsRecheck) void checkTailscalePreflight(true);
+    const timer = setInterval(() => void refresh(toolMissing), fastPoll ? 1500 : 15000);
     return () => clearInterval(timer);
-  }, [refresh, windowVisible, fastPoll]);
+  }, [refresh, windowVisible, fastPoll, toolMissing, preflightNeedsRecheck, checkTailscalePreflight]);
   const run = useCallback(async <T,>(label: string, command: string, args?: Record<string, unknown>, success?: string, reportError = true): Promise<{ ok: true; data: T } | { ok: false; error: string }> => {
     const id = ++operationId.current;
     operations.current.set(id, label); setBusy(label); setError(null);
@@ -299,7 +368,19 @@ export function useBridge() {
     } catch (e) { const message = String(e); if (reportError) setError(message); return { ok: false, error: message }; }
     finally { operations.current.delete(id); setBusy([...operations.current.values()][operations.current.size - 1] ?? null); }
   }, [refresh, checkLegacy]);
-  return { snapshot, error, setError, busy, run, refresh: refreshNow, legacy, windowVisible };
+  return {
+    snapshot,
+    error,
+    setError,
+    busy,
+    run,
+    refresh: refreshNow,
+    legacy,
+    windowVisible,
+    tailscalePreflight,
+    preflightChecking,
+    checkTailscalePreflight,
+  };
 }
 export type BridgeModel = ReturnType<typeof useBridge>;
 export const providerLabels = {

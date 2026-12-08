@@ -102,7 +102,7 @@ export default function Roots({
                     </Badge>
                   </div>
                   <p className="text-caption text-muted-foreground">
-                    {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 PowerShell/cmd。命令默认运行在 Windows 写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
+                    {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 Shell。命令默认运行在写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
                   </p>
                   {!snapshot.agent_enabled ? (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -127,7 +127,7 @@ export default function Roots({
                     if (next) {
                       confirm({
                         title: t("开启 Muse 本机命令执行？"),
-                        description: t("开启后，持有当前 Muse 专用令牌的请求可在授权项目文件夹内运行开发工具与受控 PowerShell/cmd（默认限制于 Windows 写受限沙箱）。高风险与敏感目录操作仍需本机弹窗确认。开启后请重新复制接入说明发给 Muse。"),
+                        description: t("开启后，持有当前 Muse 专用令牌的请求可在授权项目文件夹内运行开发工具与受控 Shell（默认限制于系统写受限沙箱）。高风险与敏感目录操作仍需本机弹窗确认。开启后请重新复制接入说明发给 Muse。"),
                         action: t("开启命令执行"),
                         execute: async () =>
                           (

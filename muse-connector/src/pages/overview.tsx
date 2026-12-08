@@ -1,6 +1,8 @@
 import { useLanguage } from "@/lib/i18n";
-import { lazy, Suspense, useState } from "react";
-import { Check, Copy, Link2, Server, Globe, ShieldCheck, RefreshCw } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Copy, Link2, Server, Globe, ShieldCheck, RefreshCw } from "lucide-react";
+import { CopyLabel } from "@/components/copy-label";
+import { toast } from "sonner";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +27,12 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
   const { snapshot: s, run, busy, legacy } = bridge;
   const [copied, setCopied] = useState(false);
   const [copiedApproval, setCopiedApproval] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  const approvalCopyTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    if (approvalCopyTimer.current !== null) window.clearTimeout(approvalCopyTimer.current);
+  }, []);
   if (!s) return null;
   if (s.fresh_setup) return guiding ? null : <Card>
     <CardHeader><CardTitle>{t("首次配置")}</CardTitle><CardDescription>{t("选择 Muse 的文件管理方式。")}</CardDescription></CardHeader>
@@ -44,7 +52,7 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
   const timeLabel = (value: string | null) => value ? formatTime(value, language) : t("尚无记录");
   const errorRate = stats.completed ? `${(100 * stats.errors / stats.completed).toFixed(1)}%` : t("尚未统计");
   return <div className="page-stack">
-    {!s.initialized && s.file_access ? accessCard : null}
+    {!s.agent_ready && !s.initialized && s.file_access ? accessCard : null}
     {legacy?.needs_takeover && !development && legacy.migration_phase !== "active" ? <Notice title={t("检测到旧计划任务")}>
       <p>{t("接管前会保存原状态，先停止看门狗，再切换文件服务。旧任务保留，可按快照恢复。")}</p>
       <div className="flex flex-wrap gap-3"><Button size="sm" disabled={!!busy || !s.initialized} onClick={() => confirm({ title: t("接管旧文件服务？"), description: t("将保存当前任务状态，停用旧看门狗与文件服务，并由本程序接管。失败会尝试按快照恢复。"), action: t("确认接管"), execute: async () => (await run(t("正在接管旧服务"), "takeover_legacy", undefined, t("接管完成，仍需 Muse 实际读写验收"))).ok })}>{t("接管旧系统")}</Button></div>
@@ -56,19 +64,30 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
             <code className="flex min-h-10 min-w-0 flex-1 items-center select-text break-all rounded-md border border-input bg-transparent px-3 py-2 text-sm font-normal">{s.status.url}</code>
             <Button
               variant="outline"
+              className="px-3"
               aria-label={tailnetOnly ? t("复制 Tailnet 地址") : t("复制公网地址")}
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(s.status.url!);
+                  if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
                   setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
+                  toast.success(t("连接地址已复制"));
+                  copyTimer.current = window.setTimeout(() => {
+                    copyTimer.current = null;
+                    setCopied(false);
+                  }, 2000);
                 } catch {
-                  bridge.setError(t("复制地址失败，请选择地址后手动复制。"));
+                  toast.error(t("复制地址失败，请选择地址后手动复制。"));
                 }
               }}
             >
-              {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-              {copied ? t("已复制") : t("复制")}
+              <CopyLabel
+                copied={copied}
+                icon={<Copy className="size-4 shrink-0" />}
+                label={t("复制")}
+                copiedLabel={t("已复制")}
+                gapClassName="gap-2"
+              />
             </Button>
           </div>
         ) : <p className="text-muted-foreground">{development ? t("开发模式使用模拟连接，不创建公网地址。") : t("开启连接后将在此显示实际地址。")}</p>}
@@ -105,19 +124,30 @@ export default function Overview({ bridge, confirm, guideVisible, guiding, guide
                     </code>
                     <Button
                       variant="outline"
+                      className="px-3"
                       aria-label={t("复制远程审批网址")}
                       onClick={async () => {
                         try {
                           await navigator.clipboard.writeText(approvalUrl);
+                          if (approvalCopyTimer.current !== null) window.clearTimeout(approvalCopyTimer.current);
                           setCopiedApproval(true);
-                          setTimeout(() => setCopiedApproval(false), 1800);
+                          toast.success(t("远程审批地址已复制"));
+                          approvalCopyTimer.current = window.setTimeout(() => {
+                            approvalCopyTimer.current = null;
+                            setCopiedApproval(false);
+                          }, 2000);
                         } catch {
-                          bridge.setError(t("复制地址失败，请选择地址后手动复制。"));
+                          toast.error(t("复制地址失败，请选择地址后手动复制。"));
                         }
                       }}
                     >
-                      {copiedApproval ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-                      {copiedApproval ? t("已复制") : t("复制")}
+                      <CopyLabel
+                        copied={copiedApproval}
+                        icon={<Copy className="size-4 shrink-0" />}
+                        label={t("复制")}
+                        copiedLabel={t("已复制")}
+                        gapClassName="gap-2"
+                      />
                     </Button>
                   </div>
                 ) : (

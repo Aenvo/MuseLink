@@ -11,11 +11,7 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct JobLimits {
-    pub(crate) memory_bytes: Option<u64>,
-    pub(crate) max_processes: Option<u32>,
-}
+use super::sandbox::JobLimits;
 
 pub(crate) struct ChildJob {
     handle: OwnedHandle,
@@ -108,5 +104,41 @@ mod tests {
             assert!(Instant::now() < deadline, "child survived job close");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn default_job_limits_omits_memory_and_process_caps_while_keeping_kill_on_close() {
+        use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
+
+        let system =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe");
+        let mut child = Command::new(&system)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let job =
+            ChildJob::attach_raw_with_limits(child.as_raw_handle() as HANDLE, JobLimits::default())
+                .unwrap();
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+        let flags = info.BasicLimitInformation.LimitFlags;
+        assert_ne!(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+        assert_eq!(flags & JOB_OBJECT_LIMIT_JOB_MEMORY, 0);
+        assert_eq!(flags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS, 0);
+        drop(job);
+        let _ = child.wait();
     }
 }

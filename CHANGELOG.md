@@ -2,7 +2,7 @@
 
 [简体中文](CHANGELOG.md) · [English](CHANGELOG.en.md) · [日本語](CHANGELOG.ja.md) · [한국어](CHANGELOG.ko.md) · [返回 README](README.md)
 
-本文件记录 MuseLink / Muse连接器 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
+本文件记录 MuseLink 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
 ## [Unreleased]
 
@@ -21,6 +21,112 @@
 - **桌面状态变化时结束协助**。MuseLink 检测到 Windows 锁屏或切换到安全桌面时会结束会话，恢复后需重新批准。
 - **本地 Windows 打包**。生成供本地测试的便携版和 NSIS 安装包时，可省略更新签名。
 - **桌面协助审批弹窗**。长窗口名会换行，审批按钮保持可见，选定窗口可在审批倒计时内确认。
+- **审批弹窗衔接**。本机等待连接切换确认时优先显示切换弹窗。确认结束后，仍待处理的桌面审批会重新显示。
+
+## [v0.6.0] - 2026-12-08
+
+### 新增功能
+- **Linux 与 macOS 写受限沙箱命令执行及跨设备远程审批适配**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：Linux 与 macOS 现已与 Windows 一样完整支持受控命令执行（Linux 支持 `direct`/`sh`/`bash`，macOS 支持 `direct`/`zsh`/`bash`/`sh`）、本地审批弹窗、4 小时项目会话授权、分档限时免审批及 `/approval` 跨设备远程审批台。
+  - 将 `core/sandbox` 拆分为统一抽象层与三平台后端（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）：Linux 优先使用 `bubblewrap`（只读根文件系统、工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁定 `.git/hooks` 只读并 `--tmpfs` 遮蔽敏感目录），不可用时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13）；macOS 使用内置 `/usr/bin/sandbox-exec`（Seatbelt）动态生成写受限规则，启动前轻探针核实可用性，默认拒绝全盘写入并放行当前工作区与单任务临时目录，锁死 `.git/hooks` 不可写且禁止重命名/删除 `.git` 目录，拦截 `LaunchAgents`/`LaunchDaemons` 写入，遮蔽 `~/.muse-bridge`、`~/.ssh`、`~/Library/Keychains` 等敏感目录并对 `TMPDIR` 中间祖先目录仅放行 `file-read-metadata`；任一平台沙箱不可用时严格 fail-closed 拒绝执行。
+  - 在 `unix_process.rs` 通过独立进程组（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）回收整棵孙进程树，并自动为从访达/Dock 启动的 macOS 桌面应用补全 Homebrew（`/opt/homebrew/bin`）、`/usr/local/bin`、`~/.cargo/bin` 等标准开发工具 `PATH`；在 `exec_policy.rs` 扩展 POSIX Shell（`sh`/`bash`/`zsh`）及 Unix/macOS 提权与系统管理（含 `launchctl`/`security`/`spctl`/`sandbox-exec`/`osascript`）、下载摇篮、混淆、递归强删及敏感路径（含 `Library/Keychains`/`LaunchAgents`/`.git/hooks`）风险规则；在 `lib.rs` 为 macOS 审批与通道切换弹窗补充跨 Space 临时可见、未聚焦时（含全屏应用）系统通知横幅提醒与点击直达、自动收起后交还前台焦点及 Dock 点击恢复；同步更新前端、远程审批台与四语接入说明及文档。
+
+### 问题修复与体验优化
+- **加固 Windows 写受限沙箱 `.git/hooks` 与 `.git` 保护，并优化远程审批非零退出展示与 Windows 命令中文输出解码**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：Windows 沙箱现与 Linux / macOS 统一拦截对工作区 `.git/hooks` 与 `.git/config` 的写入、删除及重命名绕过；远程审批页不再将非零退出码显示为绿色「成功」，中文 Windows 下 `PowerShell`/`cmd` 输出也不再出现乱码。
+  - 在 `core/sandbox/windows.rs` 为 `<cwd>/.git/hooks`（可继承及既有子项）与 `<cwd>/.git/config` 施加针对工作区专属合成 SID 的 `DENY_ACCESS` 写保护（快速路径同样无条件校验），并在子进程存活期间对 `.git`、`.git/config`、`.git/hooks` 及既有 hook 文件持有不可继承的无 `FILE_SHARE_DELETE` 数据/目录读守卫句柄，退出后自动释放且对普通宿主机进程零副作用。
+  - 在 `core/remote_approval_assets/app.js` 为四语新增非零退出状态（`异常退出` / `Exited` / `異常終了` / `비정상 종료`）并以失败警示样式区分；在 `core/exec_runtime.rs` 新增 `decode_process_output`，优先 UTF-8 解码并在 Windows 上对非合法 UTF-8 字节回退按系统 OEM/ANSI 代码页（`MultiByteToWideChar`）转换。
+- **修复 macOS 窗口向下滚动或聚焦输入框后顶部标题栏与导航栏被顶出视口且无法回滚的问题**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：锁定根文档与滚动容器的 `overflow` 与 `overscroll-behavior` 边界，确保长页面回滑时顶部栏始终固定可见。
+  - 在 `src/index.css`、`src/App.tsx` 与 `src/components/ui/scroll-area.tsx` 为 `html`/`body`/`#root`、`<main>`、`<Tabs>` 及 `ScrollArea` 统一设置 `overflow: hidden` 与 `overscroll-behavior`，阻断 WKWebView 惯性回弹及 `scrollIntoView` 触发外层文档滚动。
+
+## [v0.5.6] - 2026-12-07
+
+### 问题修复与体验优化
+- **修复 Windows 命令执行在重型内存场景（如 PyTorch / CUDA / 大型构建）下触发内存分配失败崩溃及崩溃弹窗阻塞任务的问题**（[#42](https://github.com/Aenvo/MuseLink/issues/42)，感谢 [@teddyztd](https://github.com/teddyztd) 反馈）：放宽并动态适配 Windows 沙箱 JobObject 内存提交与进程数上限，对显式批准的 `unsandboxed` 命令取消人为内存/进程数硬天花板，并为受控子进程继承静默错误模式，避免原生崩溃弹出系统对话框将任务挂死至超时。
+  - Windows 沙箱默认内存提交上限由硬编码 `2 GiB` 调整为按主机物理内存自动推导（`总物理内存 / 2`，钳位至 `4–16 GiB`），默认进程数上限由 `64` 提升至 `256`；本地 `config.json` 新增仅本机可读写的 `exec_memory_limit_mb` 可选字段（`0` 表示不设提交上限，正数钳位至 `512 MiB–256 GiB`）。
+  - 显式批准的 `unsandboxed` 命令改为仅保留 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`（确保取消、超时或退出时仍能清理整棵子进程树），不再施加 `JOB_OBJECT_LIMIT_JOB_MEMORY` 或 `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`；在 `core/sandbox.rs` 启动受控子进程前启用 `SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX`，防止原生访问违规弹窗阻塞作业。
+
+## [v0.5.5] - 2026-12-07
+
+### 新增功能
+- **Rust 后端全量四语本地化与防回归门禁**（[#35](https://github.com/Aenvo/MuseLink/pull/35)、[#36](https://github.com/Aenvo/MuseLink/pull/36)、[#37](https://github.com/Aenvo/MuseLink/pull/37)、[#38](https://github.com/Aenvo/MuseLink/pull/38)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：后端全部错误提示、状态说明与运行日志现跟随应用界面语言在简体中文、英文、日文、韩文间完整切换，彻底消除非中文界面下的后端中文硬编码。
+  - 在 `profile.rs` 引入 `CURRENT_LANGUAGE`、`msg`/`msgf`/`msg_for`/`msgf_for` 与两项静态守卫单测：`no_hardcoded_cjk_outside_localization_calls`（豁免列表归零）与 `no_english_placeholders_in_ja_ko_slots`（禁止日韩槽位残留英文占位）；测试构建下改用 `#[cfg(test)] thread_local!` 隔离各测试线程语言，消除并发单测串扰。
+  - 全量覆盖 24 个后端生产源文件（含 `v0.5.4` 新增的 `core/everything.rs` 降级日志与 `tunnel.rs` 端口重定位提示），补齐全部日文与韩文翻译并保持占位符顺序与脱敏边界一致。
+
+### 问题修复与体验优化
+- **统一全语种产品名称为 MuseLink**：简体中文界面主标题、窗口标题、系统托盘、关于页、设置说明、更新通知与远程审批控制台现统一显示为 `MuseLink`，不再出现「Muse连接器」字样。
+- **统一复制按钮反馈交互**：点击「安全复制令牌」「复制令牌」「复制专用令牌」「复制接入说明」「复制改名说明」与地址复制按钮后，图标统一短暂切换为打勾并提示「令牌已复制 / 说明已复制 / 已复制」（2 秒后自动恢复），同时弹出复制成功提示。
+- **修复 Muse 安全卡片提交令牌时根路径 `GET /` 返回 404 导致接入失败的问题**（[#41](https://github.com/Aenvo/MuseLink/issues/41)，感谢 [@KenNakanaka](https://github.com/KenNakanaka) 反馈）：为公网入口根路径 `/` 增加不含敏感信息的最小连通状态响应，使 Muse 安全卡片的前置连通检查能够通过并顺利进入 `/agent/v1` 令牌校验。
+  - 在 `core/api.rs` 的根路由挂载 `GET /`（Axum 同时支持 `HEAD /`），独立于旧版 `/api/*` 开关返回 `200 {"ok":true}` 与 `Cache-Control: no-store`，不暴露版本号、授权路径或令牌状态，且仍受 `allow_unauth` 未鉴权限流保护（超限返回 `429`）；`POST /` 与其余未定义路径仍回退至 `404`。
+  - 公开状态探测改由 `Stats::hit_public` 单独计数（不误记为鉴权失败，也不污染文件活动统计），复用 `health_probe_audit_states` 保留首次 `200` 记录并对连续重复 `200` 去重（异常与重连后重新记录），并补充单元测试与真实 TCP 环回契约测试（`tests/tcp_contract.rs`）。
+  - 在 `lib.rs` 与 `service.rs` 提前按系统语言和 `desktop-state.json` 初始化运行语言，确保冷启动早期的配置或权限存储报错同样遵循用户语言。
+
+## [v0.5.4] - 2026-12-06
+
+### 新增功能
+- **Tailscale HTTPS 端口冲突自动重定位**（[#34](https://github.com/Aenvo/MuseLink/pull/34)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：启动 Tailscale Funnel / Serve 时若配置的 HTTPS 端口已被其他服务占用，自动探测并切换到可用候选端口运行，同时在连接页、引导页与 `/agent/v1/connection` 清晰展示实际生效端口与原端口提示，不静默篡改用户持久化的端口配置。
+  - Funnel 按已配置端口优先、随后依次回退 `8443` / `443` / `10000`；Serve 从已配置端口起连续探测最多 10 个候选端口（自由配置的 `443` 正常保留，回退探测自动避开 `443`）；经 `POST /agent/v1/connection/switch-request` 本机确认的切换严格锁定已确认端口，冲突时直接报错不漂移。
+  - 仅在运行时 `TunnelStatus` / `TunnelObservation` 发布 `effective_https_port` 与 `relocated_from`（不改写 `desktop-state.json`），并经 `reconcile_tunnel` 在后台巡检周期持续保留，前端统一按四语渲染单条提示。
+- **支持本机配置命令执行并发上限**（[#30](https://github.com/Aenvo/MuseLink/pull/30)，关联 [#28](https://github.com/Aenvo/MuseLink/issues/28)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：`exec` 全局并发上限由硬编码 4 调整为可在本地 `config.json` 配置的有界参数（默认 8、有效范围 1–32），并将短等待移出文件读写槽位，提升多 Agent 并行场景下的吞吐且不阻塞文件接口。
+  - 在 `core/config.rs` 的 `BridgeConfig` 新增 `exec_concurrency_limit` 字段（仅限本机配置文件读写，绝不经 `/agent/v1/*` 或远程审批修改，越界值钳位至 `1..=32`、无不限并发模式）；`core/exec_runtime.rs` 维持跨令牌全局计数，超限时仍返回 HTTP `429`。
+  - 将 `agent_exec_submit` 中的 `wait_ms` 短等待移至 `file_jobs` 信号量外且仅在 `ExecJobStatus::Running && wait_ms != Some(0)` 时触发，确保 `AwaitingApproval` 立即返回 `202` 且不阻塞 `/read`、`/write` 与 `/list`。
+
+### 问题修复与体验优化
+- **优化 Tailscale 首次接入引导、前置就绪检测与状态分类**：修正未开启 `HTTPS Certificates` 或未登录 Tailscale 时被误标为「端口冲突 / 本地端口冲突」的问题；在连接页与首次引导中提前异步检测 Tailscale 登录状态与 `HTTPS Certificates` 开关，并提供一键跳转 Tailscale DNS 管理页与「重新检测」入口；明确点名缺失工具（Tailscale / cloudflared）并在切回窗口时自动刷新依赖，消除先装 MuseLink 后装 Tailscale 需等待缓存过期或重启的卡顿。
+  - `src/lib/connection-presentation.ts` 与 `src/App.tsx` 仅在 `!api_up && health === "Conflict"` 时标注为「端口冲突 / 本地端口冲突」，隧道配置或前提未就绪统一归为「连接需要处理」并在涉及 `HTTPS Certificates` 时附带直达 `open_tool_setup("tailscale_dns")` 的快捷按钮。
+  - `src-tauri/src/tunnel.rs`、`service.rs` 与 `lib.rs` 新增非阻塞缓存命令 `check_tailscale_preflight`（复用 `tailscale status --json` 解析 `BackendState` 与 `CertDomains`），同时在 Windows 补全 `%ProgramFiles%\Tailscale\tailscale.exe` 与 `%ProgramFiles(x86)%` 探测路径；`src/lib/use-bridge.ts` 在所需工具缺失或预检未就绪时随窗口恢复可见自动刷新依赖与预检结果。
+  - `src/pages/connection.tsx`、`src/components/setup-guide.tsx`、`src/components/connection-switch-dialog.tsx` 与四语 `README*.md` 将 `MagicDNS` / `HTTPS Certificates` 说明卡片与直达入口同步覆盖至默认 Tailscale Funnel 及首次引导步骤 2，并统一以「Muse 云电脑」口径明确 Tailscale Serve 与 Funnel 的适用条件。
+- **日志与排障能力 P2 升级：审计错误原因透出、红黄风险分层、排障包导出增强与 Everything 降级诊断**：请求失败时审计记录与 `GET /agent/v1/logs` 现附带脱敏后的具体错误摘要；日志页按红黄风险分层着色并展示运行日志分类标签；导出日志自动附带环境快照头并提供默认开启的「脱敏本机路径与域名」开关；Windows Everything 启动或 NTFS 模式异常不再静默吞错。
+  - `core/audit.rs` / `core/api.rs` 为 `AuditEntry` 增加可选 `error` 字段（`code >= 400` 时提取并脱敏响应 `error`，截断 ≤ 160 字符，同时透出至 `GET /agent/v1/logs` 与前端列表/详情弹窗）。
+  - `src/pages/logs.tsx` 复用 `Badge` 的 `danger`（`error` / `5xx` / `401` / `403`）与 `warning`（`warning` / 其余 `4xx`）变体，将常规 `info` 与 HTTP `2xx` 统一呈现为温和的「正常」结果，合并单行分类标签与独立「操作 → 详情」列，并在日志详情弹窗顶部提供结构化关键信息（类型、结果、来源、接口、路径、大小与失败原因）配合展开式 JSON 与细滚动条；`src/components/log-export-dialog.tsx` 与 `src-tauri/src/lib.rs` 在 JSONL/CSV 导出首部自动写入环境快照（版本/OS/架构/安装形态/通道/端口/依赖/索引状态），支持按需脱敏本机路径、URL、`*.ts.net`、自定义域名与隧道 ID。
+  - `core/everything.rs` 接入 `RuntimeLogCategory::Index` 节流告警（60 秒去重），在目录准备失败、托管实例/NTFS 进程异常退出或启动失败、卷索引校验未就绪时记录脱敏 OS 错误码而非静默 `.ok()` 降级。
+- **修复用户主目录为 Junction / 符号链接时无法保存 Agent 令牌及首次启动日志写入失败的问题**（[#40](https://github.com/Aenvo/MuseLink/issues/40)，感谢 [@applemoremore](https://github.com/applemoremore) 反馈）：当 Windows 用户主目录经 Directory Junction 迁移（或 Unix 主目录经符号链接挂载）时，不再误拦新建/保存 Agent 令牌、远程审批配置、索引缓存清理以及主目录下的常规授权目录与桌面路径识别，同时修复首次启动尚未创建数据目录时运行日志报错 `entity not found` 的问题。
+  - 在 `core/config.rs`、`profile.rs`、`service.rs` 与 `core/access_runtime.rs` 中仅对操作系统返回的主目录/本地数据目录基准（`dirs::home_dir()`、`dirs::data_local_dir()`）做规范化并剥离常规 Windows 盘符 `\\?\` 前缀，且保存/加载主目录下的授权目录及识别桌面路径时仅改写匹配的主目录前缀，绝不跟随 `.muse-bridge` 自身、其内凭证文件或主目录下任意子文件夹的 Junction/符号链接（仍由 `reject_reparse_ancestors` 与底层句柄检查严格拦截）。
+  - 在 `core/audit.rs` 的 `Audit::append` 写入前自动确保父目录存在（与 `storage::atomic_write` 一致），消除 Windows 首次安装启动时 `server.log` 报 `entity not found` 的现象，并补齐 Windows Junction 与目录自动创建的单元测试。
+
+## [v0.5.3] - 2026-12-06
+
+### 新增功能
+- **受控隔离的 Muse 排障诊断日志（`GET /agent/v1/logs`）**：在严守 `~/.muse-bridge` 原始日志文件保护的前提下，任意已认证 Muse 均可直接查询自身脱敏后的访问审计与连接/索引/健康事件（无需额外配置），大幅提升远程排障效率。
+  - `GET /agent/v1/logs` 仅放行已认证且启用中的 Agent 令牌（拒绝未认证、旧令牌与健康探针）；审计日志严格按当前 `token_id` 过滤并剔除其他令牌、`/approval/*`、旧版 `/api/*` 与 `/internal/timed-grant`，同时剥离 `actor` 中的远程审批设备 ID 与昵称。
+  - `Audit` 新增结构化 `RuntimeLogCategory` 白名单（`tunnel` / `index` / `health` / `service`），默认未分类或内部管理事件一律不可见；对外返回进一步脱敏 URL、本地端口、宿主机绝对路径与令牌，默认限 30 条（上限 50 条）且整包硬截断 ≤ 32 KiB（附 `truncated` 标记）。
+- **由 Muse 发起、本机确认的受控通道切换与 Cloudflare 分步引导**：已认证的 Muse 现可通过 `GET /agent/v1/connection` 读取 `tailscale_cli_ready` / `cloudflare_configured` 可用性标记（不泄露域名或凭据），并通过 `POST /agent/v1/connection/switch-request` 请求切换 Serve / Funnel / Cloudflare；严禁 AI 静默切换，全部方向（含 Funnel → Serve）均在电脑端弹出专用本机确认窗，确认后延迟约 500ms 执行切换。
+  - `POST /agent/v1/connection/switch-request` 合法请求返回 `202 Accepted` 且不立即断开现有连接，并支持同令牌通过 `GET /agent/v1/connection/switch-request/{id}` 查询切换结果；本机确认弹窗清晰展示发起 Muse（含曾用名与备注）、当前→目标方式、暴露面变化与旧地址失效提示，且仅限本机桌面确认（不经远程 `/approval` 代点）。
+  - 目标为 Cloudflare 且本机尚未配置时，直接返回 `409 cloudflare_not_configured` 及结构化分步指引，引导用户在本机「连接」页使用命名隧道向导配置（绝不经 AI 传递凭据）；`DesktopState` 同步保留已填写过的 `saved_cloudflare` 命名隧道参数，避免切回 Tailscale 后丢失配置。
+
+### 问题修复与体验优化
+- **加固内置 API 启动健康探针并输出精确失败诊断日志**（[#39](https://github.com/Aenvo/MuseLink/issues/39)，感谢 [@zzahng87-cell](https://github.com/zzahng87-cell) 反馈）：本机启动与巡检健康检查不再强依赖对端关闭 TCP 连接（按 `Content-Length` / `chunked` 读完即返回，兼容 `HTTP/1.0` 与透明回环代理），并在失败时于 `server.log` 记录具体失败阶段、错误码与脱敏状态行，大幅降低本地启动异常排查成本。
+  - 重构 `service.rs` 中的 `probe_owned_api` / `probe_owned_agent_api` 为统一 `probe_local_http_health`，使用 `Host: 127.0.0.1:<port>` 与 5 秒超时；失败时通过 `RuntimeLogCategory::Health` 记录脱敏的 `stage`（`connect` / `write` / `read` / `status` / `body`）、`ErrorKind`、OS 错误码、已读字节数与截断状态行（绝不记录令牌或第三方响应正文），并补齐 6 场景跨平台单元测试。
+- **补齐连接测试、隧道退出与服务启动的失败诊断日志，并修复更新告警筛选漏显**：点按「测试连接」失败、Cloudflare 隧道子进程意外退出、内置 API 后台任务异常中断或端口绑定/启动配置出错时，现都会在 `server.log` 留下脱敏后的阶段与错误码；同时统一更新模块日志级别，修复「错误与警告」筛选漏掉更新告警的问题。
+  - `lib.rs` / `service.rs` 在 `test_public_connection` 失败时通过 `RuntimeLogCategory::Health` 记录脱敏失败阶段、HTTP 状态码与底层 IO 错误码（不记录公网 URL 与响应体）；`service.rs` 同步补记 `api_task` 退出原因、`TcpListener::bind` OS 错误码及启动配置错误，并按 `Health` 状态映射 `publish()` 日志级别（`Down`/`Conflict` 为 `error`、`Degraded` 为 `warning`）。
+  - `tunnel.rs` 捕获 `cloudflared` 退出码与脱敏错误尾行（屏蔽 URL、本机路径与令牌），并将 `edge_ready` 改为 `Host: 127.0.0.1:<port>` 且按 HTTP 响应边界读取；`updater.rs` 统一将 9 处 `"warn"` 改为 `"warning"`，`audit.rs` 消除锁的裸 `.unwrap()` 并在前后端兼容历史 `"warn"` 记录。
+
+### 工程与测试优化
+- **命令待审批队列防洪泛上限加固**：为 `POST /agent/v1/exec` 的待审批队列增设单令牌与全局硬上限，防止失控或循环重试的客户端刷爆桌面审批弹窗与内存，并避免单个令牌挤占其他 Muse 的审批通道。
+  - 在 `core/exec_runtime.rs` 强制执行单令牌最多 8 条（`MAX_PENDING_APPROVALS_PER_TOKEN`）、全局最多 24 条（`MAX_PENDING_APPROVALS`）待审批上限，超限时直接返回 HTTP `429`（`too many pending approvals; wait for approval or expiry`）并补齐单元测试。
+- **补齐 Agent 令牌存储直接单元测试**（[#31](https://github.com/Aenvo/MuseLink/pull/31)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：为 `core/agent_tokens.rs` 补充哈希存储、认证校验、旧令牌迁移幂等性与存储加载守卫（版本、32 令牌上限、重复 ID、文件大小上限）直接单测覆盖。
+- **新增前端多语词表纯度构建校验**（[#27](https://github.com/Aenvo/MuseLink/pull/27)，感谢 [@andyvandaric](https://github.com/andyvandaric)）：在 `pnpm build` 前置检查 `messages.ts` 英文/日文/韩文词表是否存在跨语种字符错贴，并接入 CI 单测，避免翻译串表流入发布包。
+  - 合入 `muse-connector/scripts/check-en-purity.mjs` 与 `check-en-purity.test.mjs`，扩展校验 `japanese` 禁含韩文、`korean` 禁含假名及 0 条目解析防呆，并在 `.github/workflows/windows.yml` 运行 `node --test` 用例。
+- **补齐 Tailscale Serve/Funnel 超时与借用映射回归测试**（[#25](https://github.com/Aenvo/MuseLink/pull/25)，关联 [#24](https://github.com/Aenvo/MuseLink/issues/24)，感谢 [@KammyAugust11](https://github.com/KammyAugust11)）：固化借用映射跳过 HTTPS 预检、空白 `CertDomains` 与剩余超时提示等边界回归覆盖。
+- **清理 GitHub Actions Node.js 20 弃用警告**：将工作流中触发 Node.js 20 弃用告警的官方与 pnpm Actions 升级至原生 Node.js 24 版本。
+  - 同步更新 `.github/workflows/windows.yml`、`release.yml` 与 `signpath-test.yml` 至 `actions/checkout@v6`、`actions/setup-node@v6`、`pnpm/action-setup@v6`、`actions/upload-artifact@v7` 与 `actions/download-artifact@v8`。
+
+## [v0.5.2] - 2026-12-05
+
+### 新增功能
+- **后台静默更新检查、三端原生桌面通知与托盘新版本直达入口**：即使主窗口隐藏在系统托盘，MuseLink 也会在后台定期检查更新；发现新版本时通过 Windows / macOS / Linux 系统原生通知进行提醒（单次运行驻留期间不重复刷屏，重启软件或次日开机后仍会再次提醒，可在「设置 → 常规」开关），并在托盘菜单展示「发现新版本 vX.Y.Z」，点击通知或托盘入口即可直接打开「关于 → 更新详情」弹窗。
+  - Rust 侧 `updater.rs` 新增后台调度器（启动延迟 15 秒首查，成功后每 8 小时复查，失败后 30 分钟重试），接入 `tauri-plugin-notification` 与托盘菜单动态项 `tray.rs`（仅在可见性变化时主线程重建菜单以兼容 Linux AppIndicator）。
+  - `DesktopState` 新增 `update_notifications_enabled`（默认开启）并接入「设置 → 常规」与四语界面；前端 `use-updater.ts` 改为订阅后端事件与状态快照，点击通知或托盘项时唤醒主窗口并直达发布说明弹窗。
+- **`/agent/v1/connection` 只读连接姿态接口**：已认证的 Muse 现可查询当前连接方式与暴露面（如 `tailnet` vs `public`）以及远程审批/PIN 开启状态，便于准确判断连接安全姿态并提醒用户检查设置。
+  - 在 `core/api.rs` 与 `service.rs` 新增 `GET /agent/v1/connection`（仅放行已认证的 Agent 令牌，拒绝未认证、旧令牌与健康探针凭证），返回 `version`、`provider`、`exposure`、`tailnet_only`、`https_port`、`tunnel_enabled`、`desired_enabled` 与 `remote_approval`（`enabled` / `mode` / `pin_configured`），绝不泄露域名、隧道 ID 或本机路径；四语接入说明（`agent-setup.ts`）同步补充该只读接口。
+
+### 问题修复与体验优化
+- **修复 Tailscale 1.106.4+ 报「Tailscale 配置结构未知，未改变转发」的问题**（[#23](https://github.com/Aenvo/MuseLink/issues/23)，感谢 [@pansy023](https://github.com/pansy023) 反馈）：兼容 Tailscale 新版 `ServeConfig` 顶层字段，避免启用或切换连接时误判拦截，并在未来出现未知配置字段时仅输出脱敏后的顶层键名。
+  - `tunnel.rs` 识别全部 6 个官方 `ServeConfig` 顶层键（`Web`、`TCP`、`AllowFunnel`、`Services`、`Foreground`、`ETag`），安全放行 `ETag` 与 `Services` 并对 `Foreground` 嵌套子配置递归检查目标 `https_port` 冲突；若仍遇到未知顶层键，错误仅列出排序后的顶层键名而不泄露域名或路径；同步更新 `i18n.tsx` / `messages.ts` 四语诊断并补齐单元测试。
+- **修复 Tailscale Serve/Funnel 首次启用报「命令超时」并新增 HTTPS Certificates 前置检测**（[#24](https://github.com/Aenvo/MuseLink/issues/24)，感谢 [@duyulo](https://github.com/duyulo) 反馈）：新建 Serve/Funnel 映射前自动检查 Tailnet 是否已启用 HTTPS Certificates，未启用时直接给出明确操作提示；同时将写操作超时放宽至 90 秒并在超时报错中附带具体子命令，避免首次签发证书耗时较长时被 12 秒短超时强杀。
+  - `tunnel.rs` 在新建映射前通过 `tailscale status --json` 校验 `BackendState == "Running"` 与非空 `CertDomains`（缺失时标记 `configuration_conflict` 暂停无意义重试）；将 `run_cli` 拆分为查询 15 秒 / Cloudflare 写操作 30 秒 / Tailscale `serve`/`funnel` 写操作 90 秒，超时错误仅包含脱敏子命令与等待秒数（绝不泄露隧道 ID、域名或本机端口），并补齐四语诊断与单元测试。
+- **日志页体验升级：默认合并视图、健康探测降噪折叠、排障时间档位与分页器、审批事件统一可见**：日志页默认展示「全部类型」合并时间线并在搜索框右侧提供带提示的健康探测折叠图标开关，时间筛选扩展为「全部时间 / 最近 5 分钟 / 15 分钟 / 1 小时 / 6 小时 / 今天 / 24 小时 / 7 天」且跨天条目自动显示月日，新增 20/50/100 条每页分页器，将命令审批与审批超时过期事件统一纳入「命令执行」与「审批记录」，日志详情弹窗改为代码块右上角快捷复制图标并统一全应用复制成功右下角提示，同时移除概览页在已生成专用令牌并连接后仍常驻的「本机文件授权已保存」冗余卡片。
+  - 后端 `core/api.rs` 对 `/agent/v1/health` 与 `/api/health?compact=1` 的稳态连续 200 探测抑制重复落盘（状态切换、异常与恢复均正常记录），减少每 15 秒刷屏；前端 `logs.tsx` 与 `log-export-dialog.tsx` 新增 `all` / `approvals` 范围、`访问` / `运行` / `审批` 来源标签及连续 `health 200` 折叠计数（`×N`），并将 `/internal/approval-expired`（408）、限时免审批与双端审批决策统一呈现。
+- **预置 SignPath Windows 代码签名发布门禁与独立测试工作流**：在 `.github/workflows/release.yml` 接入按仓库变量门控的 SignPath Authenticode 签名与 Tauri `.sig` 重签链路（正式证书到位前默认保持关闭、不阻塞发版，且禁止 `test-signing` 流入正式发布），并新增手动触发的 `.github/workflows/signpath-test.yml` 用于独立验证 `test-signing` 签名与验签流程。
+  - 启用 SignPath 后，Windows 构建仅上传未签名 `MuseLink-<version>-windows-x64-setup.exe` 提交签名，校验 Authenticode 签名与 SHA256 变更后，使用 `tauri signer sign --app-version` 对签名后的安装包重新生成 Minisign `.sig`，再统一上传 `windows-assets` 并执行构建来源证明（Attestation）。
 
 ## [v0.5.1] - 2026-12-04
 

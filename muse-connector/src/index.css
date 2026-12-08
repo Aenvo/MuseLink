@@ -104,8 +104,7 @@
 }
 @layer base {
   * { @apply border-border; }
-  html, body, #root { height: 100%; }
-  body { overflow: hidden; }
+  html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
   body { @apply bg-background text-foreground text-sm; margin: 0; font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
   /* Without a CJK fallback per locale, Windows renders ja/ko text with Microsoft YaHei's Chinese glyph shapes. */
   :lang(ja) body { font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, sans-serif; }
@@ -150,7 +149,7 @@ html:hover::-webkit-scrollbar-thumb:hover, html:hover *::-webkit-scrollbar-thumb
 .app-shell { --app-gutter: 24px; width: 100%; max-width: 1120px; margin-inline: auto; padding-inline: var(--app-gutter); }
 .app-header { padding-top: var(--app-gutter); padding-bottom: 16px; }
 .app-navigation { padding-bottom: 16px; }
-.app-scroll > [data-slot="scroll-area-viewport"] { scroll-padding-block-end: var(--setup-guide-space, 0px); }
+.app-scroll > [data-slot="scroll-area-viewport"] { scroll-padding-block-end: var(--setup-guide-space, 0px); overscroll-behavior: contain; }
 .app-page { padding-block: 8px calc(var(--app-gutter) + var(--setup-guide-space, 0px)); }
 .page-stack { display: flex; flex-direction: column; gap: 24px; }
 .detail-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); row-gap: 20px; column-gap: 24px; }

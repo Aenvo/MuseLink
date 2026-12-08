@@ -6,10 +6,7 @@ import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import type { Snapshot } from "@/lib/use-bridge";
 import {
-  FOREGROUND_AUTO_CHECK_DELAY_MS,
-  computeNextAutoCheckDelayMs,
   resolvePhaseAfterSilentFailure,
-  type AutoCheckScheduleState,
   type UpdaterVisualPhase,
 } from "@/lib/updater-schedule";
 
@@ -28,6 +25,11 @@ export interface UpdateCheckResult {
   message: string | null;
 }
 
+export interface UpdateStateSnapshot {
+  result: UpdateCheckResult | null;
+  open_prompt: boolean;
+}
+
 export interface UpdateProgress {
   stage: "downloading" | "verifying" | "installing" | string;
   downloaded: number;
@@ -36,31 +38,32 @@ export interface UpdateProgress {
 
 export type UpdatePhase = UpdaterVisualPhase;
 
-export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
+export function useUpdater(
+  snapshot: Snapshot | null,
+  windowVisible: boolean,
+  onOpenPrompt?: () => void,
+) {
   const { t, diagnostic } = useLanguage();
   const [phase, setPhase] = useState<UpdatePhase>("idle");
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
-  const [scheduleVersion, setScheduleVersion] = useState(0);
 
   const mountedRef = useRef(true);
   const tRef = useRef(t);
   tRef.current = t;
   const diagnosticRef = useRef(diagnostic);
   diagnosticRef.current = diagnostic;
+  const onOpenPromptRef = useRef(onOpenPrompt);
+  onOpenPromptRef.current = onOpenPrompt;
 
   const inFlightCheckRef = useRef(false);
   const inFlightPromiseRef = useRef<Promise<void> | null>(null);
   const manualRequestRef = useRef(false);
   const installingRef = useRef(false);
   const hasKnownUpdateRef = useRef(false);
-  const scheduleRef = useRef<AutoCheckScheduleState>({
-    lastAttemptAt: null,
-    lastOutcome: null,
-    retryOnOnlinePending: false,
-  });
+  const hasResultRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -69,21 +72,71 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
     };
   }, []);
 
+  const applyCheckResult = useCallback((checked: UpdateCheckResult, isManual: boolean) => {
+    if (!mountedRef.current || installingRef.current) return;
+    const available = Boolean(checked.available && checked.version);
+    hasKnownUpdateRef.current = available;
+    hasResultRef.current = true;
+    setResult(checked);
+    if (available) {
+      setPhase("available");
+      setErrorMessage(null);
+      if (isManual) setDismissedVersion(null);
+    } else {
+      setPhase("up-to-date");
+      setErrorMessage(null);
+      if (isManual) toast.success(tRef.current("当前已是最新版本"));
+    }
+  }, []);
+
+  const syncStateFromBackend = useCallback(async (consumePrompt: boolean) => {
+    if (!isTauri()) return;
+    try {
+      const state = await invoke<UpdateStateSnapshot>("get_update_state", { consumePrompt });
+      if (!mountedRef.current) return;
+      if (state.result) {
+        applyCheckResult(state.result, false);
+      }
+      if (state.open_prompt) {
+        setDismissedVersion(null);
+        onOpenPromptRef.current?.();
+      }
+    } catch {
+      // 后台状态同步失败时保持现有界面，等待后续事件或手动检查
+    }
+  }, [applyCheckResult]);
+
   useEffect(() => {
     if (!isTauri()) return;
     let disposed = false;
-    const subscription = listen<UpdateProgress>("update-progress", ({ payload }) => {
-      if (disposed || !payload || typeof payload !== "object") return;
-      setProgress(payload);
-      if (payload.stage === "verifying") setPhase("verifying");
-      else if (payload.stage === "installing") setPhase("installing");
-      else setPhase("downloading");
-    }).catch(() => undefined);
+    void syncStateFromBackend(true);
+    const subscriptions = Promise.allSettled([
+      listen<UpdateProgress>("update-progress", ({ payload }) => {
+        if (disposed || !payload || typeof payload !== "object") return;
+        setProgress(payload);
+        if (payload.stage === "verifying") setPhase("verifying");
+        else if (payload.stage === "installing") setPhase("installing");
+        else setPhase("downloading");
+      }),
+      listen<UpdateCheckResult>("update-status-changed", ({ payload }) => {
+        if (disposed || !payload || typeof payload !== "object") return;
+        applyCheckResult(payload, false);
+      }),
+      listen("update-open-prompt", () => {
+        if (disposed) return;
+        void syncStateFromBackend(true);
+      }),
+    ]).then(results => results.flatMap(r => r.status === "fulfilled" ? [r.value] : []));
     return () => {
       disposed = true;
-      void subscription.then(stop => stop?.());
+      void subscriptions.then(stops => stops.forEach(stop => stop()));
     };
-  }, []);
+  }, [applyCheckResult, syncStateFromBackend]);
+
+  useEffect(() => {
+    if (!isTauri() || !windowVisible) return;
+    void syncStateFromBackend(true);
+  }, [windowVisible, syncStateFromBackend]);
 
   const checkForUpdates = useCallback(async (manual: boolean) => {
     if (!isTauri() || installingRef.current) return;
@@ -100,10 +153,6 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
 
     inFlightCheckRef.current = true;
     manualRequestRef.current = manual;
-    scheduleRef.current = {
-      ...scheduleRef.current,
-      retryOnOnlinePending: false,
-    };
     if (manual) {
       setPhase("checking");
       setErrorMessage(null);
@@ -112,31 +161,8 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
     const task = (async () => {
       try {
         const checked = await invoke<UpdateCheckResult>("check_updates");
-        scheduleRef.current = {
-          lastAttemptAt: Date.now(),
-          lastOutcome: "success",
-          retryOnOnlinePending: false,
-        };
-        if (!mountedRef.current || installingRef.current) return;
-        const isManual = manualRequestRef.current;
-        const available = Boolean(checked.available && checked.version);
-        hasKnownUpdateRef.current = available;
-        setResult(checked);
-        if (available) {
-          setPhase("available");
-          setErrorMessage(null);
-          if (isManual) setDismissedVersion(null);
-        } else {
-          setPhase("up-to-date");
-          setErrorMessage(null);
-          if (isManual) toast.success(tRef.current("当前已是最新版本"));
-        }
+        applyCheckResult(checked, manualRequestRef.current);
       } catch (error) {
-        scheduleRef.current = {
-          lastAttemptAt: Date.now(),
-          lastOutcome: "failure",
-          retryOnOnlinePending: false,
-        };
         if (!mountedRef.current || installingRef.current) return;
         const isManual = manualRequestRef.current;
         if (isManual) {
@@ -150,15 +176,12 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
         inFlightCheckRef.current = false;
         manualRequestRef.current = false;
         inFlightPromiseRef.current = null;
-        if (mountedRef.current) {
-          setScheduleVersion(version => version + 1);
-        }
       }
     })();
 
     inFlightPromiseRef.current = task;
     await task;
-  }, []);
+  }, [applyCheckResult]);
 
   const autoCheckEligible = Boolean(
     snapshot && (
@@ -168,44 +191,19 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
     ),
   );
 
-  // 仅依赖稳定的资格标记、窗口可见性与排程版本号，避免 snapshot 高频刷新或语言切换误取消定时器。
-  useEffect(() => {
-    if (!isTauri() || !autoCheckEligible || !windowVisible) return;
-    if (inFlightCheckRef.current || installingRef.current) return;
-    const delay = computeNextAutoCheckDelayMs(scheduleRef.current, Date.now());
-    const timer = window.setTimeout(() => {
-      void checkForUpdates(false);
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [autoCheckEligible, windowVisible, scheduleVersion, checkForUpdates]);
-
-  // 窗口可见期间监听网络恢复（提前补查失败的静默请求）与焦点恢复（应对系统休眠跨越冷却期）。
+  // 网络恢复且此前尚无任何更新检查结果时，在前端辅助触发一次静默复查；常规定时巡检由 Rust 后端在后台持续调度。
   useEffect(() => {
     if (!isTauri() || !autoCheckEligible || !windowVisible) return;
     const onOnline = () => {
-      if (inFlightCheckRef.current || installingRef.current) return;
-      if (scheduleRef.current.lastOutcome === "failure") {
-        scheduleRef.current = {
-          ...scheduleRef.current,
-          retryOnOnlinePending: true,
-        };
-        setScheduleVersion(version => version + 1);
-      }
-    };
-    const onFocus = () => {
-      if (inFlightCheckRef.current || installingRef.current) return;
-      if (scheduleRef.current.lastAttemptAt === null) return;
-      if (computeNextAutoCheckDelayMs(scheduleRef.current, Date.now()) <= FOREGROUND_AUTO_CHECK_DELAY_MS) {
-        setScheduleVersion(version => version + 1);
+      if (!hasResultRef.current && !inFlightCheckRef.current && !installingRef.current) {
+        void checkForUpdates(false);
       }
     };
     window.addEventListener("online", onOnline);
-    window.addEventListener("focus", onFocus);
     return () => {
       window.removeEventListener("online", onOnline);
-      window.removeEventListener("focus", onFocus);
     };
-  }, [autoCheckEligible, windowVisible]);
+  }, [autoCheckEligible, windowVisible, checkForUpdates]);
 
   const installUpdate = useCallback(async () => {
     if (!isTauri() || installingRef.current) return false;
@@ -232,7 +230,6 @@ export function useUpdater(snapshot: Snapshot | null, windowVisible: boolean) {
       if (mountedRef.current) {
         setPhase("error");
         setErrorMessage(diagnosticRef.current(String(error)));
-        setScheduleVersion(version => version + 1);
       }
       return false;
     }

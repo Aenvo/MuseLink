@@ -110,37 +110,69 @@ impl AccessPolicy {
         &self,
         protected: &[PathBuf],
         development_home: Option<&Path>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let grants = [self.search, self.read, self.write];
         if self.mode == ScopeMode::Folders && grants.contains(&GrantScope::AllLocal) {
-            return Err("全盘访问需要选择管理本机磁盘");
+            return Err(crate::profile::msg(
+                "全盘访问需要选择管理本机磁盘",
+                "Full-disk access requires choosing Manage local disks",
+                "フルディスクアクセスには「ローカルディスクの管理」での選択が必要です",
+                "전체 디스크 액세스에는 '로컬 디스크 관리'에서 선택해야 합니다",
+            ));
         }
         if let Some(disks) = &self.disks {
             if self.mode != ScopeMode::Full || !grants.contains(&GrantScope::AllLocal) {
-                return Err("选择指定磁盘需要至少一项操作使用磁盘授权");
+                return Err(crate::profile::msg(
+                    "选择指定磁盘需要至少一项操作使用磁盘授权",
+                    "Choosing specific disks requires at least one operation to use disk authorization",
+                    "特定のディスクを選択するには、ディスク認可を使用する操作を少なくとも1つ指定してください",
+                    "특정 디스크를 선택하려면 디스크 권한을 사용하는 작업을 하나 이상 지정해야 합니다",
+                ));
             }
             if disks.is_empty()
                 || disks
                     .iter()
                     .any(|alias| !valid_disk_alias(alias, development_home.is_some()))
             {
-                return Err("请至少选择一个有效的本机磁盘");
+                return Err(crate::profile::msg(
+                    "请至少选择一个有效的本机磁盘",
+                    "Select at least one valid local disk",
+                    "有効なローカルディスクを少なくとも1つ選択してください",
+                    "유효한 로컬 디스크를 하나 이상 선택하세요",
+                ));
             }
         }
         if grants.contains(&GrantScope::Folders) && self.roots.is_empty() {
-            return Err("请至少选择一个文件夹");
+            return Err(crate::profile::msg(
+                "请至少选择一个文件夹",
+                "Select at least one folder",
+                "フォルダーを少なくとも1つ選択してください",
+                "폴더를 하나 이상 선택하세요",
+            ));
         }
         if self
             .folder_grants
             .as_ref()
             .is_some_and(|grants| grants.keys().ne(self.roots.keys()))
         {
-            return Err("文件夹权限必须与已选目录一一对应");
+            return Err(crate::profile::msg(
+                "文件夹权限必须与已选目录一一对应",
+                "Folder permissions must correspond one-to-one with the selected folders",
+                "フォルダーの権限は選択したフォルダーと1対1で対応していなければなりません",
+                "폴더 권한은 선택한 폴더와 일대일로 일치해야 합니다",
+            ));
         }
         let development_home = development_home
             .map(std::fs::canonicalize)
             .transpose()
-            .map_err(|_| "开发数据目录不可用")?;
+            .map_err(|_| {
+                crate::profile::msg(
+                    "开发数据目录不可用",
+                    "The development data directory is unavailable",
+                    "開発データディレクトリは利用できません",
+                    "개발 데이터 디렉터리를 사용할 수 없습니다",
+                )
+            })?;
 
         for (alias, path) in &self.roots {
             if alias.is_empty()
@@ -149,24 +181,51 @@ impl AccessPolicy {
                 || alias.contains(['/', '\\', ':'])
                 || alias.chars().any(char::is_control)
             {
-                return Err("目录别名无效");
+                return Err(crate::profile::msg(
+                    "目录别名无效",
+                    "The folder alias is invalid",
+                    "フォルダーのエイリアスが無効です",
+                    "폴더 별칭이 올바르지 않습니다",
+                ));
             }
             if !is_directory_path(path) || !path.is_dir() {
-                return Err("根目录必须是已存在的绝对目录");
+                return Err(crate::profile::msg(
+                    "根目录必须是已存在的绝对目录",
+                    "A root must be an existing absolute directory",
+                    "ルートは存在する絶対パスのディレクトリでなければなりません",
+                    "루트는 존재하는 절대 경로 디렉터리여야 합니다",
+                ));
             }
             reject_reparse_ancestors(path)?;
-            let real = std::fs::canonicalize(path).map_err(|_| "无法访问目录")?;
+            let real = std::fs::canonicalize(path).map_err(|_| {
+                crate::profile::msg(
+                    "无法访问目录",
+                    "Could not access the directory",
+                    "ディレクトリにアクセスできませんでした",
+                    "디렉터리에 접근할 수 없습니다",
+                )
+            })?;
             if is_drive_root(&real) {
-                return Err("盘符根目录需要通过管理本机磁盘授权");
+                return Err(crate::profile::msg(
+                    "盘符根目录需要通过管理本机磁盘授权",
+                    "A drive root requires authorization through Manage local disks",
+                    "ドライブルートには「ローカルディスクの管理」による認可が必要です",
+                    "드라이브 루트에는 '로컬 디스크 관리'를 통한 권한 부여가 필요합니다",
+                ));
             }
             if protected_path(path, protected) || protected_path(&real, protected) {
-                return Err(ERR_PROTECTED);
+                return Err(ERR_PROTECTED.to_string());
             }
             if development_home
                 .as_ref()
                 .is_some_and(|home| !within(&real, home))
             {
-                return Err("开发模式只允许开放独立开发数据目录内的测试文件夹");
+                return Err(crate::profile::msg(
+                    "开发模式只允许开放独立开发数据目录内的测试文件夹",
+                    "Development mode may only share test folders inside the separate development data directory",
+                    "開発モードでは、個別の開発データディレクトリ内のテストフォルダーのみ共有できます",
+                    "개발 모드에서는 별도의 개발 데이터 디렉터리 안에 있는 테스트 폴더만 공유할 수 있습니다",
+                ));
             }
         }
         Ok(())
@@ -684,6 +743,8 @@ mod tests {
     fn legacy_access_does_not_grant_search_implicitly() {
         let config = BridgeConfig {
             port: 18790,
+            exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
+            exec_memory_limit_mb: None,
             read_only: true,
             roots: BTreeMap::from([("selected".into(), PathBuf::from("selected"))]),
         };

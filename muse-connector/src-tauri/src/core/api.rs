@@ -34,7 +34,10 @@ use tokio::sync::{Semaphore, broadcast};
 use super::access::{ERR_NOT_AUTHORIZED, ERR_PROTECTED, ERR_REPARSE, Operation};
 use super::access_runtime::{AccessRuntime, AgentSearchError};
 use super::agent_tokens::{AgentPrincipal, IdentityUpdateError};
-use super::audit::{Audit, AuditEntry, now_iso};
+use super::audit::{
+    AgentLogKind, Audit, AuditEntry, DEFAULT_AGENT_LOGS_LIMIT, MAX_AGENT_LOGS_LIMIT, now_iso,
+    query_agent_logs,
+};
 use super::config::BridgeConfig;
 use super::desktop_runtime::{DesktopError, DesktopRuntime, SemanticRequest, SessionRequest};
 use super::exec_policy::ExecRequest;
@@ -45,8 +48,11 @@ use super::remote_approval::RemoteApprovalRuntime;
 use super::remote_approval_api;
 use super::search::{SearchError, SearchRequest};
 use super::token;
+use super::tunnel_switch::{
+    SwitchRequestInput, SwitchSubmitError, cloudflare_setup_guidance, tailscale_setup_guidance,
+};
 
-pub const VERSION: &str = "0.3"; // 协议版本，与 Python 版对齐
+pub const VERSION: &str = "0.3"; // protocol version, aligned with the Python implementation
 pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_AGENT_READ_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_CHUNK_READ_BYTES: u64 = 2 * 1024 * 1024;
@@ -126,6 +132,12 @@ pub struct Stats {
 }
 
 impl Stats {
+    fn hit_public(&self, record_time: bool) {
+        self.total.fetch_add(1, Ordering::Relaxed);
+        if record_time {
+            *self.last_request.lock().unwrap() = Some(now_iso());
+        }
+    }
     fn hit(&self, authed: bool, record_time: bool) {
         self.total.fetch_add(1, Ordering::Relaxed);
         if authed {
@@ -199,6 +211,7 @@ struct Inner {
     audit: Arc<Audit>,
     options: ApiOptions,
     rate: Mutex<HashMap<String, (Instant, u64)>>,
+    health_probe_audit_states: Mutex<HashMap<(String, Option<String>), u16>>,
     stats: Stats,
     file_stats: Stats,
     file_jobs: Arc<Semaphore>,
@@ -207,6 +220,7 @@ struct Inner {
     exec: std::sync::OnceLock<Arc<ExecRuntime>>,
     computer_use: std::sync::OnceLock<Arc<DesktopRuntime>>,
     remote_approval: std::sync::OnceLock<Arc<RemoteApprovalRuntime>>,
+    runtime_logs: std::sync::OnceLock<Arc<Audit>>,
     device_names: std::sync::OnceLock<std::sync::Weak<crate::service::ServiceController>>,
 }
 
@@ -236,6 +250,7 @@ impl ApiState {
                     audit: Arc::new(audit),
                     options: ApiOptions::default(),
                     rate: Mutex::new(HashMap::new()),
+                    health_probe_audit_states: Mutex::new(HashMap::new()),
                     stats: Stats::default(),
                     file_stats: Stats::default(),
                     file_jobs: Arc::new(Semaphore::new(4)),
@@ -244,6 +259,7 @@ impl ApiState {
                     exec: std::sync::OnceLock::new(),
                     computer_use: std::sync::OnceLock::new(),
                     remote_approval: std::sync::OnceLock::new(),
+                    runtime_logs: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -273,6 +289,7 @@ impl ApiState {
                     audit: Arc::new(audit),
                     options,
                     rate: Mutex::new(HashMap::new()),
+                    health_probe_audit_states: Mutex::new(HashMap::new()),
                     stats: Stats::default(),
                     file_stats: Stats::default(),
                     file_jobs: Arc::new(Semaphore::new(4)),
@@ -281,6 +298,7 @@ impl ApiState {
                     exec: std::sync::OnceLock::new(),
                     computer_use: std::sync::OnceLock::new(),
                     remote_approval: std::sync::OnceLock::new(),
+                    runtime_logs: std::sync::OnceLock::new(),
                     device_names: std::sync::OnceLock::new(),
                 }),
             },
@@ -313,6 +331,9 @@ impl ApiState {
     }
     pub fn stats(&self) -> &Stats {
         &self.inner.stats
+    }
+    pub(crate) fn clear_health_probe_audit_states(&self) {
+        self.inner.health_probe_audit_states.lock().unwrap().clear();
     }
     pub fn stats_snapshot(&self) -> Value {
         let mut value = self.stats().snapshot();
@@ -352,6 +373,16 @@ impl ApiState {
 
     pub(crate) fn attach_remote_approval(&self, remote: Arc<RemoteApprovalRuntime>) {
         let _ = self.inner.remote_approval.set(remote);
+    }
+    pub(crate) fn attach_runtime_logs(&self, logs: Arc<Audit>) {
+        let _ = self.inner.runtime_logs.set(logs);
+    }
+    pub(crate) fn runtime_logs(&self) -> Option<Arc<Audit>> {
+        self.inner
+            .runtime_logs
+            .get()
+            .cloned()
+            .or_else(|| self.controller().map(|c| c.logs.clone()))
     }
     pub(crate) fn attach_device_names(
         &self,
@@ -471,11 +502,22 @@ impl ApiState {
     }
     pub fn update_config(&self, cfg: BridgeConfig) -> Result<(), String> {
         if cfg.roots.is_empty() {
-            return Err("至少保留一个开放目录".into());
+            return Err(crate::profile::msg(
+                "至少保留一个开放目录",
+                "Keep at least one shared folder",
+                "共有フォルダーを少なくとも1つ残してください",
+                "공유 폴더를 하나 이상 유지하세요",
+            ));
         }
         cfg.ensure_roots().map_err(|e| e.to_string())?;
-        cfg.save_to(&self.inner.paths.config)
-            .map_err(|_| "保存文件配置失败，原配置已保留".to_string())?;
+        cfg.save_to(&self.inner.paths.config).map_err(|_| {
+            crate::profile::msg(
+                "保存文件配置失败，原配置已保留",
+                "Saving the file configuration failed; the original configuration was kept",
+                "ファイル設定の保存に失敗しました。元の設定が保持されています",
+                "파일 구성 저장에 실패했습니다. 원래 구성은 유지되었습니다",
+            )
+        })?;
         *self.inner.config.write().unwrap() = cfg;
         Ok(())
     }
@@ -484,17 +526,26 @@ impl ApiState {
     }
     fn rotate_token_if(&self, authorized: impl FnOnce(&str) -> bool) -> Result<bool, String> {
         // Complete admitted legacy writes before publishing a new credential.
-        let _guard = self
-            .inner
-            .token_update
-            .write()
-            .map_err(|_| "令牌更新锁不可用".to_string())?;
+        let _guard = self.inner.token_update.write().map_err(|_| {
+            crate::profile::msg(
+                "令牌更新锁不可用",
+                "The token update lock is unavailable",
+                "トークン更新ロックは利用できません",
+                "토큰 업데이트 잠금을 사용할 수 없습니다",
+            )
+        })?;
         if !authorized(&self.inner.token.read().unwrap()) {
             return Ok(false);
         }
         let new_token = token::generate();
-        token::save(&self.inner.paths.token, &new_token)
-            .map_err(|_| "保存令牌失败，原令牌仍有效".to_string())?;
+        token::save(&self.inner.paths.token, &new_token).map_err(|_| {
+            crate::profile::msg(
+                "保存令牌失败，原令牌仍有效",
+                "Saving the token failed; the original token is still valid",
+                "トークンの保存に失敗しました。元のトークンは引き続き有効です",
+                "토큰 저장에 실패했습니다. 원래 토큰은 계속 유효합니다",
+            )
+        })?;
         self.inner.audit.protect_secret(&new_token);
         *self.inner.token.write().unwrap() = new_token;
         Ok(true)
@@ -505,6 +556,9 @@ impl ApiState {
 
     fn hit(&self, authed: bool) {
         self.inner.stats.hit(authed, true);
+    }
+    fn hit_public(&self) {
+        self.inner.stats.hit_public(true);
     }
 }
 
@@ -651,6 +705,7 @@ fn record_response(
     path: Option<&str>,
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
+    error: Option<String>,
 ) {
     let original = parts
         .extensions
@@ -689,6 +744,38 @@ fn record_response(
     } else {
         (None, None)
     };
+    let is_compact_legacy_health = endpoint == "/api/health"
+        && parts
+            .uri
+            .query()
+            .is_some_and(|q| q.split('&').any(|pair| pair == "compact=1"));
+    let is_agent_health = endpoint == "/agent/v1/health";
+    let is_root_status = endpoint == "/";
+    if is_agent_health || is_compact_legacy_health || is_root_status {
+        let probe_key = if is_compact_legacy_health {
+            Some("__legacy_compact__".to_owned())
+        } else if is_root_status {
+            Some(format!("__root_{}__", parts.method.as_str()))
+        } else if token_id.is_some() {
+            token_id.clone()
+        } else if authed {
+            Some("__internal_probe__".to_owned())
+        } else {
+            None
+        };
+        let mut states = state.inner.health_probe_audit_states.lock().unwrap();
+        let key = (endpoint.to_string(), probe_key);
+        if code != 200 {
+            states.clear();
+        } else {
+            if states.len() >= 64 && !states.contains_key(&key) {
+                states.clear();
+            }
+            if states.insert(key, code) == Some(200) {
+                return;
+            }
+        }
+    }
     state.audit().record(&AuditEntry {
         ts: now_iso(),
         client: client_of(parts),
@@ -704,6 +791,7 @@ fn record_response(
         token_id,
         token_name,
         actor: None,
+        error: if code >= 400 { error } else { None },
     });
 }
 
@@ -719,7 +807,15 @@ fn respond_with_search(
     bytes: Option<u64>,
     search: Option<(&'static str, u64)>,
 ) -> Response {
-    record_response(state, parts, code, authed, root, path, bytes, search);
+    let error = if code >= 400 {
+        serde_json::to_value(&body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|raw| super::audit::sanitize_audit_error(&raw))
+    } else {
+        None
+    };
+    record_response(state, parts, code, authed, root, path, bytes, search, error);
     let mut response = json_resp(code, &body);
     if state.agent {
         response.headers_mut().insert(
@@ -744,6 +840,16 @@ pub fn json_resp(code: u16, body: &impl Serialize) -> Response {
 pub fn router(state: ApiState) -> Router {
     let agent = Router::new()
         .route("/health", get(agent_health))
+        .route("/connection", get(agent_connection))
+        .route(
+            "/connection/switch-request",
+            post(agent_connection_switch_request),
+        )
+        .route(
+            "/connection/switch-request/{id}",
+            get(agent_connection_switch_status),
+        )
+        .route("/logs", get(agent_logs))
         .route("/roots", get(agent_roots))
         .route("/locations/desktop", get(agent_desktop))
         .route("/search", post(agent_search))
@@ -779,6 +885,7 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state.as_agent());
     let approval = remote_approval_api::router(state.clone());
     Router::new()
+        .route("/", get(root_status))
         .route("/api/health", get(health))
         .route("/api/list", get(list))
         .route("/api/read", get(read))
@@ -817,6 +924,53 @@ pub async fn serve_listener(
 }
 
 // ---------- GET ----------
+
+/// 根路径最小连通状态响应：供 Muse 安全卡片等客户端在提交凭证前探测服务可达性，
+/// 仅返回无敏感字段的极简状态（不暴露版本号、目录或令牌信息），且受未鉴权限流约束。
+async fn root_status(State(s): State<ApiState>, req: Request) -> Response {
+    let (parts, _) = req.into_parts();
+    blocking_response(s.inner.control_jobs.clone(), move || {
+        root_status_sync(s, parts)
+    })
+    .await
+}
+
+fn root_status_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
+    if !allow_unauth(&s, &client_of(&parts)) {
+        s.hit(false);
+        let mut response = respond(
+            &s,
+            &parts,
+            429,
+            json!({"error": "rate limit exceeded"}),
+            false,
+            None,
+            None,
+            None,
+        );
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        return response;
+    }
+    s.hit_public();
+    let mut response = respond(
+        &s,
+        &parts,
+        200,
+        json!({"ok": true}),
+        false,
+        None,
+        None,
+        None,
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 
 async fn health(State(s): State<ApiState>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
@@ -943,6 +1097,295 @@ pub(crate) fn matches_agent_health(body: &Value) -> bool {
     body["ok"] == true && body["version"] == "1"
 }
 
+async fn agent_connection(State(state): State<ApiState>, request: Request) -> Response {
+    let controller = state.controller();
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        if state.agent_principal(auth_header(&parts)).is_none() {
+            return unauthorized_response(&state, &parts);
+        }
+        match controller {
+            Some(ctrl) => respond(
+                &state,
+                &parts,
+                200,
+                ctrl.agent_connection_posture(),
+                true,
+                None,
+                None,
+                None,
+            ),
+            None => respond(
+                &state,
+                &parts,
+                503,
+                json!({"error": "connection state unavailable"}),
+                true,
+                None,
+                None,
+                None,
+            ),
+        }
+    })
+    .await
+}
+
+fn parse_bool_query_flag(q: &HashMap<String, String>, key: &str) -> Result<bool, String> {
+    match q.get(key).map(String::as_str) {
+        None => Ok(false),
+        Some("1" | "true" | "TRUE" | "True") => Ok(true),
+        Some("0" | "false" | "FALSE" | "False") => Ok(false),
+        _ => Err(format!("{key} must be 1, true, 0, or false")),
+    }
+}
+
+async fn agent_logs(State(state): State<ApiState>, request: Request) -> Response {
+    let runtime_logs = state.runtime_logs();
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let Some(principal) = state.agent_principal(auth_header(&parts)) else {
+            return unauthorized_response(&state, &parts);
+        };
+        let q = query_map(parts.uri.query());
+        let kind = match q.get("kind").map(String::as_str) {
+            None | Some("all") => AgentLogKind::All,
+            Some("audit") => AgentLogKind::Audit,
+            Some("runtime") => AgentLogKind::Runtime,
+            _ => {
+                return respond(
+                    &state,
+                    &parts,
+                    400,
+                    json!({"error": "kind must be all, audit, or runtime"}),
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            }
+        };
+        let limit = match q.get("limit") {
+            None => DEFAULT_AGENT_LOGS_LIMIT,
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(n) if n >= 1 => n.min(MAX_AGENT_LOGS_LIMIT),
+                _ => {
+                    return respond(
+                        &state,
+                        &parts,
+                        400,
+                        json!({"error": "limit must be a positive integer"}),
+                        true,
+                        None,
+                        None,
+                        None,
+                    );
+                }
+            },
+        };
+        let errors_only = match parse_bool_query_flag(&q, "errors_only") {
+            Ok(v) => v,
+            Err(msg) => {
+                return respond(
+                    &state,
+                    &parts,
+                    400,
+                    json!({"error": msg}),
+                    true,
+                    None,
+                    None,
+                    None,
+                );
+            }
+        };
+        let payload = query_agent_logs(
+            state.audit(),
+            runtime_logs.as_deref(),
+            &principal.token_id,
+            kind,
+            limit,
+            errors_only,
+        );
+        respond(&state, &parts, 200, payload, true, None, None, None)
+    })
+    .await
+}
+
+async fn agent_connection_switch_request(
+    State(state): State<ApiState>,
+    request: Request,
+) -> Response {
+    let controller = state.controller();
+    let (parts, body) = request.into_parts();
+    let body = match post_gate_limited(&state, &parts, body, 4 * 1024).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Ok(input) = serde_json::from_value::<SwitchRequestInput>(body) else {
+        return post_failure(&state, &parts, 400, "invalid switch request", true).await;
+    };
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        let Some(principal) = state.agent_principal(auth_header(&parts)) else {
+            return unauthorized_response(&state, &parts);
+        };
+        let Some(ctrl) = controller else {
+            return respond(
+                &state,
+                &parts,
+                503,
+                json!({"error": "connection state unavailable"}),
+                true,
+                None,
+                None,
+                None,
+            );
+        };
+        match ctrl.submit_connection_switch(&principal, input) {
+            Ok(accepted) => {
+                let summary = format!(
+                    "awaiting_confirmation ({}): {} -> {}",
+                    accepted.request_id, accepted.from_provider, accepted.to_provider
+                );
+                respond(
+                    &state,
+                    &parts,
+                    202,
+                    accepted,
+                    true,
+                    None,
+                    Some(&summary),
+                    None,
+                )
+            }
+            Err(SwitchSubmitError::Invalid(message)) => respond(
+                &state,
+                &parts,
+                400,
+                json!({"error": message}),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(SwitchSubmitError::AlreadyActive) => respond(
+                &state,
+                &parts,
+                409,
+                json!({
+                    "error": "already_using_target_provider",
+                    "message": "connection is already configured with the requested provider and port",
+                }),
+                true,
+                None,
+                None,
+                None,
+            ),
+            Err(SwitchSubmitError::TailscaleNotReady) => respond(
+                &state,
+                &parts,
+                409,
+                tailscale_setup_guidance(),
+                true,
+                None,
+                Some("tailscale_not_ready"),
+                None,
+            ),
+            Err(SwitchSubmitError::CloudflareNotConfigured {
+                cloudflared_cli_ready,
+            }) => respond(
+                &state,
+                &parts,
+                409,
+                cloudflare_setup_guidance(cloudflared_cli_ready),
+                true,
+                None,
+                Some("cloudflare_not_configured"),
+                None,
+            ),
+            Err(SwitchSubmitError::PendingExists { retry_after_sec }) => respond(
+                &state,
+                &parts,
+                409,
+                json!({
+                    "error": "switch_request_pending",
+                    "retry_after_sec": retry_after_sec,
+                    "message": "another connection switch request is already awaiting confirmation or being applied",
+                }),
+                true,
+                None,
+                Some("switch_request_pending"),
+                None,
+            ),
+            Err(SwitchSubmitError::RateLimited) => respond(
+                &state,
+                &parts,
+                429,
+                json!({
+                    "error": "rate_limited",
+                    "message": "too many connection switch requests; retry later",
+                }),
+                true,
+                None,
+                Some("rate_limited"),
+                None,
+            ),
+        }
+    })
+    .await
+}
+
+async fn agent_connection_switch_status(
+    State(state): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    request: Request,
+) -> Response {
+    let controller = state.controller();
+    let (parts, _) = request.into_parts();
+    blocking_response(state.inner.control_jobs.clone(), move || {
+        let _guard = state.access_guard();
+        if let Some(response) = get_auth_failure(&state, &parts) {
+            return response;
+        }
+        let Some(principal) = state.agent_principal(auth_header(&parts)) else {
+            return unauthorized_response(&state, &parts);
+        };
+        let Some(ctrl) = controller else {
+            return respond(
+                &state,
+                &parts,
+                503,
+                json!({"error": "connection state unavailable"}),
+                true,
+                None,
+                None,
+                None,
+            );
+        };
+        match ctrl.get_connection_switch_status(&principal.token_id, &id) {
+            Some(view) => respond(&state, &parts, 200, view, true, None, Some(&id), None),
+            None => respond(
+                &state,
+                &parts,
+                404,
+                json!({"error": "switch request not found"}),
+                true,
+                None,
+                Some(&id),
+                None,
+            ),
+        }
+    })
+    .await
+}
+
 async fn agent_roots(State(state): State<ApiState>, request: Request) -> Response {
     let exec = state.inner.exec.get().cloned();
     let desktop = state.inner.computer_use.get().cloned();
@@ -956,6 +1399,7 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
         };
         let mut result = json!({
             "exec": exec.as_ref().is_some_and(|e| e.available_for(principal)),
+            "logs": true,
             "version": "1",
             "roots": {
                 "search": aliases(Operation::Search),
@@ -1159,6 +1603,7 @@ async fn desktop_screenshot(
                 None,
                 None,
                 Some(screenshot.png.len() as u64),
+                None,
                 None,
             );
             let response = Response::builder()
@@ -1663,6 +2108,7 @@ fn read_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
                 Some(&rel),
                 Some(bytes_read),
                 None,
+                None,
             );
             return Response::builder()
                 .status(StatusCode::OK)
@@ -1865,7 +2311,12 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
         return post_failure(&state, &parts, 403, "exec_disabled", true).await;
     };
     let client = client_of(&parts);
-    blocking_response(state.inner.file_jobs.clone(), move || {
+    let wait_ms = exec_req.wait_ms;
+    let submitted_job: Arc<std::sync::Mutex<Option<(String, String)>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let submitted_job_sink = submitted_job.clone();
+    let exec_for_wait = exec.clone();
+    let mut response = blocking_response(state.inner.file_jobs.clone(), move || {
         let _guard = state.access_guard();
         let Some(principal) = state.agent_principal(auth_header(&parts)) else {
             return unauthorized_response(&state, &parts);
@@ -1875,6 +2326,10 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
         };
         match exec.submit(&principal, exec_req, guard, &client) {
             Ok((code, view)) => {
+                if view.status == ExecJobStatus::Running && wait_ms != Some(0) {
+                    *submitted_job_sink.lock().unwrap() =
+                        Some((principal.token_id.clone(), view.job_id.clone()));
+                }
                 let mut response = json_resp(code, &view);
                 response.headers_mut().insert(
                     header::CACHE_CONTROL,
@@ -1922,9 +2377,38 @@ async fn agent_exec_submit(State(state): State<ApiState>, request: Request) -> R
                 None,
                 None,
             ),
+            Err(ExecSubmitError::TooManyPendingApprovals) => respond(
+                &state,
+                &parts,
+                429,
+                json!({"error": "too many pending approvals; wait for approval or expiry"}),
+                true,
+                None,
+                None,
+                None,
+            ),
         }
     })
-    .await
+    .await;
+    // The submit short-wait runs here, after the file_jobs permit has been
+    // released, so a waiting submit no longer queues /read, /write, and
+    // /list behind it. The response contract is unchanged: the waited-for
+    // view replaces the immediate one under the same status-code rule.
+    let submitted = submitted_job.lock().unwrap().take();
+    if let Some((token_id, job_id)) = submitted {
+        let waited = tokio::task::spawn_blocking(move || {
+            exec_for_wait.wait_for_job(&token_id, &job_id, wait_ms);
+            exec_for_wait.get_job_for(&token_id, &job_id)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(view) = waited {
+            let code = if view.status.is_terminal() { 200 } else { 202 };
+            response = exec_no_store_response(code, &view);
+        }
+    }
+    response
 }
 
 fn exec_no_store_response(code: u16, view: &impl Serialize) -> Response {
@@ -2854,6 +3338,8 @@ mod tests {
         roots.insert("r".to_string(), root.clone());
         let cfg = BridgeConfig {
             port: 0,
+            exec_concurrency_limit: crate::core::config::DEFAULT_EXEC_CONCURRENCY_LIMIT,
+            exec_memory_limit_mb: None,
             read_only,
             roots,
         };
@@ -2940,6 +3426,181 @@ mod tests {
         e.state.set_legacy_api_enabled(true);
         let (code, _, _) = call(&e.app, "GET", "/api/health", Some(&e.token), "").await;
         assert_eq!(code, 200);
+    }
+
+    #[tokio::test]
+    async fn root_status_returns_minimal_non_sensitive_ok_and_enforces_rate_limit() {
+        let mut opts = default_opts();
+        opts.rate_limit = 3;
+        let e = setup(false, opts);
+        e.state.set_legacy_api_enabled(false);
+
+        // 1. 默认关闭旧版 /api 时，无鉴权 GET / 返回 200 极简状态，且不泄露版本、路径或令牌信息。
+        let res = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"ok": true}));
+        assert!(body.get("version").is_none());
+        assert!(body.get("roots").is_none());
+
+        // 2. HEAD / 同样返回 200 与空响应体（带 no-store），且即使携带任意 Authorization 头也不泄露校验结果。
+        let head = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/")
+                    .header(header::AUTHORIZATION, "Bearer not-a-real-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let head_bytes = axum::body::to_bytes(head.into_body(), 4096).await.unwrap();
+        assert!(head_bytes.is_empty());
+
+        // 3. 非 GET/HEAD 方法（如 POST /）仍走未找到/不允许回退，保持既有封闭面。
+        let (post_code, post_body, _) = call(&e.app, "POST", "/", None, "{}").await;
+        assert_eq!(post_code, 404);
+        assert_eq!(post_body["error"], "not found");
+
+        // 4. 达到未鉴权限流上限后，GET / 返回 429 并附带 no-store，防止匿名探测绕过限流。
+        let limited = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            limited
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // 5. 统计保持一致：2 次 200 公开探测不计入文件活动，也不误记为鉴权失败。
+        let stats = e.state.stats_snapshot();
+        assert_eq!(stats["total"], 4);
+        assert_eq!(stats["completed"], 4);
+        assert_eq!(stats["authed"], 0);
+        assert_eq!(stats["auth_failures"], 2);
+        assert_eq!(stats["file_activity"]["total"], 0);
+    }
+
+    #[tokio::test]
+    async fn root_status_deduplicates_consecutive_200_audits_but_records_first_and_recovery() {
+        let mut opts = default_opts();
+        opts.rate_limit = 10;
+        let e = setup(false, opts);
+        e.state.set_legacy_api_enabled(false);
+
+        let root_audit_entries = || -> Vec<Value> {
+            e.state
+                .audit()
+                .recent(None, 50)
+                .entries
+                .into_iter()
+                .filter_map(|r| serde_json::from_str::<Value>(&r.text).ok())
+                .filter(|v| v["endpoint"] == "/")
+                .collect()
+        };
+
+        // 连续 3 次 GET / 200 只写 1 条审计记录，避免外部监控持续刷屏日志。
+        for _ in 0..3 {
+            let res = e
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let after_gets = root_audit_entries();
+        assert_eq!(after_gets.len(), 1);
+        assert_eq!(after_gets[0]["method"], "GET");
+        assert_eq!(after_gets[0]["code"], 200);
+
+        // 首次 HEAD / 200 独立记录 1 条，连续重复同样去重。
+        for _ in 0..2 {
+            let res = e
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("HEAD")
+                        .uri("/")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        assert_eq!(root_audit_entries().len(), 2);
+
+        // 出现非 200（如 POST / -> 404）会记入审计并重置去重状态，后续恢复的 GET / 200 会重新记 1 条。
+        let (post_code, _, _) = call(&e.app, "POST", "/", None, "{}").await;
+        assert_eq!(post_code, 404);
+        let res = e
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let entries = root_audit_entries();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[2]["method"], "POST");
+        assert_eq!(entries[2]["code"], 404);
+        assert_eq!(entries[3]["method"], "GET");
+        assert_eq!(entries[3]["code"], 200);
     }
 
     #[tokio::test]
@@ -4908,6 +5569,453 @@ mod tests {
         assert!(audit.contains("writer-all"));
         assert!(!audit.contains(&tok_a.secret));
         assert!(!audit.contains(&tok_b.secret));
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn agent_health_probe_audit_logs_state_changes_and_failures_without_repeating_steady_200s()
+     {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-health-dedup-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), home.join("files"))].into(),
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.save(policy, false).unwrap();
+        let agent_key = access.issue_agent_token(|_| {}).unwrap();
+
+        // 连续多次内部 probe 200 仅首条落盘；即使中间夹杂文件读请求也不重复落盘
+        for _ in 0..3 {
+            let (probe_secret, _guard) = access.begin_health_probe();
+            assert_eq!(
+                call(&e.app, "GET", "/agent/v1/health", Some(&probe_secret), "")
+                    .await
+                    .0,
+                200
+            );
+        }
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/roots", Some(&agent_key), "")
+                .await
+                .0,
+            200
+        );
+        let (probe_secret, _guard) = access.begin_health_probe();
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", Some(&probe_secret), "")
+                .await
+                .0,
+            200
+        );
+        // 外部 token 连续 200 也仅首次落盘；失败（401）必落盘且恢复 200 后重新落盘
+        for _ in 0..3 {
+            assert_eq!(
+                call(&e.app, "GET", "/agent/v1/health", Some(&agent_key), "")
+                    .await
+                    .0,
+                200
+            );
+        }
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", None, "").await.0,
+            401
+        );
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/health", Some(&agent_key), "")
+                .await
+                .0,
+            200
+        );
+
+        let entries: Vec<Value> = e
+            .state
+            .audit()
+            .recent(None, 1000)
+            .entries
+            .into_iter()
+            .map(|r| serde_json::from_str(&r.text).unwrap())
+            .collect();
+        let health_codes: Vec<(Option<String>, u64)> = entries
+            .iter()
+            .filter(|v| v["endpoint"] == "/agent/v1/health")
+            .map(|v| {
+                (
+                    v["token_id"].as_str().map(str::to_owned),
+                    v["code"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        // 预期：1 次内部 probe 200 + 1 次 token 初始 200 + 1 次未鉴权 401 + 1 次失败后恢复 token 200
+        assert_eq!(
+            health_codes
+                .iter()
+                .filter(|(id, c)| id.is_none() && *c == 200)
+                .count(),
+            1
+        );
+        assert_eq!(
+            health_codes
+                .iter()
+                .filter(|(id, c)| id.is_some() && *c == 200)
+                .count(),
+            2
+        );
+        assert_eq!(health_codes.iter().filter(|(_, c)| *c == 401).count(), 1);
+
+        // /agent/v1/connection 拒绝未鉴权请求与一次性 health_probe
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/connection", None, "")
+                .await
+                .0,
+            401
+        );
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/connection",
+                Some(&probe_secret),
+                ""
+            )
+            .await
+            .0,
+            401
+        );
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
+    async fn agent_logs_enforces_scope_isolation_sanitization_and_caps() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use super::super::access_runtime::AccessRuntime;
+        use super::super::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use super::super::audit::{MAX_AGENT_LOGS_BYTES, RuntimeLogCategory};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-logs-test-{}", token::generate()));
+        let work_dir = home.join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("hello.txt"), "hi").unwrap();
+
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), work_dir.clone())].into(),
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Off,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+        e.state.attach_access(access.clone());
+
+        let runtime_logs = Arc::new(Audit::runtime(home.join("server.log")));
+        e.state.attach_runtime_logs(runtime_logs.clone());
+
+        // Default token has logs=false
+        let tok_default = access
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "default-no-logs".into(),
+                    scopes: AgentTokenScopes::default(),
+                    roots: None,
+                },
+                false,
+                |s| {
+                    e.state.audit().protect_secret(s);
+                    runtime_logs.protect_secret(s);
+                },
+            )
+            .unwrap();
+
+        // Token A: read-only scopes (diagnostic logs are built-in for every active token)
+        let tok_a = access
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "diag-a".into(),
+                    scopes: AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: false,
+                        exec: false,
+                        computer_use: false,
+                    },
+                    roots: None,
+                },
+                false,
+                |s| {
+                    e.state.audit().protect_secret(s);
+                    runtime_logs.protect_secret(s);
+                },
+            )
+            .unwrap();
+
+        // 1. Unauthenticated and health probe are rejected (401)
+        assert_eq!(call(&e.app, "GET", "/agent/v1/logs", None, "").await.0, 401);
+        let (probe_secret, _probe_guard) = access.begin_health_probe();
+        assert_eq!(
+            call(&e.app, "GET", "/agent/v1/logs", Some(&probe_secret), "")
+                .await
+                .0,
+            401
+        );
+
+        // 2. Active tokens can query their own isolated diagnostic logs by default; /roots advertises logs=true
+        let (code, _, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/logs",
+            Some(&tok_default.secret),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        let (_, roots_default, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/roots",
+            Some(&tok_default.secret),
+            "",
+        )
+        .await;
+        assert_eq!(roots_default["logs"], true);
+        let (_, roots_a, _) = call(&e.app, "GET", "/agent/v1/roots", Some(&tok_a.secret), "").await;
+        assert_eq!(roots_a["logs"], true);
+
+        // 3. Generate mixed audit records: tok_default, tok_a, /approval/*, /internal/timed-grant, /agent/v1/exec
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/read?root=work&path=hello.txt",
+                Some(&tok_default.secret),
+                ""
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/read?root=work&path=missing.txt",
+                Some(&tok_a.secret),
+                ""
+            )
+            .await
+            .0,
+            404
+        );
+        // Synthetic /approval/* record (must NEVER appear)
+        e.state.audit().record(&AuditEntry {
+            ts: now_iso(),
+            client: "remote_approval".into(),
+            method: "POST".into(),
+            endpoint: Some("/approval/api/approvals/decide".into()),
+            authed: true,
+            root: None,
+            path: Some("apr_secret_123:AllowOnce".into()),
+            code: 200,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(tok_a.token.id.clone()),
+            token_name: Some("diag-a".into()),
+            actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
+        });
+        // Synthetic /internal/timed-grant record (must NEVER appear)
+        e.state.audit().record(&AuditEntry {
+            ts: now_iso(),
+            client: "remote_web".into(),
+            method: "POST".into(),
+            endpoint: Some("/internal/timed-grant".into()),
+            authed: true,
+            root: None,
+            path: Some("timed_grant_enabled (full)".into()),
+            code: 200,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(tok_a.token.id.clone()),
+            token_name: Some("diag-a".into()),
+            actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
+        });
+        // Synthetic exec record for tok_a with remote_web actor (actor device id/label must be stripped!)
+        e.state.audit().record(&AuditEntry {
+            ts: now_iso(),
+            client: "remote_web".into(),
+            method: "POST".into(),
+            endpoint: Some("/agent/v1/exec".into()),
+            authed: true,
+            root: Some("work".into()),
+            path: Some("proj :: [approved_once] cargo test -> Completed".into()),
+            code: 200,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: Some(tok_a.token.id.clone()),
+            token_name: Some("diag-a".into()),
+            actor: Some("remote_web:dev_999 (PrivatePhone)".into()),
+            error: None,
+        });
+
+        // 4. Runtime logs: untagged admin/device entries vs whitelisted diagnostic categories
+        runtime_logs.runtime_entry("info", "已更新远程审批设备信息（dev_secret_phone）");
+        runtime_logs.runtime_event(
+            RuntimeLogCategory::Internal,
+            "warning",
+            "内部令牌操作：default-no-logs",
+        );
+        runtime_logs.runtime_event(
+            RuntimeLogCategory::Tunnel,
+            "warning",
+            &format!(
+                "隧道探测失败：https://my-host.ts.net:8443 转发 127.0.0.1:18790 工具 C:\\Program Files\\Tailscale\\tailscale.exe 令牌 {}",
+                tok_default.secret
+            ),
+        );
+        runtime_logs.runtime_event(RuntimeLogCategory::Index, "info", "搜索索引已清除");
+
+        // 5. Query combined logs as tok_a
+        let (code, body, _) = call(&e.app, "GET", "/agent/v1/logs", Some(&tok_a.secret), "").await;
+        assert_eq!(code, 200);
+        let dumped = body.to_string();
+        assert!(!dumped.contains("hello.txt"), "leaked other token audit");
+        assert!(!dumped.contains("apr_secret_123"), "leaked /approval audit");
+        assert!(
+            !dumped.contains("timed_grant_enabled"),
+            "leaked timed-grant"
+        );
+        assert!(!dumped.contains("dev_999"), "leaked remote device id");
+        assert!(
+            !dumped.contains("PrivatePhone"),
+            "leaked remote device label"
+        );
+        assert!(
+            !dumped.contains("dev_secret_phone"),
+            "leaked untagged runtime"
+        );
+        assert!(
+            !dumped.contains("default-no-logs"),
+            "leaked internal category"
+        );
+        assert!(!dumped.contains("my-host.ts.net"), "leaked private URL");
+        assert!(!dumped.contains("127.0.0.1:18790"), "leaked local port");
+        assert!(!dumped.contains("Program Files"), "leaked host path");
+        assert!(!dumped.contains(&tok_default.secret), "leaked secret token");
+        assert!(dumped.contains("missing.txt"));
+        assert!(dumped.contains("[url]"));
+        assert!(dumped.contains("[local]"));
+        assert!(dumped.contains("[path]"));
+        assert!(dumped.contains("\"actor_kind\":\"remote_web\""));
+        assert!(dumped.contains("搜索索引已清除"));
+        let read_404 = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "audit" && item["code"] == 404)
+            .expect("404 audit entry present");
+        assert_eq!(read_404["error"].as_str(), Some("not a file"));
+        let exec_200 = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "audit" && item["code"] == 200)
+            .expect("200 audit entry present");
+        assert!(exec_200.get("error").is_none());
+
+        // 6. Query filters: errors_only, kind, invalid params
+        let (code, err_only, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/logs?kind=all&errors_only=1",
+            Some(&tok_a.secret),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        let entries = err_only["entries"].as_array().unwrap();
+        assert!(entries.iter().all(|item| {
+            if item["kind"] == "audit" {
+                item["code"].as_u64().unwrap_or(0) >= 400
+            } else {
+                matches!(item["level"].as_str(), Some("warning" | "error"))
+            }
+        }));
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/logs?kind=bogus",
+                Some(&tok_a.secret),
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            call(
+                &e.app,
+                "GET",
+                "/agent/v1/logs?limit=0",
+                Some(&tok_a.secret),
+                ""
+            )
+            .await
+            .0,
+            400
+        );
+
+        // 7. Limit capping (max 50) & 32 KiB byte cap with truncated=true
+        let big_msg = "X".repeat(600);
+        for idx in 0..80 {
+            runtime_logs.runtime_event(
+                RuntimeLogCategory::Health,
+                "warning",
+                &format!("burst-{idx}-{big_msg}"),
+            );
+        }
+        let (code, capped, _) = call(
+            &e.app,
+            "GET",
+            "/agent/v1/logs?kind=runtime&limit=999",
+            Some(&tok_a.secret),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(capped["limit"], 50);
+        assert_eq!(capped["truncated"], true);
+        assert!(capped["entries"].as_array().unwrap().len() <= 50);
+        assert!(serde_json::to_vec(&capped).unwrap().len() <= MAX_AGENT_LOGS_BYTES);
 
         let _ = std::fs::remove_dir_all(home);
     }

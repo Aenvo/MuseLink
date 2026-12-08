@@ -70,7 +70,7 @@ export default function About({
           <div className="flex min-w-0 items-center gap-3">
             <img src={appIcon} alt="" width={48} height={48} className="size-12 shrink-0" />
             <div className="min-w-0">
-              <CardTitle id="about-title">{t("Muse连接器")}</CardTitle>
+              <CardTitle id="about-title">{t("MuseLink")}</CardTitle>
               <CardDescription>{t("版本 v{0}", version)}</CardDescription>
             </div>
           </div>
@@ -158,7 +158,7 @@ export default function About({
       <CardFooter className="bg-muted px-6 py-4">
         <p>
           {(() => {
-            const template = t("如果 Muse连接器 帮到了你，欢迎在 GitHub 点个 Star，也可关注 {0} 获取更多更新动态 :)");
+            const template = t("如果 MuseLink 帮到了你，欢迎在 GitHub 点个 Star，也可关注 {0} 获取更多更新动态 :)");
             const [before, after] = template.split("{0}");
             return (
               <>

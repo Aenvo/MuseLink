@@ -716,6 +716,23 @@ async fn desktop_loopback_two_clients_replay_and_verify() {
         assert_eq!(fixture.clicks(), round - 1);
         response(clients.decision(action_id, "allow_once"), 200).await;
         assert_eq!(fixture.clicks(), round - 1, "approval must not dispatch");
+
+        if round == 1 {
+            // The bounded diagnostics feed can drop the decision during later receipt polling.
+            let logs = response(clients.agent(GET, "/agent/v1/logs?kind=audit"), 200).await;
+            let path = format!("{session}/{action_id}/approved");
+            assert!(logs["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["endpoint"] == "/agent/v1/computer-use"
+                    && entry["method"] == "decision"
+                    && entry["path"] == path
+                    && entry["actor_kind"] == "remote_web"
+            }));
+            let exported = logs.to_string();
+            assert!(!exported.contains("Loopback approval client"));
+            assert!(!exported.contains(&clients.token.secret));
+            assert!(!exported.contains(&clients.csrf));
+            assert!(!exported.contains(&clients.cookie));
+        }
         assert_eq!(
             response(
                 clients

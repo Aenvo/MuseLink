@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,12 +13,17 @@ use super::access::{ERR_NOT_AUTHORIZED, ERR_PROTECTED, Operation};
 use super::access_runtime::AccessRuntime;
 use super::agent_tokens::AgentPrincipal;
 use super::audit::{Audit, AuditEntry, now_iso};
+use super::config::{
+    DEFAULT_EXEC_CONCURRENCY_LIMIT, MAX_EXEC_CONCURRENCY_LIMIT, MIN_EXEC_CONCURRENCY_LIMIT,
+};
 use super::exec_policy::{
-    ExecMode, ExecRequest, RiskTier, ValidatedExec, evaluate, validate_request,
+    DEFAULT_WAIT_MS, ExecMode, ExecRequest, MAX_WAIT_MS, RiskTier, ValidatedExec, evaluate,
+    validate_request,
 };
 use super::token;
 
-const MAX_CONCURRENT_RUNNING: usize = 4;
+const MAX_PENDING_APPROVALS: usize = 24;
+const MAX_PENDING_APPROVALS_PER_TOKEN: usize = 8;
 const MAX_RETAINED_JOBS: usize = 64;
 const MAX_RECENT_EXECS: usize = 30;
 const JOB_RETENTION: Duration = Duration::from_secs(15 * 60);
@@ -231,6 +236,7 @@ pub(crate) enum ExecSubmitError {
     Invalid(&'static str),
     Forbidden(&'static str),
     Busy,
+    TooManyPendingApprovals,
 }
 
 struct PendingApproval {
@@ -519,9 +525,12 @@ fn bump_state(tx: &tokio::sync::watch::Sender<u64>) {
 
 pub(crate) struct ExecRuntime {
     access: Arc<AccessRuntime>,
+    home: PathBuf,
     temp_root: PathBuf,
     enabled: RwLock<bool>,
     approval_ttl_secs: AtomicU64,
+    exec_concurrency_limit: AtomicUsize,
+    exec_memory_limit_mb: RwLock<Option<u64>>,
     state: Mutex<State>,
     audit: OnceLock<AuditHandle>,
     notifier: OnceLock<Arc<dyn Fn(ApprovalEvent) + Send + Sync>>,
@@ -593,9 +602,12 @@ impl ExecRuntime {
         let (events_tx, _) = tokio::sync::watch::channel(0u64);
         Arc::new(Self {
             access,
+            home: home.to_path_buf(),
             temp_root: home.join("exec-tmp"),
             enabled: RwLock::new(initial_enabled),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
+            exec_concurrency_limit: AtomicUsize::new(DEFAULT_EXEC_CONCURRENCY_LIMIT),
+            exec_memory_limit_mb: RwLock::new(None),
             state: Mutex::new(State::default()),
             audit: OnceLock::new(),
             notifier: OnceLock::new(),
@@ -618,6 +630,25 @@ impl ExecRuntime {
         Duration::from_secs(self.approval_ttl_secs.load(Ordering::Acquire))
     }
 
+    pub(crate) fn set_exec_concurrency_limit(&self, limit: usize) {
+        self.exec_concurrency_limit.store(
+            limit.clamp(MIN_EXEC_CONCURRENCY_LIMIT, MAX_EXEC_CONCURRENCY_LIMIT),
+            Ordering::Release,
+        );
+    }
+
+    pub(crate) fn exec_concurrency_limit(&self) -> usize {
+        self.exec_concurrency_limit.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_exec_memory_limit_mb(&self, limit_mb: Option<u64>) {
+        *self.exec_memory_limit_mb.write().unwrap() = limit_mb;
+    }
+
+    pub(crate) fn exec_memory_limit_mb(&self) -> Option<u64> {
+        *self.exec_memory_limit_mb.read().unwrap()
+    }
+
     pub(crate) fn subscribe_events(&self) -> tokio::sync::watch::Receiver<u64> {
         self.events_tx.subscribe()
     }
@@ -627,7 +658,10 @@ impl ExecRuntime {
     }
 
     pub(crate) fn available(&self) -> bool {
-        if !cfg!(windows) || !self.is_enabled() || !self.access.agent_ready() {
+        if !super::sandbox::platform_exec_supported()
+            || !self.is_enabled()
+            || !self.access.agent_ready()
+        {
             return false;
         }
         let read = self.access.agent_roots(Operation::Read).unwrap_or_default();
@@ -639,7 +673,9 @@ impl ExecRuntime {
     }
 
     pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
-        cfg!(windows) && self.is_enabled() && self.access.principal_can_exec(principal)
+        super::sandbox::platform_exec_supported()
+            && self.is_enabled()
+            && self.access.principal_can_exec(principal)
     }
 
     pub(crate) fn attach_audit(&self, sink: Arc<dyn AuditSink>) {
@@ -698,6 +734,15 @@ impl ExecRuntime {
                 token_id: token_id.map(str::to_owned),
                 token_name: token_name.map(str::to_owned),
                 actor: actor.map(str::to_owned),
+                error: if code >= 400 {
+                    match code {
+                        408 => Some("approval_expired".into()),
+                        403 => Some("denied".into()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                },
             });
         }
     }
@@ -836,17 +881,37 @@ impl ExecRuntime {
         duration_sec: u64,
         actor: ApprovalActor,
     ) -> Result<TimedGrantView, String> {
-        if !cfg!(windows) || !self.is_enabled() {
-            return Err("请先开启本机命令执行能力".into());
+        if !super::sandbox::platform_exec_supported() || !self.is_enabled() {
+            return Err(crate::profile::msg(
+                "请先开启本机命令执行能力",
+                "Enable local command execution first",
+                "先にローカルコマンドの実行を有効にしてください",
+                "먼저 로컬 명령 실행을 활성화하세요",
+            ));
         }
         if !(MIN_TIMED_GRANT_SECS..=MAX_TIMED_GRANT_SECS).contains(&duration_sec) {
-            return Err("限时免审批时长须在 1 分钟至 24 小时之间".into());
+            return Err(crate::profile::msg(
+                "限时免审批时长须在 1 分钟至 24 小时之间",
+                "The timed approval-free duration must be between 1 minute and 24 hours",
+                "時間制限付き自動承認の期間は 1 分から 24 時間の範囲で指定してください",
+                "시간 제한 자동 승인 기간은 1분에서 24시간 사이여야 합니다",
+            ));
         }
         let Some(principal) = self.access.principal_by_id(token_id) else {
-            return Err("未找到已启用的指定 Muse 专用令牌".into());
+            return Err(crate::profile::msg(
+                "未找到已启用的指定 Muse 专用令牌",
+                "The specified enabled Muse token was not found",
+                "指定された有効な Muse トークンが見つかりませんでした",
+                "지정한 활성화된 Muse 토큰을 찾을 수 없습니다",
+            ));
         };
         if !self.access.principal_can_exec(&principal) {
-            return Err("该 Muse 令牌当前未具备命令执行权限".into());
+            return Err(crate::profile::msg(
+                "该 Muse 令牌当前未具备命令执行权限",
+                "This Muse token does not currently have command execution permission",
+                "この Muse トークンには現在コマンド実行の権限がありません",
+                "이 Muse 토큰에는 현재 명령 실행 권한이 없습니다",
+            ));
         }
         let now = Instant::now();
         let delta = Duration::from_secs(duration_sec);
@@ -1197,7 +1262,7 @@ impl ExecRuntime {
         guard: std::sync::RwLockReadGuard<'_, ()>,
         client: &str,
     ) -> Result<(u16, ExecJobView), ExecSubmitError> {
-        if !cfg!(windows) || !self.is_enabled() {
+        if !super::sandbox::platform_exec_supported() || !self.is_enabled() {
             return Err(ExecSubmitError::Disabled);
         }
         if !principal.allows_exec() {
@@ -1207,6 +1272,11 @@ impl ExecRuntime {
             return Err(ExecSubmitError::Disabled);
         }
         let validated = validate_request(request).map_err(ExecSubmitError::Invalid)?;
+        if !validated.mode.is_supported_on_current_os() {
+            return Err(ExecSubmitError::Invalid(
+                "shell mode is not supported on this platform",
+            ));
+        }
 
         let (workspace_dir, sensitive_workspace) =
             authorized_workspace_for(&self.access, principal, &validated.root, &validated.cwd_rel)?;
@@ -1234,7 +1304,7 @@ impl ExecRuntime {
                 self.finish_prune(outcome);
                 state = self.state.lock().unwrap();
             }
-            if state.running_count() >= MAX_CONCURRENT_RUNNING {
+            if state.running_count() >= self.exec_concurrency_limit() {
                 return Err(ExecSubmitError::Busy);
             }
             match verdict.tier {
@@ -1353,6 +1423,16 @@ impl ExecRuntime {
                 let audit_cwd = validated.cwd_rel.clone();
                 {
                     let mut state = self.state.lock().unwrap();
+                    let per_token_pending = state
+                        .approvals
+                        .values()
+                        .filter(|p| p.token_id == principal.token_id)
+                        .count();
+                    if state.approvals.len() >= MAX_PENDING_APPROVALS
+                        || per_token_pending >= MAX_PENDING_APPROVALS_PER_TOKEN
+                    {
+                        return Err(ExecSubmitError::TooManyPendingApprovals);
+                    }
                     state.jobs.insert(job_id.clone(), record);
                     state.approvals.insert(
                         approval_id,
@@ -1434,7 +1514,6 @@ impl ExecRuntime {
                 updated_at: ts,
             });
         }
-        let wait_ms = validated.wait_ms;
         self.spawn_worker(
             job_id.clone(),
             principal.token_id.clone(),
@@ -1453,17 +1532,36 @@ impl ExecRuntime {
         self.bump_external_event();
 
         drop(guard);
-        // 短等待：快命令在 wait_ms 内完成可直接 200 返回结果，避免二次轮询
-        if wait_ms > 0 {
-            let (lock, cv) = &*done_signal;
-            if let Ok(guard) = lock.lock() {
-                let _ = cv.wait_timeout_while(guard, Duration::from_millis(wait_ms), |done| !*done);
-            }
-        }
 
         let view = self.get_job_for(&principal.token_id, &job_id).unwrap();
         let status_code = if view.status.is_terminal() { 200 } else { 202 };
         Ok((status_code, view))
+    }
+
+    /// Waits up to the request's effective `wait_ms` for a job to finish,
+    /// holding no caller-side permit while it waits. `agent_exec_submit`
+    /// calls this after its `file_jobs` blocking section returns, so a
+    /// waiting submit no longer queues `/read`, `/write`, and `/list`
+    /// behind the short-wait that used to run inside `submit`.
+    pub(crate) fn wait_for_job(&self, token_id: &str, job_id: &str, wait_ms: Option<u64>) {
+        let wait_ms = wait_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS);
+        if wait_ms == 0 {
+            return;
+        }
+        let signal = {
+            let state = self.state.lock().unwrap();
+            state
+                .jobs
+                .get(job_id)
+                .filter(|job| job.token_id == token_id)
+                .map(|job| job.done_signal.clone())
+        };
+        if let Some(signal) = signal {
+            let (lock, cv) = &*signal;
+            if let Ok(guard) = lock.lock() {
+                let _ = cv.wait_timeout_while(guard, Duration::from_millis(wait_ms), |done| !*done);
+            }
+        }
     }
 
     pub(crate) fn approval_risk(&self, approval_id: &str) -> Option<(RiskTier, bool)> {
@@ -1534,7 +1632,7 @@ impl ExecRuntime {
                     (Some((pending, None)), remaining, outcome.expired_approvals)
                 }
                 ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession => {
-                    if state.running_count() >= MAX_CONCURRENT_RUNNING {
+                    if state.running_count() >= self.exec_concurrency_limit() {
                         if let Some(job) = state.jobs.get_mut(&pending.view.job_id) {
                             job.status = ExecJobStatus::Failed;
                             job.error = Some("too many running commands".into());
@@ -1544,7 +1642,12 @@ impl ExecRuntime {
                         }
                         drop(state);
                         self.record_expired_audits(outcome.expired_approvals);
-                        return Err("当前运行中的命令数量已达上限，请稍后重试".into());
+                        return Err(crate::profile::msg(
+                            "当前运行中的命令数量已达上限，请稍后重试",
+                            "The number of running commands is at the limit; try again later",
+                            "実行中のコマンド数が上限に達しています。後でもう一度試してください",
+                            "실행 중인 명령 수가 제한에 도달했습니다. 나중에 다시 시도하세요",
+                        ));
                     }
                     if decision == ApprovalDecision::AllowSession && pending.view.allow_session {
                         state.recent_expired_sessions.retain(|(_, s)| {
@@ -1759,12 +1862,15 @@ impl ExecRuntime {
         std::thread::spawn(move || {
             let started = Instant::now();
             let job_temp = runtime.temp_root.join(&job_id);
+            let memory_limit_mb = runtime.exec_memory_limit_mb();
             let outcome = run_process(
                 &runtime.access,
+                &runtime.home,
                 &token_id,
                 &validated,
                 &workspace_dir,
                 &job_temp,
+                memory_limit_mb,
                 &cancel_flag,
                 Duration::from_secs(validated.timeout_sec),
             );
@@ -1904,89 +2010,42 @@ struct ProcessOutcome {
     display_cmd: String,
 }
 
-#[cfg(windows)]
 fn run_process(
     access: &AccessRuntime,
+    muse_home: &Path,
     token_id: &str,
     req: &ValidatedExec,
     workspace_dir: &Path,
     job_temp: &Path,
+    memory_limit_mb: Option<u64>,
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<ProcessOutcome, String> {
-    use super::job::JobLimits;
+    use super::config::BridgeConfig;
     use super::sandbox::{
-        DEFAULT_EXEC_MAX_PROCESSES, DEFAULT_EXEC_MEMORY_BYTES, SpawnConfig, build_windows_cmdline,
-        quote_windows_arg, resolve_program, spawn, strip_verbatim, system_executable,
+        DEFAULT_EXEC_MAX_PROCESSES, ExecCommand, ExecSpec, JobLimits, default_exec_memory_bytes,
+        spawn_exec,
     };
 
-    let (application, command_line, display_cmd) = match req.mode {
-        ExecMode::Direct => {
-            let (resolved_exe, is_batch) = resolve_program(&req.program)
-                .ok_or_else(|| format!("program not found in PATH: {}", req.program))?;
-            if is_batch {
-                // 对 .cmd/.bat（如 pnpm.cmd/npm.cmd）拒绝危险 cmd 元字符，防止参数逃逸为多条命令
-                for arg in &req.args {
-                    if arg
-                        .chars()
-                        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!'))
-                    {
-                        return Err(
-                            "batch tool argument contains shell metacharacters; use powershell or cmd mode"
-                                .into(),
-                        );
-                    }
-                }
-                let cmd_exe = system_executable(r"System32\cmd.exe")
-                    .map_err(|e| format!("cmd.exe unavailable: {e}"))?;
-                let inner = build_windows_cmdline(&strip_verbatim(&resolved_exe), &req.args);
-                let line = format!(
-                    "{} /d /s /c \"{}\"",
-                    quote_windows_arg(&strip_verbatim(&cmd_exe)),
-                    inner
-                );
-                (
-                    cmd_exe,
-                    line,
-                    format!("{} {}", req.program, req.args.join(" ")),
-                )
-            } else {
-                let line = build_windows_cmdline(&strip_verbatim(&resolved_exe), &req.args);
-                (
-                    resolved_exe,
-                    line,
-                    format!("{} {}", req.program, req.args.join(" ")),
-                )
+    let command = match req.mode {
+        ExecMode::Direct => ExecCommand::Direct {
+            program: req.program.clone(),
+            args: req.args.clone(),
+        },
+        ExecMode::Powershell | ExecMode::Cmd | ExecMode::Sh | ExecMode::Bash | ExecMode::Zsh => {
+            ExecCommand::Shell {
+                mode: req.mode,
+                script: req.command.clone().unwrap_or_default(),
             }
         }
-        ExecMode::Powershell => {
-            let ps_exe = system_executable(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-                .map_err(|e| format!("powershell.exe unavailable: {e}"))?;
-            let script = req.command.as_deref().unwrap_or_default();
-            let line = build_windows_cmdline(
-                &strip_verbatim(&ps_exe),
-                &[
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-Command".into(),
-                    script.to_owned(),
-                ],
-            );
-            (ps_exe, line, format!("powershell: {script}"))
-        }
-        ExecMode::Cmd => {
-            let cmd_exe = system_executable(r"System32\cmd.exe")
-                .map_err(|e| format!("cmd.exe unavailable: {e}"))?;
-            let script = req.command.as_deref().unwrap_or_default();
-            let line = format!(
-                "{} /d /s /c \"{}\"",
-                quote_windows_arg(&strip_verbatim(&cmd_exe)),
-                script
-            );
-            (cmd_exe, line, format!("cmd: {script}"))
-        }
+    };
+    let fallback_display = match req.mode {
+        ExecMode::Direct => format!("{} {}", req.program, req.args.join(" ")),
+        ExecMode::Powershell => format!("powershell: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Cmd => format!("cmd: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Sh => format!("sh: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Bash => format!("bash: {}", req.command.as_deref().unwrap_or("")),
+        ExecMode::Zsh => format!("zsh: {}", req.command.as_deref().unwrap_or("")),
     };
 
     if cancel.load(Ordering::Acquire) {
@@ -1997,7 +2056,7 @@ fn run_process(
             truncated: false,
             timed_out: false,
             cancelled: true,
-            display_cmd,
+            display_cmd: fallback_display,
         });
     }
 
@@ -2011,7 +2070,7 @@ fn run_process(
             truncated: false,
             timed_out: false,
             cancelled: true,
-            display_cmd,
+            display_cmd: fallback_display,
         });
     }
     let Some(principal) = access.principal_by_id(token_id) else {
@@ -2023,22 +2082,32 @@ fn run_process(
         return Err("file access changed".into());
     }
     let write_workspace = !super::exec_policy::is_read_only_direct(req);
-    let mut proc = match spawn(
-        &SpawnConfig {
-            application,
-            command_line,
+    // 显式批准的 `unsandboxed` 任务不施加人为内存提交/进程数上限，仅保留 Windows JobObject 的
+    // `KILL_ON_JOB_CLOSE` / Unix 进程组以在取消、超时或退出时干净回收整棵子进程树。
+    let limits = if req.unsandboxed {
+        JobLimits::default()
+    } else {
+        JobLimits {
+            memory_bytes: BridgeConfig::resolve_exec_memory_limit_bytes(
+                memory_limit_mb,
+                default_exec_memory_bytes(),
+            ),
+            max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
+        }
+    };
+    let (mut proc, display_cmd) = match spawn_exec(
+        &ExecSpec {
+            command,
             cwd: workspace_dir.to_path_buf(),
             temp_dir: job_temp.to_path_buf(),
             sandboxed: !req.unsandboxed,
             write_workspace,
-            limits: JobLimits {
-                memory_bytes: Some(DEFAULT_EXEC_MEMORY_BYTES),
-                max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
-            },
+            limits,
+            muse_home: Some(muse_home.to_path_buf()),
         },
         Some(cancel),
     ) {
-        Ok(proc) => proc,
+        Ok(spawned) => spawned,
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted || cancel.load(Ordering::Acquire) => {
             return Ok(ProcessOutcome {
                 exit_code: None,
@@ -2047,7 +2116,7 @@ fn run_process(
                 truncated: false,
                 timed_out: false,
                 cancelled: true,
-                display_cmd,
+                display_cmd: fallback_display,
             });
         }
         Err(e) => return Err(format!("failed to launch sandboxed command: {e}")),
@@ -2088,7 +2157,7 @@ fn run_process(
         }
     }
 
-    // 主进程已退出或超时/取消：立即清理 Job Object 中的残留子进程树，
+    // 主进程已退出或超时/取消：立即清理子进程树（Windows Job Object / Unix 进程组），
     // 防止被后台孙进程继承的 stdout/stderr 管道写端保持打开导致读线程永久阻塞在 running。
     proc.terminate();
     drop(proc);
@@ -2098,8 +2167,8 @@ fn run_process(
 
     Ok(ProcessOutcome {
         exit_code,
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        stdout: decode_process_output(&stdout_bytes),
+        stderr: decode_process_output(&stderr_bytes),
         truncated: out_trunc || err_trunc,
         timed_out,
         cancelled,
@@ -2107,17 +2176,66 @@ fn run_process(
     })
 }
 
-#[cfg(not(windows))]
-fn run_process(
-    _access: &AccessRuntime,
-    _token_id: &str,
-    _req: &ValidatedExec,
-    _workspace_dir: &Path,
-    _job_temp: &Path,
-    _cancel: &AtomicBool,
-    _timeout: Duration,
-) -> Result<ProcessOutcome, String> {
-    Err("sandboxed execution is only supported on Windows".into())
+/// 将子进程管道原始字节解码为字符串：
+/// 优先按 UTF-8 解码；在 Windows 上若非合法 UTF-8（常见于中文/日文/韩文 Windows 下的
+/// `powershell.exe` / `cmd.exe` 默认以系统 OEM/ANSI 代码页输出），自动回退按系统代码页转换。
+fn decode_process_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{
+            CP_ACP, CP_OEMCP, MB_ERR_INVALID_CHARS, MultiByteToWideChar,
+        };
+        fn decode_with_codepage(bytes: &[u8], codepage: u32, flags: u32) -> Option<String> {
+            let len = i32::try_from(bytes.len()).ok()?;
+            // SAFETY: 只读传入有效字节切片，先查所需 UTF-16 长度再写入对应容量缓冲区。
+            let wide_len = unsafe {
+                MultiByteToWideChar(
+                    codepage,
+                    flags,
+                    bytes.as_ptr(),
+                    len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if wide_len <= 0 {
+                return None;
+            }
+            let mut wide = vec![0u16; wide_len as usize];
+            let written = unsafe {
+                MultiByteToWideChar(
+                    codepage,
+                    flags,
+                    bytes.as_ptr(),
+                    len,
+                    wide.as_mut_ptr(),
+                    wide_len,
+                )
+            };
+            if written <= 0 {
+                return None;
+            }
+            wide.truncate(written as usize);
+            Some(String::from_utf16_lossy(&wide))
+        }
+
+        if let Some(s) = decode_with_codepage(bytes, CP_OEMCP, MB_ERR_INVALID_CHARS) {
+            return s;
+        }
+        if let Some(s) = decode_with_codepage(bytes, CP_ACP, MB_ERR_INVALID_CHARS) {
+            return s;
+        }
+        if let Some(s) = decode_with_codepage(bytes, CP_OEMCP, 0) {
+            return s;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn read_bounded(reader: &mut impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
@@ -2145,7 +2263,14 @@ fn read_bounded(reader: &mut impl Read, max_bytes: usize) -> (Vec<u8>, bool) {
 }
 
 fn normalize_workspace_key(path: &Path) -> PathBuf {
-    PathBuf::from(display_clean_path(path).to_ascii_lowercase())
+    #[cfg(windows)]
+    {
+        PathBuf::from(display_clean_path(path).to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(display_clean_path(path))
+    }
 }
 
 fn display_clean_path(path: &Path) -> String {
@@ -2302,5 +2427,170 @@ mod tests {
         assert!(exec.active_sessions().is_empty());
 
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn pending_approval_queue_enforces_per_token_and_global_limits() {
+        let home = std::env::temp_dir().join(format!(
+            "muse-exec-approval-cap-{}",
+            crate::core::token::generate()
+        ));
+        let work = home.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        let (access, err) = AccessRuntime::open(&profile);
+        assert!(err.is_none());
+        let mut policy = crate::core::access::AccessPolicy {
+            mode: crate::core::access::ScopeMode::Folders,
+            search: crate::core::access::GrantScope::Folders,
+            read: crate::core::access::GrantScope::Folders,
+            write: crate::core::access::GrantScope::Folders,
+            ..Default::default()
+        };
+        policy.roots.insert("work".into(), work);
+        access.save_and_reconcile(policy, true, || {}).unwrap();
+
+        let exec = ExecRuntime::new(&home, true, access.clone());
+        let make_principal = |id: &str| AgentPrincipal {
+            token_id: id.into(),
+            muse_name: Some(id.into()),
+            previous_muse_name: None,
+            note: String::new(),
+            token_hint: "test".into(),
+            roots: None,
+            scopes: crate::core::agent_tokens::AgentTokenScopes {
+                read: true,
+                write: true,
+                search: true,
+                exec: true,
+                computer_use: false,
+            },
+            credential_revision: None,
+        };
+        let shell_mode = if cfg!(windows) {
+            ExecMode::Cmd
+        } else {
+            ExecMode::Sh
+        };
+        let submit_approval = |principal: &AgentPrincipal, idx: usize| {
+            let guard = access.legacy_requests.read().unwrap();
+            exec.submit(
+                principal,
+                ExecRequest {
+                    root: "work".into(),
+                    cwd: None,
+                    mode: shell_mode,
+                    command: Some(format!("echo approval-{idx}")),
+                    program: None,
+                    args: Vec::new(),
+                    timeout_sec: None,
+                    wait_ms: Some(0),
+                    unsandboxed: false,
+                    reason: None,
+                },
+                guard,
+                "127.0.0.1",
+            )
+        };
+
+        // 1. Single token is capped at MAX_PENDING_APPROVALS_PER_TOKEN (8)
+        let tok_a = make_principal("tok_a");
+        for i in 0..MAX_PENDING_APPROVALS_PER_TOKEN {
+            let (code, view) = submit_approval(&tok_a, i).expect("within per-token cap");
+            assert_eq!(code, 202);
+            assert_eq!(view.status, ExecJobStatus::AwaitingApproval);
+        }
+        assert!(matches!(
+            submit_approval(&tok_a, 999),
+            Err(ExecSubmitError::TooManyPendingApprovals)
+        ));
+        assert_eq!(
+            exec.pending_approvals().len(),
+            MAX_PENDING_APPROVALS_PER_TOKEN
+        );
+
+        // 2. Other tokens can still submit up to the global cap (24), then hit TooManyPendingApprovals
+        let tok_b = make_principal("tok_b");
+        let tok_c = make_principal("tok_c");
+        let tok_d = make_principal("tok_d");
+        for i in 0..MAX_PENDING_APPROVALS_PER_TOKEN {
+            submit_approval(&tok_b, i).expect("tok_b within cap");
+            submit_approval(&tok_c, i).expect("tok_c within cap");
+        }
+        assert_eq!(exec.pending_approvals().len(), MAX_PENDING_APPROVALS);
+        assert!(matches!(
+            submit_approval(&tok_d, 0),
+            Err(ExecSubmitError::TooManyPendingApprovals)
+        ));
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn decode_process_output_handles_utf8_and_platform_codepage() {
+        assert_eq!(decode_process_output(b""), "");
+        assert_eq!(
+            decode_process_output("拒绝访问 / ok".as_bytes()),
+            "拒绝访问 / ok"
+        );
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Globalization::{CP_OEMCP, WideCharToMultiByte};
+
+            let encode_oem_lossless = |sample: &str| -> Option<Vec<u8>> {
+                let wide: Vec<u16> = sample.encode_utf16().collect();
+                let mut used_default: i32 = 0;
+                let needed = unsafe {
+                    WideCharToMultiByte(
+                        CP_OEMCP,
+                        0,
+                        wide.as_ptr(),
+                        wide.len() as i32,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null(),
+                        &mut used_default,
+                    )
+                };
+                if needed <= 0 || used_default != 0 {
+                    return None;
+                }
+                let mut buf = vec![0u8; needed as usize];
+                used_default = 0;
+                let written = unsafe {
+                    WideCharToMultiByte(
+                        CP_OEMCP,
+                        0,
+                        wide.as_ptr(),
+                        wide.len() as i32,
+                        buf.as_mut_ptr(),
+                        needed,
+                        std::ptr::null(),
+                        &mut used_default,
+                    )
+                };
+                if written <= 0 || used_default != 0 {
+                    return None;
+                }
+                buf.truncate(written as usize);
+                Some(buf)
+            };
+
+            let (sample, oem_bytes) = ["拒绝访问: path", "café: path"]
+                .into_iter()
+                .find_map(|s| encode_oem_lossless(s).map(|b| (s, b)))
+                .expect("OEM codepage should encode at least one non-ASCII sample");
+            assert!(
+                std::str::from_utf8(&oem_bytes).is_err(),
+                "sample OEM bytes should not be valid UTF-8"
+            );
+            assert_eq!(decode_process_output(&oem_bytes), sample);
+        }
     }
 }

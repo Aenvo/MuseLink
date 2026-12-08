@@ -17,10 +17,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
 pub const RELEASES_PAGE_URL: &str = "https://github.com/Aenvo/MuseLink/releases/latest";
@@ -51,6 +52,12 @@ const MAX_CHANGELOG_BYTES: usize = 512 * 1024;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const PROGRESS_EMIT_STEP_BYTES: u64 = 64 * 1024;
 const PROGRESS_EVENT: &str = "update-progress";
+const UPDATE_STATUS_EVENT: &str = "update-status-changed";
+const UPDATE_OPEN_PROMPT_EVENT: &str = "update-open-prompt";
+pub const UPDATE_NOTIFICATION_ID: i32 = 2001;
+const BACKGROUND_INITIAL_DELAY: Duration = Duration::from_secs(15);
+const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(8 * 60 * 60);
+const BACKGROUND_RETRY_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -115,10 +122,33 @@ struct CachedChangelog {
     synced_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateStateSnapshot {
+    pub result: Option<UpdateCheckResult>,
+    pub open_prompt: bool,
+}
+
 #[derive(Default)]
 pub struct UpdaterRuntime {
     pending: Mutex<Option<Update>>,
     changelogs: Mutex<HashMap<&'static str, CachedChangelog>>,
+    latest_result: Mutex<Option<UpdateCheckResult>>,
+    /// 仅在当前进程驻留期间按版本号去重：防止后台周期复查对同一版本重复打扰；
+    /// 关闭程序或重启电脑后重新打开 MuseLink 时会清空并再次通过系统通知提醒。
+    notified_version: Mutex<Option<String>>,
+    pending_open_prompt: AtomicBool,
+    check_lock: tokio::sync::Mutex<()>,
+}
+
+impl UpdaterRuntime {
+    pub fn available_version(&self) -> Option<String> {
+        let guard = self.latest_result.lock().ok()?;
+        cached_available_version(guard.as_ref())
+    }
+
+    pub fn latest_result(&self) -> Option<UpdateCheckResult> {
+        self.latest_result.lock().ok().and_then(|g| g.clone())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,38 +260,73 @@ fn debug_override() -> Option<DebugOverride> {
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
     if let Some(override_cfg) = debug_override() {
-        let parsed = override_cfg
-            .endpoint
-            .parse()
-            .map_err(|_| "更新源地址无效".to_string())?;
+        let parsed = override_cfg.endpoint.parse().map_err(|_| {
+            crate::profile::msg(
+                "更新源地址无效",
+                "The update source address is invalid",
+                "更新ソースのアドレスが無効です",
+                "업데이트 소스 주소가 올바르지 않습니다",
+            )
+        })?;
         if let Some(pubkey) = override_cfg.pubkey {
             builder = builder.pubkey(pubkey);
         }
-        builder = builder
-            .endpoints(vec![parsed])
-            .map_err(|_| "更新源必须使用 HTTPS".to_string())?;
+        builder = builder.endpoints(vec![parsed]).map_err(|_| {
+            crate::profile::msg(
+                "更新源必须使用 HTTPS",
+                "The update source must use HTTPS",
+                "更新ソースは HTTPS を使用する必要があります",
+                "업데이트 소스는 HTTPS를 사용해야 합니다",
+            )
+        })?;
     }
-    builder
-        .build()
-        .map_err(|_| "更新配置无效，请稍后重试".to_string())
+    builder.build().map_err(|_| {
+        crate::profile::msg(
+            "更新配置无效，请稍后重试",
+            "The update configuration is invalid; try again later",
+            "更新設定が無効です。しばらくしてから再試行してください",
+            "업데이트 구성이 올바르지 않습니다. 잠시 후 다시 시도하세요",
+        )
+    })
 }
 
 fn check_error_message(error: &UpdaterError) -> String {
     match error {
-        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => {
-            "更新检查失败，请检查网络连接后重试".into()
-        }
-        _ => "更新检查暂时不可用，请稍后重试".into(),
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg(
+            "更新检查失败，请检查网络连接后重试",
+            "The update check failed; check the network connection and try again",
+            "更新確認に失敗しました。ネットワーク接続を確認してから再試行してください",
+            "업데이트 확인에 실패했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요",
+        ),
+        _ => crate::profile::msg(
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
+        ),
     }
 }
 
 fn install_error_message(error: &UpdaterError) -> String {
     match error {
-        UpdaterError::Minisign(_) => "更新包签名校验失败，已停止安装；当前连接保持原状态".into(),
-        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => {
-            "更新下载失败，请检查网络后重试；当前连接保持原状态".into()
-        }
-        _ => "更新下载或校验失败，当前连接保持原状态".into(),
+        UpdaterError::Minisign(_) => crate::profile::msg(
+            "更新包签名校验失败，已停止安装；当前连接保持原状态",
+            "Update package signature verification failed; installation was stopped and the current connection is unchanged",
+            "更新パッケージの署名検証に失敗したためインストールを中止しました。現在の接続状態はそのまま維持されます",
+            "업데이트 패키지 서명 검증에 실패해 설치를 중단했습니다. 현재 연결 상태는 그대로 유지됩니다",
+        ),
+        UpdaterError::Reqwest(_) | UpdaterError::Network(_) => crate::profile::msg(
+            "更新下载失败，请检查网络后重试；当前连接保持原状态",
+            "The update download failed; check the network and try again. The current connection is unchanged",
+            "更新のダウンロードに失敗しました。ネットワークを確認して再試行してください。現在の接続状態はそのまま維持されます",
+            "업데이트 다운로드에 실패했습니다. 네트워크를 확인한 뒤 다시 시도하세요. 현재 연결 상태는 그대로 유지됩니다",
+        ),
+        _ => crate::profile::msg(
+            "更新下载或校验失败，当前连接保持原状态",
+            "The update download or verification failed; the current connection is unchanged",
+            "更新のダウンロードまたは検証に失敗しました。現在の接続状態はそのまま維持されます",
+            "업데이트 다운로드 또는 검증에 실패했습니다. 현재 연결 상태는 그대로 유지됩니다",
+        ),
     }
 }
 
@@ -330,29 +395,64 @@ pub async fn fetch_remote_changelog(
         .timeout(CHANGELOG_TIMEOUT)
         .user_agent(concat!("MuseLink/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| "无法初始化更新日志请求客户端".to_string())?;
-    let mut response = client
-        .get(raw_url)
-        .send()
-        .await
-        .map_err(|_| "无法连接 GitHub 同步更新日志".to_string())?;
+        .map_err(|_| {
+            crate::profile::msg(
+                "无法初始化更新日志请求客户端",
+                "Could not initialize the changelog request client",
+                "変更履歴リクエストクライアントを初期化できませんでした",
+                "변경 로그 요청 클라이언트를 초기화하지 못했습니다",
+            )
+        })?;
+    let mut response = client.get(raw_url).send().await.map_err(|_| {
+        crate::profile::msg(
+            "无法连接 GitHub 同步更新日志",
+            "Could not connect to GitHub to sync the changelog",
+            "GitHub に接続して変更履歴を同期できませんでした",
+            "GitHub에 연결해 변경 로그를 동기화하지 못했습니다",
+        )
+    })?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err("暂时无法获取最新更新日志".into());
+        return Err(crate::profile::msg(
+            "暂时无法获取最新更新日志",
+            "The latest changelog is temporarily unavailable",
+            "最新の変更履歴を一時的に取得できません",
+            "최신 변경 로그를 일시적으로 가져올 수 없습니다",
+        ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "更新日志读取中断".to_string())?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        crate::profile::msg(
+            "更新日志读取中断",
+            "Reading the changelog was interrupted",
+            "変更履歴の読み取りが中断されました",
+            "변경 로그 읽기가 중단되었습니다",
+        )
+    })? {
         if bytes.len() + chunk.len() > MAX_CHANGELOG_BYTES {
-            return Err("更新日志内容超出允许大小".into());
+            return Err(crate::profile::msg(
+                "更新日志内容超出允许大小",
+                "The changelog content exceeds the allowed size",
+                "変更履歴の内容が許可サイズを超えています",
+                "변경 로그 내용이 허용 크기를 초과했습니다",
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
-    let markdown = String::from_utf8(bytes).map_err(|_| "更新日志编码无效".to_string())?;
+    let markdown = String::from_utf8(bytes).map_err(|_| {
+        crate::profile::msg(
+            "更新日志编码无效",
+            "The changelog encoding is invalid",
+            "変更履歴のエンコーディングが無効です",
+            "변경 로그 인코딩이 올바르지 않습니다",
+        )
+    })?;
     if !markdown.contains("## [") {
-        return Err("更新日志格式异常".into());
+        return Err(crate::profile::msg(
+            "更新日志格式异常",
+            "The changelog format is invalid",
+            "変更履歴の形式が無効です",
+            "변경 로그 형식이 올바르지 않습니다",
+        ));
     }
     let synced_at = chrono::Utc::now().to_rfc3339();
     if let Ok(mut cache) = runtime.changelogs.lock() {
@@ -429,6 +529,10 @@ async fn check_static_manifest_from_endpoint(
     kind: InstallKind,
     logs: &Audit,
 ) -> Result<UpdateCheckResult, String> {
+    // Snapshot the language once: a check spans several network awaits,
+    // and re-reading the global cell per message could mix languages
+    // inside one check (or race a language change mid-flight).
+    let lang = crate::profile::current_language();
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut client_builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -456,15 +560,45 @@ async fn check_static_manifest_from_endpoint(
         // 开发/测试本地回环 Mock 不走系统代理，避免被本机 HTTP 代理拦截返回 502。
         client_builder = client_builder.no_proxy();
     }
-    let client = client_builder
-        .build()
-        .map_err(|_| "更新检查暂时不可用，请稍后重试".to_string())?;
+    let client = client_builder.build().map_err(|_| {
+        crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
+        )
+    })?;
     let mut response = client.get(endpoint).send().await.map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新检查失败：{error}"));
-        "更新检查失败，请检查网络连接后重试".to_string()
+        logs.runtime_entry(
+            "warning",
+            &crate::profile::msgf(
+                "更新检查失败：{}",
+                "Update check failed: {}",
+                "更新確認に失敗しました: {}",
+                "업데이트 확인에 실패했습니다: {}",
+                &[&error],
+            ),
+        );
+        crate::profile::msg_for(
+            lang,
+            "更新检查失败，请检查网络连接后重试",
+            "The update check failed; check the network connection and try again",
+            "更新確認に失敗しました。ネットワーク接続を確認してから再試行してください",
+            "업데이트 확인에 실패했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요",
+        )
     })?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        logs.runtime_entry("info", "更新源尚无可用更新清单，按已是最新版本处理");
+        logs.runtime_entry(
+            "info",
+            &crate::profile::msg_for(
+                lang,
+                "更新源尚无可用更新清单，按已是最新版本处理",
+                "The update source has no manifest yet; treating this as the latest version",
+                "更新ソースにまだ利用可能なマニフェストがないため、最新バージョンとして扱います",
+                "업데이트 소스에 아직 사용 가능한 매니페스트가 없어 최신 버전으로 처리합니다",
+            ),
+        );
         return Ok(UpdateCheckResult {
             configured: true,
             available: false,
@@ -475,30 +609,96 @@ async fn check_static_manifest_from_endpoint(
             can_install_in_app: false,
             install_kind: kind.as_str().into(),
             releases_url: RELEASES_PAGE_URL.into(),
-            message: Some("当前已是最新版本".into()),
+            message: Some(crate::profile::msg_for(
+                lang,
+                "当前已是最新版本",
+                "You are on the latest version",
+                "現在最新バージョンです",
+                "현재 최신 버전입니다",
+            )),
         });
     }
     if response.status() != reqwest::StatusCode::OK {
         logs.runtime_entry(
-            "warn",
-            &format!("更新检查返回异常状态码：{}", response.status()),
+            "warning",
+            &crate::profile::msgf_for(
+                lang,
+                "更新检查返回异常状态码：{}",
+                "The update check returned an unexpected status code: {}",
+                "更新確認で予期しないステータスコードが返されました: {}",
+                "업데이트 확인에서 예기치 않은 상태 코드를 반환했습니다: {}",
+                &[&response.status()],
+            ),
         );
-        return Err("更新检查暂时不可用，请稍后重试".into());
+        return Err(crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
+        ));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新清单读取中断：{error}"));
-        "更新检查失败，请检查网络连接后重试".to_string()
+        logs.runtime_entry(
+            "warning",
+            &crate::profile::msgf_for(
+                lang,
+                "更新清单读取中断：{}",
+                "Reading the update manifest was interrupted: {}",
+                "更新マニフェストの読み取りが中断されました: {}",
+                "업데이트 매니페스트 읽기가 중단되었습니다: {}",
+                &[&error],
+            ),
+        );
+        crate::profile::msg_for(
+            lang,
+            "更新检查失败，请检查网络连接后重试",
+            "The update check failed; check the network connection and try again",
+            "更新確認に失敗しました。ネットワーク接続を確認してから再試行してください",
+            "업데이트 확인에 실패했습니다. 네트워크 연결을 확인한 뒤 다시 시도하세요",
+        )
     })? {
         if bytes.len() + chunk.len() > MAX_MANIFEST_BYTES {
-            logs.runtime_entry("warn", "更新清单响应超出允许大小");
-            return Err("更新检查暂时不可用，请稍后重试".into());
+            logs.runtime_entry(
+                "warning",
+                &crate::profile::msg_for(
+                    lang,
+                    "更新清单响应超出允许大小",
+                    "The update manifest response exceeds the allowed size",
+                    "更新マニフェストの応答が許可サイズを超えています",
+                    "업데이트 매니페스트 응답이 허용 크기를 초과했습니다",
+                ),
+            );
+            return Err(crate::profile::msg_for(
+                lang,
+                "更新检查暂时不可用，请稍后重试",
+                "The update check is temporarily unavailable; try again later",
+                "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+                "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
     let manifest: StaticReleaseManifest = serde_json::from_slice(&bytes).map_err(|error| {
-        logs.runtime_entry("warn", &format!("更新清单解析失败：{error}"));
-        "更新检查暂时不可用，请稍后重试".to_string()
+        logs.runtime_entry(
+            "warning",
+            &crate::profile::msgf_for(
+                lang,
+                "更新清单解析失败：{}",
+                "Parsing the update manifest failed: {}",
+                "更新マニフェストの解析に失敗しました: {}",
+                "업데이트 매니페스트를 구문 분석하지 못했습니다: {}",
+                &[&error],
+            ),
+        );
+        crate::profile::msg_for(
+            lang,
+            "更新检查暂时不可用，请稍后重试",
+            "The update check is temporarily unavailable; try again later",
+            "更新確認を一時的に利用できません。しばらくしてから再試行してください",
+            "업데이트 확인을 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요",
+        )
     })?;
     let remote_version = manifest
         .version
@@ -506,7 +706,16 @@ async fn check_static_manifest_from_endpoint(
         .trim_start_matches(['v', 'V'])
         .to_owned();
     if is_newer_version(&current_version, &remote_version) {
-        logs.runtime_entry("info", &format!("发现新版本 v{remote_version}"));
+        logs.runtime_entry(
+            "info",
+            &crate::profile::msgf(
+                "发现新版本 v{}",
+                "Found a new version v{}",
+                "新しいバージョン v{} が見つかりました",
+                "새 버전 v{}을(를) 발견했습니다",
+                &[&remote_version],
+            ),
+        );
         Ok(UpdateCheckResult {
             configured: true,
             available: true,
@@ -530,8 +739,287 @@ async fn check_static_manifest_from_endpoint(
             can_install_in_app: false,
             install_kind: kind.as_str().into(),
             releases_url: RELEASES_PAGE_URL.into(),
-            message: Some("当前已是最新版本".into()),
+            message: Some(crate::profile::msg_for(
+                lang,
+                "当前已是最新版本",
+                "You are on the latest version",
+                "現在最新バージョンです",
+                "현재 최신 버전입니다",
+            )),
         })
+    }
+}
+
+fn cached_available_version(result: Option<&UpdateCheckResult>) -> Option<String> {
+    result
+        .filter(|item| item.available)
+        .and_then(|item| item.version.as_deref())
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_owned)
+}
+
+fn should_notify_update<'a>(
+    notifications_enabled: bool,
+    last_notified: Option<&str>,
+    result: &'a UpdateCheckResult,
+) -> Option<&'a str> {
+    if !notifications_enabled || !result.available {
+        return None;
+    }
+    let version = result.version.as_deref()?.trim();
+    if version.is_empty() || last_notified == Some(version) {
+        return None;
+    }
+    Some(version)
+}
+
+fn update_notification_copy(
+    language: Language,
+    version: &str,
+    can_install_in_app: bool,
+) -> (String, String) {
+    let title = crate::profile::msgf_for(
+        language,
+        "MuseLink 发现新版本 v{}",
+        "MuseLink v{} available",
+        "MuseLink 新バージョン v{}",
+        "MuseLink 새 버전 v{}",
+        &[&version],
+    );
+    let body = if can_install_in_app {
+        language.text(
+            "点击托盘菜单或打开主窗口即可立即更新或查看更新详情。",
+            "Open MuseLink from the tray to install the update or view release notes.",
+            "トレイメニューまたはメインウィンドウから今すぐ更新またはリリースノートを確認できます。",
+            "트레이 메뉴 또는 메인 창에서 바로 업데이트하거나 상세 내용을 확인할 수 있습니다.",
+        )
+    } else {
+        language.text(
+            "点击托盘菜单或打开主窗口即可查看更新详情并前往下载。",
+            "Open MuseLink from the tray to view release notes and download.",
+            "トレイメニューまたはメインウィンドウからリリースノートとダウンロードページを開けます。",
+            "트레이 메뉴 또는 메인 창에서 업데이트 상세 내용을 확인하고 다운로드하세요.",
+        )
+    };
+    (title, body.to_owned())
+}
+
+fn send_update_notification(
+    app: &AppHandle,
+    language: Language,
+    version: &str,
+    can_install_in_app: bool,
+) {
+    let (title, body) = update_notification_copy(language, version, can_install_in_app);
+    let _ = app
+        .notification()
+        .builder()
+        .id(UPDATE_NOTIFICATION_ID)
+        .title(title)
+        .body(body)
+        .show();
+}
+
+pub fn open_update_prompt(app: &AppHandle) {
+    if let Some(runtime) = app.try_state::<UpdaterRuntime>() {
+        runtime.pending_open_prompt.store(true, Ordering::SeqCst);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = crate::tray::open_main(&handle);
+        let _ = handle.emit(UPDATE_OPEN_PROMPT_EVENT, ());
+    });
+}
+
+pub fn spawn_background_checker(app: AppHandle, state: Arc<ServiceController>) {
+    if state.profile.is_development() && !debug_auto_check_enabled() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let initial_delay = if debug_override().is_some() {
+            Duration::from_secs(3)
+        } else {
+            BACKGROUND_INITIAL_DELAY
+        };
+        tokio::time::sleep(initial_delay).await;
+        loop {
+            if state.exiting.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let runtime = app.state::<UpdaterRuntime>();
+            let outcome = run_update_check(&app, &state, runtime.inner(), true).await;
+            let wait = if outcome.is_ok() {
+                BACKGROUND_CHECK_INTERVAL
+            } else {
+                BACKGROUND_RETRY_INTERVAL
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
+}
+
+async fn run_update_check(
+    app: &AppHandle,
+    service: &Arc<ServiceController>,
+    runtime: &UpdaterRuntime,
+    notify_if_new: bool,
+) -> Result<UpdateCheckResult, String> {
+    let _guard = runtime.check_lock.lock().await;
+    let kind = install_kind(&service.profile);
+    let current_version = app.package_info().version.to_string();
+    // 便携版、Linux .deb/源码构建等形态不需要匹配特定平台安装器，直接读取同一份静态
+    // latest.json 比对语义化版本，确保新版本提醒与更新详情不漏报。
+    let result = if !kind.can_install_in_app() {
+        if let Ok(mut pending) = runtime.pending.lock() {
+            *pending = None;
+        }
+        check_static_manifest(current_version, kind, service.logs.as_ref()).await
+    } else {
+        let updater = build_updater(app)?;
+        match updater.check().await {
+            Ok(Some(update)) => {
+                let version = update.version.clone();
+                let notes = update.body.clone();
+                let date = update.date.map(|d| d.to_string());
+                if let Ok(mut pending) = runtime.pending.lock() {
+                    *pending = Some(update);
+                }
+                service.logs.runtime_entry(
+                    "info",
+                    &crate::profile::msgf(
+                        "发现新版本 v{}",
+                        "Found a new version v{}",
+                        "新しいバージョン v{} が見つかりました",
+                        "새 버전 v{}을(를) 발견했습니다",
+                        &[&version],
+                    ),
+                );
+                Ok(UpdateCheckResult {
+                    configured: true,
+                    available: true,
+                    current_version,
+                    version: Some(version),
+                    notes,
+                    date,
+                    can_install_in_app: kind.can_install_in_app(),
+                    install_kind: kind.as_str().into(),
+                    releases_url: RELEASES_PAGE_URL.into(),
+                    message: None,
+                })
+            }
+            Ok(None) => {
+                if let Ok(mut pending) = runtime.pending.lock() {
+                    *pending = None;
+                }
+                Ok(UpdateCheckResult {
+                    configured: true,
+                    available: false,
+                    current_version,
+                    version: None,
+                    notes: None,
+                    date: None,
+                    can_install_in_app: kind.can_install_in_app(),
+                    install_kind: kind.as_str().into(),
+                    releases_url: RELEASES_PAGE_URL.into(),
+                    message: Some(crate::profile::msg(
+                        "当前已是最新版本",
+                        "You are on the latest version",
+                        "現在最新バージョンです",
+                        "현재 최신 버전입니다",
+                    )),
+                })
+            }
+            Err(UpdaterError::ReleaseNotFound) => {
+                if let Ok(mut pending) = runtime.pending.lock() {
+                    *pending = None;
+                }
+                service
+                    .logs
+                    .runtime_entry("info", &crate::profile::msg(
+                "更新源尚无可用更新清单，按已是最新版本处理",
+                "The update source has no manifest yet; treating this as the latest version",
+                "更新ソースにまだ利用可能なマニフェストがないため、最新バージョンとして扱います",
+                "업데이트 소스에 아직 사용 가능한 매니페스트가 없어 최신 버전으로 처리합니다",
+            ));
+                Ok(UpdateCheckResult {
+                    configured: true,
+                    available: false,
+                    current_version,
+                    version: None,
+                    notes: None,
+                    date: None,
+                    can_install_in_app: kind.can_install_in_app(),
+                    install_kind: kind.as_str().into(),
+                    releases_url: RELEASES_PAGE_URL.into(),
+                    message: Some(crate::profile::msg(
+                        "当前已是最新版本",
+                        "You are on the latest version",
+                        "現在最新バージョンです",
+                        "현재 최신 버전입니다",
+                    )),
+                })
+            }
+            Err(error) => {
+                service.logs.runtime_entry(
+                    "warning",
+                    &crate::profile::msgf(
+                        "更新检查失败：{}",
+                        "Update check failed: {}",
+                        "更新確認に失敗しました: {}",
+                        "업데이트 확인에 실패했습니다: {}",
+                        &[&error],
+                    ),
+                );
+                Err(check_error_message(&error))
+            }
+        }
+    };
+
+    if let Ok(checked) = &result {
+        if let Ok(mut latest) = runtime.latest_result.lock() {
+            *latest = Some(checked.clone());
+        }
+        crate::tray::refresh(app);
+        let _ = app.emit(UPDATE_STATUS_EVENT, checked);
+        if notify_if_new {
+            let desktop = service.desktop_state();
+            let version_to_notify = runtime.notified_version.lock().ok().and_then(|mut seen| {
+                let target = should_notify_update(
+                    desktop.update_notifications_enabled,
+                    seen.as_deref(),
+                    checked,
+                )?
+                .to_owned();
+                *seen = Some(target.clone());
+                Some(target)
+            });
+            if let Some(version) = version_to_notify {
+                send_update_notification(
+                    app,
+                    desktop.language,
+                    &version,
+                    checked.can_install_in_app,
+                );
+            }
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub fn get_update_state(
+    consume_prompt: Option<bool>,
+    runtime: State<'_, UpdaterRuntime>,
+) -> UpdateStateSnapshot {
+    let open_prompt = if consume_prompt == Some(true) {
+        runtime.pending_open_prompt.swap(false, Ordering::SeqCst)
+    } else {
+        runtime.pending_open_prompt.load(Ordering::SeqCst)
+    };
+    UpdateStateSnapshot {
+        result: runtime.latest_result(),
+        open_prompt,
     }
 }
 
@@ -541,85 +1029,7 @@ pub async fn check_updates(
     state: State<'_, Arc<ServiceController>>,
     runtime: State<'_, UpdaterRuntime>,
 ) -> Result<UpdateCheckResult, String> {
-    let kind = install_kind(&state.profile);
-    let current_version = app.package_info().version.to_string();
-    // 便携版、Linux .deb/源码构建等形态不需要匹配特定平台安装器，直接读取同一份静态
-    // latest.json 比对语义化版本，确保新版本提醒与更新详情不漏报。
-    if !kind.can_install_in_app() {
-        if let Ok(mut pending) = runtime.pending.lock() {
-            *pending = None;
-        }
-        return check_static_manifest(current_version, kind, state.logs.as_ref()).await;
-    }
-    let updater = build_updater(&app)?;
-    match updater.check().await {
-        Ok(Some(update)) => {
-            let version = update.version.clone();
-            let notes = update.body.clone();
-            let date = update.date.map(|d| d.to_string());
-            if let Ok(mut pending) = runtime.pending.lock() {
-                *pending = Some(update);
-            }
-            state
-                .logs
-                .runtime_entry("info", &format!("发现新版本 v{version}"));
-            Ok(UpdateCheckResult {
-                configured: true,
-                available: true,
-                current_version,
-                version: Some(version),
-                notes,
-                date,
-                can_install_in_app: kind.can_install_in_app(),
-                install_kind: kind.as_str().into(),
-                releases_url: RELEASES_PAGE_URL.into(),
-                message: None,
-            })
-        }
-        Ok(None) => {
-            if let Ok(mut pending) = runtime.pending.lock() {
-                *pending = None;
-            }
-            Ok(UpdateCheckResult {
-                configured: true,
-                available: false,
-                current_version,
-                version: None,
-                notes: None,
-                date: None,
-                can_install_in_app: kind.can_install_in_app(),
-                install_kind: kind.as_str().into(),
-                releases_url: RELEASES_PAGE_URL.into(),
-                message: Some("当前已是最新版本".into()),
-            })
-        }
-        Err(UpdaterError::ReleaseNotFound) => {
-            if let Ok(mut pending) = runtime.pending.lock() {
-                *pending = None;
-            }
-            state
-                .logs
-                .runtime_entry("info", "更新源尚无可用更新清单，按已是最新版本处理");
-            Ok(UpdateCheckResult {
-                configured: true,
-                available: false,
-                current_version,
-                version: None,
-                notes: None,
-                date: None,
-                can_install_in_app: kind.can_install_in_app(),
-                install_kind: kind.as_str().into(),
-                releases_url: RELEASES_PAGE_URL.into(),
-                message: Some("当前已是最新版本".into()),
-            })
-        }
-        Err(error) => {
-            state
-                .logs
-                .runtime_entry("warn", &format!("更新检查失败：{error}"));
-            Err(check_error_message(&error))
-        }
-    }
+    run_update_check(&app, state.inner(), runtime.inner(), false).await
 }
 
 #[tauri::command]
@@ -633,7 +1043,12 @@ pub async fn install_update(
     }
     let kind = install_kind(&state.profile);
     if !kind.can_install_in_app() {
-        return Err("当前版本不支持应用内覆盖安装，请前往 GitHub Releases 下载新版".into());
+        return Err(crate::profile::msg(
+            "当前版本不支持应用内覆盖安装，请前往 GitHub Releases 下载新版",
+            "This version does not support in-app update installation; download the new version from GitHub Releases",
+            "このバージョンはアプリ内上書き更新に対応していません。GitHub Releases から最新版をダウンロードしてください",
+            "이 버전은 앱 내 덮어쓰기 설치를 지원하지 않습니다. GitHub Releases에서 새 버전을 다운로드하세요",
+        ));
     }
     let mut update = match runtime.pending.lock().ok().and_then(|mut slot| slot.take()) {
         Some(cached) => cached,
@@ -643,15 +1058,29 @@ pub async fn install_update(
                 .check()
                 .await
                 .map_err(|error| check_error_message(&error))?
-                .ok_or_else(|| "当前已是最新版本".to_string())?
+                .ok_or_else(|| {
+                    crate::profile::msg(
+                        "当前已是最新版本",
+                        "You are on the latest version",
+                        "現在最新バージョンです",
+                        "현재 최신 버전입니다",
+                    )
+                })?
         }
     };
     let target_version = update.version.clone();
     update.timeout = Some(DOWNLOAD_TIMEOUT);
 
-    state
-        .logs
-        .runtime_entry("info", &format!("开始下载更新 v{target_version}"));
+    state.logs.runtime_entry(
+        "info",
+        &crate::profile::msgf(
+            "开始下载更新 v{}",
+            "Starting the update download v{}",
+            "更新 v{} のダウンロードを開始します",
+            "업데이트 v{} 다운로드를 시작합니다",
+            &[&target_version],
+        ),
+    );
     let _ = app.emit(
         PROGRESS_EVENT,
         UpdateProgress {
@@ -724,9 +1153,16 @@ pub async fn install_update(
     {
         Ok(bytes) => bytes,
         Err(error) => {
-            state
-                .logs
-                .runtime_entry("warn", &format!("更新下载或校验失败：{error}"));
+            state.logs.runtime_entry(
+                "warning",
+                &crate::profile::msgf(
+                    "更新下载或校验失败：{}",
+                    "The update download or verification failed: {}",
+                    "更新のダウンロードまたは検証に失敗しました: {}",
+                    "업데이트 다운로드 또는 검증에 실패했습니다: {}",
+                    &[&error],
+                ),
+            );
             return Err(install_error_message(&error));
         }
     };
@@ -742,10 +1178,22 @@ pub async fn install_update(
     );
 
     if let Err(error) = state.suspend_for_update().await {
-        state
-            .logs
-            .runtime_entry("warn", &format!("更新前停服失败：{error}"));
-        return Err("更新前停止本地服务失败，请稍后重试".into());
+        state.logs.runtime_entry(
+            "warning",
+            &crate::profile::msgf(
+                "更新前停服失败：{}",
+                "Stopping the service before the update failed: {}",
+                "更新前のサービス停止に失敗しました: {}",
+                "업데이트 전 서비스 중지에 실패했습니다: {}",
+                &[&error],
+            ),
+        );
+        return Err(crate::profile::msg(
+            "更新前停止本地服务失败，请稍后重试",
+            "Stopping the local service before the update failed; try again later",
+            "更新前のローカルサービス停止に失敗しました。しばらくしてから再試行してください",
+            "업데이트 전 로컬 서비스 중지에 실패했습니다. 잠시 후 다시 시도하세요",
+        ));
     }
 
     // Windows 上 update.install 会拉起被动模式 NSIS（/P /UPDATE /R）并退出主进程；
@@ -765,11 +1213,23 @@ pub async fn install_update(
         }
         Err(error) => {
             state.exiting.store(false, Ordering::SeqCst);
-            state
-                .logs
-                .runtime_entry("warn", &format!("更新安装器启动失败：{error}"));
+            state.logs.runtime_entry(
+                "warning",
+                &crate::profile::msgf(
+                    "更新安装器启动失败：{}",
+                    "Starting the update installer failed: {}",
+                    "更新インストーラーの起動に失敗しました: {}",
+                    "업데이트 설치 프로그램을 시작하지 못했습니다: {}",
+                    &[&error],
+                ),
+            );
             state.resume_after_update_failure().await;
-            Err("更新安装失败，已尝试恢复原连接；也可前往 GitHub Releases 手动更新".into())
+            Err(crate::profile::msg(
+                "更新安装失败，已尝试恢复原连接；也可前往 GitHub Releases 手动更新",
+                "The update installation failed; restoring the original connection was attempted. You can also update manually from GitHub Releases",
+                "更新のインストールに失敗したため元の接続の復元を試みました。GitHub Releases から手動で更新することもできます",
+                "업데이트 설치에 실패해 원래 연결 복원을 시도했습니다. GitHub Releases에서 수동으로 업데이트할 수도 있습니다",
+            ))
         }
     }
 }
@@ -912,6 +1372,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log_path = dir.join("server.log");
         let logs = Audit::runtime(log_path.clone());
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
 
         let newer = check_static_manifest_from_endpoint(
             &format!("http://{addr}/newer.json"),
@@ -959,8 +1420,68 @@ mod tests {
         assert!(written.contains("发现新版本 v9.9.9"));
         assert!(written.contains("更新检查返回异常状态码：503"));
         assert!(written.contains("更新清单解析失败："));
+        assert!(written.contains("\"level\":\"warning\""));
+        assert!(!written.contains("\"level\":\"warn\""));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_notification_deduplication_respects_toggle_and_version() {
+        let up_to_date = UpdateCheckResult {
+            configured: true,
+            available: false,
+            current_version: "0.5.1".into(),
+            version: None,
+            notes: None,
+            date: None,
+            can_install_in_app: true,
+            install_kind: "nsis".into(),
+            releases_url: RELEASES_PAGE_URL.into(),
+            message: None,
+        };
+        let v052 = UpdateCheckResult {
+            available: true,
+            version: Some("0.5.2".into()),
+            ..up_to_date.clone()
+        };
+        let v053 = UpdateCheckResult {
+            available: true,
+            version: Some("0.5.3".into()),
+            ..up_to_date.clone()
+        };
+
+        assert_eq!(should_notify_update(true, None, &up_to_date), None);
+        assert_eq!(should_notify_update(false, None, &v052), None);
+        assert_eq!(should_notify_update(true, None, &v052), Some("0.5.2"));
+        assert_eq!(should_notify_update(true, Some("0.5.2"), &v052), None);
+        assert_eq!(
+            should_notify_update(true, Some("0.5.2"), &v053),
+            Some("0.5.3")
+        );
+        // 模拟退出/关机后重新启动：新的 UpdaterRuntime 内存去重状态为空，下次打开会再次提醒。
+        let restarted_runtime = UpdaterRuntime::default();
+        let restarted_last = restarted_runtime.notified_version.lock().unwrap().clone();
+        assert_eq!(
+            should_notify_update(true, restarted_last.as_deref(), &v052),
+            Some("0.5.2")
+        );
+        assert_eq!(cached_available_version(Some(&up_to_date)), None);
+        assert_eq!(
+            cached_available_version(Some(&v052)).as_deref(),
+            Some("0.5.2")
+        );
+
+        for lang in [
+            Language::Chinese,
+            Language::English,
+            Language::Japanese,
+            Language::Korean,
+        ] {
+            let (title, body) = update_notification_copy(lang, "0.5.2", true);
+            assert!(title.contains("0.5.2"));
+            assert!(!body.is_empty());
+        }
     }
 }

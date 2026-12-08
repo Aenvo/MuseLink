@@ -9,9 +9,11 @@ use std::io::{Error, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use super::audit::{Audit, RuntimeLogCategory, sanitize_diagnostic_text};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024;
@@ -19,12 +21,14 @@ const QUERY_BUDGET: Duration = Duration::from_millis(900);
 const MAX_MANAGED_INSTANCES: usize = 3;
 const CANDIDATE_PAGE: usize = 256;
 const MANAGED_CANDIDATE_LIMIT: usize = 2048;
+const DEGRADED_LOG_COOLDOWN: Duration = Duration::from_secs(60);
 
 pub(super) struct Everything {
     binaries: PathBuf,
     state: PathBuf,
     reuse_existing: bool,
     processes: Mutex<Processes>,
+    logs: OnceLock<Arc<Audit>>,
 }
 
 #[derive(Default)]
@@ -33,6 +37,7 @@ struct Processes {
     ntfs: Option<Instance>,
     retry_ntfs_at: Option<Instant>,
     retry_existing_at: Option<Instant>,
+    last_log: Option<(String, Instant)>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -88,7 +93,30 @@ impl Everything {
             state,
             reuse_existing,
             processes: Mutex::new(Processes::default()),
+            logs: OnceLock::new(),
         })
+    }
+
+    pub(super) fn attach_runtime_logs(&self, logs: Arc<Audit>) {
+        let _ = self.logs.set(logs);
+    }
+
+    fn log_degraded(&self, state: &mut Processes, detail: &str) {
+        let Some(logs) = self.logs.get() else {
+            return;
+        };
+        let (clean, _) = sanitize_diagnostic_text(detail, true, 240);
+        if clean.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if state.last_log.as_ref().is_some_and(|(prev, at)| {
+            prev == &clean && now.duration_since(*at) < DEGRADED_LOG_COOLDOWN
+        }) {
+            return;
+        }
+        state.last_log = Some((clean.clone(), now));
+        logs.runtime_event(RuntimeLogCategory::Index, "warning", &clean);
     }
 
     pub(super) fn query(
@@ -101,8 +129,21 @@ impl Everything {
         if roots.is_empty() || roots.len() > 32 || cancel.load(Ordering::Acquire) {
             return None;
         }
-        std::fs::create_dir_all(&self.state).ok()?;
         let mut state = self.processes.lock().ok()?;
+        if let Err(err) = std::fs::create_dir_all(&self.state) {
+            let io_err = format_io_error(&err);
+            self.log_degraded(
+                &mut state,
+                &crate::profile::msgf(
+                    "Everything 索引目录准备失败，已降级目录扫描：{}",
+                    "Failed to prepare the Everything index directory; fell back to folder scan: {}",
+                    "Everything インデックスディレクトリの準備に失敗したため、フォルダー走査へフォールバックしました: {}",
+                    "Everything 인덱스 디렉터리를 준비하지 못해 폴더 스캔으로 대체했습니다: {}",
+                    &[&io_err],
+                ),
+            );
+            return None;
+        }
         let deadline = Instant::now() + QUERY_BUDGET;
         if let Some(result) =
             self.query_ntfs(&mut state, roots, authorized_roots, name, cancel, deadline)
@@ -170,13 +211,58 @@ impl Everything {
             .iter()
             .position(|instance| instance.roots == roots);
         let mut instance = found.and_then(|at| state.instances.remove(at));
-        if instance
-            .as_mut()
-            .is_some_and(|entry| !matches!(entry.child.try_wait(), Ok(None)))
-        {
-            instance = None;
+        if let Some(entry) = instance.as_mut() {
+            match entry.child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    self.log_degraded(
+                        state,
+                        &crate::profile::msgf(
+                            "托管 Everything 索引进程已意外退出（{}），正在重建实例",
+                            "The managed Everything indexing process exited unexpectedly ({}); rebuilding the instance",
+                            "管理対象の Everything インデックスプロセスが予期せず終了しました（{}）。インスタンスを再構築します",
+                            "관리형 Everything 인덱싱 프로세스가 예기치 않게 종료되었습니다({}). 인스턴스를 다시 생성합니다",
+                            &[&status],
+                        ),
+                    );
+                    instance = None;
+                }
+                Err(err) => {
+                    let io_err = format_io_error(&err);
+                    self.log_degraded(
+                        state,
+                        &crate::profile::msgf(
+                            "检查托管 Everything 进程状态失败（{}），正在重建实例",
+                            "Failed to check the managed Everything process status ({}); rebuilding the instance",
+                            "管理対象の Everything プロセス状態の確認に失敗しました（{}）。インスタンスを再構築します",
+                            "관리형 Everything 프로세스 상태를 확인하지 못했습니다({}). 인스턴스를 다시 생성합니다",
+                            &[&io_err],
+                        ),
+                    );
+                    instance = None;
+                }
+            }
         }
-        let instance = instance.or_else(|| self.start(roots, Vec::new()).ok())?;
+        let instance = match instance {
+            Some(existing) => existing,
+            None => match self.start(roots, Vec::new()) {
+                Ok(started) => started,
+                Err(err) => {
+                    let io_err = format_io_error(&err);
+                    self.log_degraded(
+                        state,
+                        &crate::profile::msgf(
+                            "托管 Everything 启动失败，已降级目录扫描：{}",
+                            "Failed to start managed Everything; fell back to folder scan: {}",
+                            "管理対象の Everything の起動に失敗したため、フォルダー走査へフォールバックしました: {}",
+                            "관리형 Everything을 시작하지 못해 폴더 스캔으로 대체했습니다: {}",
+                            &[&io_err],
+                        ),
+                    );
+                    return None;
+                }
+            },
+        };
         let name = instance.name.clone();
         state.instances.push_back(instance);
         if state.instances.len() > MAX_MANAGED_INSTANCES {
@@ -237,17 +323,46 @@ impl Everything {
             state.ntfs = None;
             return None;
         }
-        if state.ntfs.as_mut().is_some_and(|instance| {
-            instance.roots != authorized_roots
-                || instance.volumes != volumes
-                || !matches!(instance.child.try_wait(), Ok(None))
-        }) {
-            state.ntfs = None;
+        if let Some(instance) = state.ntfs.as_mut() {
+            let scope_changed = instance.roots != authorized_roots || instance.volumes != volumes;
+            let exited = match instance.child.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(format!("{status}")),
+                Err(err) => Some(format_io_error(&err)),
+            };
+            if let Some(reason) = exited {
+                self.log_degraded(
+                    state,
+                    &crate::profile::msgf(
+                        "Everything NTFS 索引进程已意外退出（{}），将尝试重建",
+                        "The Everything NTFS indexing process exited unexpectedly ({}); will try to rebuild",
+                        "Everything NTFS インデックスプロセスが予期せず終了しました（{}）。再構築を試みます",
+                        "Everything NTFS 인덱싱 프로세스가 예기치 않게 종료되었습니다({}). 다시 생성을 시도합니다",
+                        &[&reason],
+                    ),
+                );
+                state.ntfs = None;
+            } else if scope_changed {
+                state.ntfs = None;
+            }
         }
         if state.ntfs.is_none() {
             match self.start(authorized_roots, volumes) {
                 Ok(instance) => state.ntfs = Some(instance),
-                Err(_) => state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30)),
+                Err(err) => {
+                    let io_err = format_io_error(&err);
+                    self.log_degraded(
+                        state,
+                        &crate::profile::msgf(
+                            "Everything NTFS 模式启动失败，已降级常规索引：{}",
+                            "Failed to start Everything NTFS mode; fell back to standard indexing: {}",
+                            "Everything NTFS モードの起動に失敗したため、通常インデックスへフォールバックしました: {}",
+                            "Everything NTFS 모드를 시작하지 못해 일반 인덱싱으로 대체했습니다: {}",
+                            &[&io_err],
+                        ),
+                    );
+                    state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30));
+                }
             }
         }
         state.ntfs.as_mut()
@@ -292,8 +407,20 @@ impl Everything {
                 _ if cancel.load(Ordering::Acquire) => return None,
                 _ => {
                     // A loaded database alone does not prove the service could index each volume.
+                    let verified = instance.verified_volumes;
+                    let total = instance.volumes.len();
                     state.ntfs = None;
                     state.retry_ntfs_at = Some(Instant::now() + Duration::from_secs(30));
+                    self.log_degraded(
+                        state,
+                        &crate::profile::msgf(
+                            "Everything NTFS 卷索引校验未就绪（已验证 {}/{} 卷），已临时降级常规索引",
+                            "Everything NTFS volume index verification is not ready ({}/{} volumes verified); temporarily fell back to standard indexing",
+                            "Everything NTFS ボリュームのインデックス検証が未完了のため（{}/{} ボリューム検証済み）、一時的に通常インデックスへフォールバックしました",
+                            "Everything NTFS 볼륨 인덱스 검증이 준비되지 않아({}/{}개 볼륨 확인됨) 일시적으로 일반 인덱싱으로 대체했습니다",
+                            &[&verified, &total],
+                        ),
+                    );
                     return None;
                 }
             }
@@ -858,5 +985,63 @@ mod tests {
                 .unwrap()
                 .any(|entry| { entry.unwrap().path().join("Everything.db").is_file() })
         );
+    }
+
+    #[test]
+    fn managed_start_failure_logs_sanitized_index_warning_and_throttles_duplicates() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
+        let dir = std::env::temp_dir().join(format!(
+            "muse-everything-diag-{}",
+            super::super::token::generate()
+        ));
+        let bin = dir.join("bin");
+        let state_dir = dir.join("state");
+        let scope = dir.join("scope");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&scope).unwrap();
+        // Non-executable placeholder binaries trigger a real spawn failure on Windows.
+        std::fs::write(bin.join("Everything.exe"), b"not-a-pe-binary").unwrap();
+        std::fs::write(bin.join("es.exe"), b"not-a-pe-binary").unwrap();
+
+        let logs = Arc::new(Audit::runtime(dir.join("server.log")));
+        let everything = Everything::new(bin, state_dir, false).unwrap();
+        everything.attach_runtime_logs(logs.clone());
+
+        let cancel = AtomicBool::new(false);
+        assert!(
+            everything
+                .query(&[scope.clone()], &[scope.clone()], "demo", &cancel)
+                .is_none()
+        );
+        // Second immediate call hits the duplicate cooldown and must not spam server.log.
+        assert!(
+            everything
+                .query(&[scope.clone()], &[scope], "demo", &cancel)
+                .is_none()
+        );
+
+        let batch = logs.recent(None, 20);
+        assert_eq!(batch.entries.len(), 1);
+        let obj: serde_json::Value = serde_json::from_str(&batch.entries[0].text).unwrap();
+        assert_eq!(obj["category"], "index");
+        assert_eq!(obj["level"], "warning");
+        let msg = obj["message"].as_str().unwrap();
+        assert!(
+            msg.contains("托管 Everything 启动失败"),
+            "unexpected: {msg}"
+        );
+        assert!(
+            !msg.contains("muse-everything-diag"),
+            "must not leak host path: {msg}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn format_io_error(err: &Error) -> String {
+    match err.raw_os_error() {
+        Some(code) => format!("{:?} (os={code})", err.kind()),
+        None => format!("{:?}", err.kind()),
     }
 }

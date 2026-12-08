@@ -3,16 +3,20 @@ use crate::{
     Services,
     profile::Language,
     tunnel::{Health, TunnelStatus},
+    updater::UpdaterRuntime,
 };
+use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
 struct TrayItems {
     toggle: MenuItem<tauri::Wry>,
     status: MenuItem<tauri::Wry>,
+    update: MenuItem<tauri::Wry>,
     show: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
     end_desktop: Option<MenuItem<tauri::Wry>>,
+    has_update_item: Mutex<bool>,
 }
 pub(crate) fn end_desktop_session(state: &crate::service::ServiceController) {
     if let Some(session) = state.computer_use.local_state() {
@@ -22,6 +26,7 @@ pub(crate) fn end_desktop_session(state: &crate::service::ServiceController) {
 
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
@@ -36,9 +41,11 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     app.manage(TrayItems {
         toggle,
         status,
+        update,
         show,
         quit,
         end_desktop,
+        has_update_item: Mutex::new(false),
     });
     TrayIconBuilder::with_id("main")
         .icon(tauri::include_image!("icons/32x32.png"))
@@ -46,6 +53,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main(app),
+            "update" => crate::updater::open_update_prompt(app),
             "quit" => app.exit(0),
             "end-desktop" => {
                 let state = app.state::<Services>();
@@ -73,7 +81,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    refresh(app);
+    refresh_inner(app);
     Ok(())
 }
 pub fn spawn_status_watcher(app: AppHandle, mut rx: tokio::sync::watch::Receiver<TunnelStatus>) {
@@ -84,21 +92,57 @@ pub fn spawn_status_watcher(app: AppHandle, mut rx: tokio::sync::watch::Receiver
     });
 }
 pub fn refresh(app: &AppHandle) {
-    let state = app.state::<Services>();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        refresh_inner(&handle);
+    });
+}
+fn update_menu_label(language: Language, version: &str) -> String {
+    crate::profile::msgf_for(
+        language,
+        "发现新版本 v{}",
+        "New version v{}",
+        "新しいバージョン v{}",
+        "새 버전 v{}",
+        &[&version],
+    )
+}
+fn refresh_inner(app: &AppHandle) {
+    let Some(state) = app.try_state::<Services>() else {
+        return;
+    };
     let language = state.desktop_state().language;
     let status = state.status();
     let health = health_label(&status.health, language);
+    let available_version = app
+        .try_state::<UpdaterRuntime>()
+        .and_then(|runtime| runtime.available_version());
     if let Some(tray) = app.tray_by_id("main") {
         let mut tooltip = format!("{} · {health}", language.product_name());
+        if let Some(version) = available_version.as_deref() {
+            tooltip.push('\n');
+            tooltip.push_str(&update_menu_label(language, version));
+        }
         let pending = state.pending_approval_count();
         if pending > 0 {
             tooltip.push('\n');
-            tooltip.push_str(&match language {
-                Language::Chinese => format!("待审批命令：{pending} 条"),
-                Language::English => format!("Pending approvals: {pending}"),
-                Language::Japanese => format!("承認待ちコマンド：{pending} 件"),
-                Language::Korean => format!("승인 대기 명령: {pending}건"),
-            });
+            tooltip.push_str(&crate::profile::msgf_for(
+                language,
+                "待审批命令：{} 条",
+                "Pending approvals: {}",
+                "承認待ちコマンド：{} 件",
+                "승인 대기 명령: {}건",
+                &[&pending],
+            ));
+        }
+        if state.has_pending_connection_switch() {
+            tooltip.push('\n');
+            tooltip.push_str(language.text(
+                "待确认连接方式切换：1 条",
+                "Pending connection switch confirmation",
+                "接続方式の切り替え確認待ち：1 件",
+                "연결 방식 전환 확인 대기: 1건",
+            ));
         }
         let (grant_count, has_full) = state.active_timed_grant_summary();
         if grant_count > 0 {
@@ -125,13 +169,20 @@ pub fn refresh(app: &AppHandle) {
         }
         let _ = tray.set_tooltip(Some(tooltip));
     }
-    let items = app.state::<TrayItems>();
-    let _ = items.status.set_text(match language {
-        Language::English => format!("Status: {health}"),
-        Language::Japanese => format!("ステータス：{health}"),
-        Language::Korean => format!("상태: {health}"),
-        Language::Chinese => format!("状态：{health}"),
-    });
+    let Some(items) = app.try_state::<TrayItems>() else {
+        return;
+    };
+    let _ = items.status.set_text(crate::profile::msgf_for(
+        language,
+        "状态：{}",
+        "Status: {}",
+        "ステータス：{}",
+        "상태: {}",
+        &[&health],
+    ));
+    if let Some(version) = available_version.as_deref() {
+        let _ = items.update.set_text(update_menu_label(language, version));
+    }
     let _ = items.toggle.set_text(if status.enabled {
         language.text(
             "暂停连接",
@@ -164,6 +215,35 @@ pub fn refresh(app: &AppHandle) {
     let _ = items
         .quit
         .set_text(language.text("退出", "Quit", "終了", "종료"));
+    let should_show_update = available_version.is_some();
+    if let Ok(mut has_update) = items.has_update_item.lock()
+        && *has_update != should_show_update
+        && let Some(tray) = app.tray_by_id("main")
+        && let Ok(sep) = PredefinedMenuItem::separator(app)
+    {
+        let menu = if should_show_update {
+            Menu::with_items(
+                app,
+                &[
+                    &items.status,
+                    &items.update,
+                    &items.toggle,
+                    &items.show,
+                    &sep,
+                    &items.quit,
+                ],
+            )
+        } else {
+            Menu::with_items(
+                app,
+                &[&items.status, &items.toggle, &items.show, &sep, &items.quit],
+            )
+        };
+        if let Ok(menu) = menu {
+            let _ = tray.set_menu(Some(menu));
+            *has_update = should_show_update;
+        }
+    }
 }
 
 fn health_label(health: &Health, language: Language) -> &'static str {
@@ -200,15 +280,29 @@ pub fn show_main(app: &AppHandle) {
             return;
         }
         if let Err(error) = open_main(&handle) {
-            state
-                .logs
-                .runtime_entry("error", &format!("无法打开主窗口：{error}"));
+            state.logs.runtime_entry(
+                "error",
+                &crate::profile::msgf(
+                    "无法打开主窗口：{}",
+                    "Could not open the main window: {}",
+                    "メインウィンドウを開けませんでした: {}",
+                    "메인 창을 열지 못했습니다: {}",
+                    &[&error],
+                ),
+            );
         }
     }) && let Some(state) = app.try_state::<Services>()
     {
-        state
-            .logs
-            .runtime_entry("error", &format!("无法调度主窗口：{error}"));
+        state.logs.runtime_entry(
+            "error",
+            &crate::profile::msgf(
+                "无法调度主窗口：{}",
+                "Could not schedule the main window: {}",
+                "メインウィンドウをスケジュールできませんでした: {}",
+                "메인 창을 예약하지 못했습니다: {}",
+                &[&error],
+            ),
+        );
     }
 }
 

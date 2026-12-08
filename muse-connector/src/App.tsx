@@ -1,6 +1,6 @@
 import { useLanguage } from "@/lib/i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { AlertTriangle, Play, Pause, X } from "lucide-react";
+import { AlertTriangle, ExternalLink, Play, Pause, X } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { ConfirmAction, Notice, type Confirmation } from "@/components/feedback";
 import ApprovalDialog from "@/components/approval-dialog";
 import ComputerUseSession from "@/components/computer-use-session";
+import ConnectionSwitchDialog from "@/components/connection-switch-dialog";
 import ChangelogDialog from "@/components/changelog-dialog";
 import UpdateNotice from "@/components/update-notice";
 import { useBridge, type BridgeModel, type TunnelStatus } from "@/lib/use-bridge";
@@ -65,7 +66,8 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [changelogModal, setChangelogModal] = useState<"all" | "release" | null>(null);
   const [bannerNow, setBannerNow] = useState(() => Date.now());
-  const updater = useUpdater(s, bridge.windowVisible);
+  const openUpdatePromptRef = useRef<() => void>(() => {});
+  const updater = useUpdater(s, bridge.windowVisible, () => openUpdatePromptRef.current());
   const activeTimedGrants = s?.timed_grants ?? [];
   useEffect(() => {
     if (activeTimedGrants.length === 0) return;
@@ -168,6 +170,12 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     setPage(next);
     setFocusRequest(target ? { page: next, target } : null);
   };
+  openUpdatePromptRef.current = () => {
+    selectPage("about");
+    if (updater.phase !== "downloading" && updater.phase !== "verifying" && updater.phase !== "installing") {
+      setChangelogModal("release");
+    }
+  };
   const navigate = (next: string, target?: string) => {
     if (next === page) {
       if (target) setFocusRequest({ page, target });
@@ -250,7 +258,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${pad(h)}:${pad(m)}:${pad(sec)}`;
   };
-  return <TooltipProvider><main className="flex h-dvh flex-col" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
+  return <TooltipProvider><main className="flex h-full flex-col overflow-hidden" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
     {leadTimedGrant ? (
       <div
         role="alert"
@@ -291,15 +299,17 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     ) : null}
     <header className="app-shell app-header flex shrink-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("Muse连接器")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : `v${s.version}`}</Badge> : null}</div>
+        <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("MuseLink")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : `v${s.version}`}</Badge> : null}</div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1" role="status" aria-atomic="true"><StatusBadge tone={presentation.tone} pending={presentation.pending}>{presentation.label}</StatusBadge>{connectionDirty ? <span className="text-caption text-muted-foreground">{t("连接草稿未应用")}</span> : null}</div>
       </div>
       {showConnectionControl ? <Button disabled={!s || transitional || (paused && (!!s.setup_error || !!busy || (s.profile === "production" && !providerToolAvailable(s))))} onClick={() => void toggleConnection()}>
         {transitional ? <Spinner data-icon="inline-start" aria-hidden="true" role="presentation" /> : paused ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}{transitional ? stopping ? t("正在暂停…") : t("正在开启…") : paused ? t("开启连接") : t("暂停连接")}
       </Button> : null}
     </header>
-    {s?.computer_use_supported && <ComputerUseSession approvalBlocked={!!s.pending_approvals.length} />}
-    <Tabs value={page} onValueChange={navigate} className="min-h-0 flex-1 gap-0">
+    {s?.computer_use_supported && (
+      <ComputerUseSession approvalBlocked={s.pending_approvals.length > 0 || !!s.pending_connection_switch} />
+    )}
+    <Tabs value={page} onValueChange={navigate} className="min-h-0 flex-1 gap-0 overflow-hidden">
       <nav className="app-shell app-navigation shrink-0" aria-label={t("主导航")}><TabsList className="grid h-10 w-full grid-cols-6">{pages.map(([value, label]) => {
         const showUpdateDot = value === "about" && updater.hasUpdate;
         const tabTitle = showUpdateDot && updater.result?.version
@@ -316,7 +326,17 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
         <div className="app-shell app-page flex flex-col gap-4">
           {error && !confirmation && !(needsAttention && error === s?.status.note) ? <Notice title={t("操作未完成")} error><p>{diagnostic(error)}</p><Button variant="ghost" size="sm" onClick={() => bridge.setError(null)}><X data-icon="inline-start" />{t("收起提示")}</Button></Notice> : null}
           {s?.setup_error && !s.fresh_setup ? <Notice title={t("配置需要修复")} tone="warning">{diagnostic(s.setup_error)}</Notice> : null}
-          {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</Notice> : null}
+          {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" && !s.status.api_up ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>
+            <p>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</p>
+            {s.status.note.includes("HTTPS Certificates") ? (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void bridge.run(t("正在打开 Tailscale DNS 设置"), "open_tool_setup", { tool: "tailscale_dns" })}>
+                  <ExternalLink data-icon="inline-start" />
+                  {t("打开 Tailscale DNS 设置")}
+                </Button>
+              </div>
+            ) : null}
+          </Notice> : null}
           {s?.log_errors?.length ? <Notice title={t("日志未能完整保存")} error>{s.log_errors.map(diagnostic).join(" · ")}</Notice> : null}
           {s ? <>
             <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} guideCanContinue={guideCanContinue} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onOpenRemoteApproval={() => navigate("roots", "exec-and-remote-approval")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>
@@ -365,6 +385,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
       else document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
     }} />
     <ApprovalDialog bridge={bridge} />
+    <ConnectionSwitchDialog bridge={bridge} />
   </main><Toaster theme="dark" richColors={false} containerAriaLabel={t("通知")}
     position={guideVisible ? "top-left" : "bottom-right"}
     toastOptions={{ className: guideVisible ? "setup-guide-toast" : undefined, closeButtonAriaLabel: t("关闭") }} closeButton /></TooltipProvider>;

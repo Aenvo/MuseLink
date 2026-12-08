@@ -263,6 +263,11 @@ fn record_audit(
         token_id: None,
         token_name: None,
         actor,
+        error: if code >= 400 {
+            Some(format!("http_{code}"))
+        } else {
+            None
+        },
     });
 }
 
@@ -1056,7 +1061,15 @@ async fn api_disable_token(
                 if changed.is_some()
                     && let Some(exec) = state.exec()
                 {
-                    exec.abort_token(&token_id, "Muse 专用令牌已被远程紧急停用");
+                    exec.abort_token(
+                        &token_id,
+                        &crate::profile::msg(
+                            "Muse 专用令牌已被远程紧急停用",
+                            "The Muse token was emergency-disabled remotely",
+                            "Muse 専用トークンがリモートから緊急無効化されました",
+                            "Muse 전용 토큰이 원격으로 긴급 비활성화되었습니다",
+                        ),
+                    );
                 }
                 changed.is_some()
             })
