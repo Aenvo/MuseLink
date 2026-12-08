@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink</h1>
 
 <p align="center">
-  让 Muse 跨网络远程连接你的多台 Windows、Linux 与 macOS 电脑：按暴露面选择 Tailnet 内网或加密公网入口，按设备精准点名、支持多 Muse 独立分权与树形目录限制，在内核句柄校验下安全检索与读写授权文件，并按需在 Windows 写受限沙箱、带外隔离的跨设备远程审批台（独立 PIN）与分档限时免审批下安全执行项目命令。
+  让 Muse 跨网络远程安全连接你的多台 Windows、Linux 与 macOS 电脑：按暴露面任选 Tailnet 内网或加密公网 HTTPS 入口，支持多设备按名精准点名、多 Muse 独立令牌与树形目录分权、内核句柄校验防逃逸读写与高速索引，并内置三端原生写受限命令沙箱（Windows 专属 SID / Linux <code>bubblewrap</code> + Landlock / macOS Seatbelt）、带外零信任跨设备远程审批台（独立 PIN）与仅存内存的分档限时免审批。
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 - **多设备按名调度**：同时部署在家用台式机、办公笔记本、Mac 与 Linux 主机上；每台设备独立命名、独立连接器，在 Muse 中按设备名精准点名不串台，支持在线改名与回执同步。
 - **多 Muse 独立令牌与树形分权**：单台电脑可为多个 Muse 分别签发独立专用令牌（磁盘仅保存 SHA-256 哈希），按令牌独立限定操作开关与树形子目录范围，支持单令牌启停/轮换/撤销与 Muse 名称自动同步，日志与审批弹窗清晰标注来源与 Muse 备注。
 - **细粒度授权与高速传输**：支持指定文件夹或本机固定磁盘授权，默认保护凭证与敏感系统路径，经内核句柄校验防逃逸，支持快速索引搜索、大文件分片与原生二进制直传。
-- **沙箱命令、跨设备远程审批与带外零信任隔离（Windows）**：默认关闭；按需开启后可在每工作区独立 SID 的写受限沙箱内运行项目命令，并可开启完全带外隔离的跨设备独立审批台（`/approval`，默认 404），在手机或另一台电脑浏览器实时审批、设置独立高风险确认密码（PIN）、按需开启仅存内存的分档限时免审批，或 L1 一键紧急停用令牌——Muse 令牌与审批凭证严格单向隔离，即使 AI 遭遇 Prompt Injection 也无法自批或扩大授权目录。
+- **沙箱命令、跨设备远程审批与带外零信任隔离（Windows / Linux / macOS）**：默认关闭；按需开启后可在写受限沙箱（Windows 独立工作区 SID，Linux 优先 `bubblewrap` 隔离并自动回退内核 Landlock LSM，macOS 内置 Seatbelt / `sandbox-exec`）内运行项目命令，并可开启完全带外隔离的跨设备独立审批台（`/approval`，默认 404），在手机或另一台电脑浏览器实时审批、设置独立高风险确认密码（PIN）、按需开启仅存内存的分档限时免审批，或 L1 一键紧急停用令牌——Muse 令牌与审批凭证严格单向隔离，即使 AI 遭遇 Prompt Injection 也无法自批或扩大授权目录。
 
 ## 界面预览
 
@@ -85,7 +85,7 @@
   </tr>
 </table>
 
-以上全部截图均来自 MuseLink `v0.5.0` 界面，所用设备名、目录、地址、令牌与访问统计均为虚拟演示数据，不含任何真实环境信息。
+以上全部截图均来自 MuseLink `v0.6.0` 界面，所用设备名、目录、地址、令牌与访问统计均为虚拟演示数据，不含任何真实环境信息。
 
 ## 功能概览
 
@@ -95,7 +95,7 @@
 | 多设备协同 | 同时接入多台 Windows / Linux / macOS 电脑；每台设备拥有独立名称、连接器与专用令牌，在 Muse 中按设备名精准点名不串台，支持在线改名与回执自动同步。 |
 | 文件授权 | 选择指定文件夹及其子目录，或从本机固定磁盘中选择授权范围，默认保护凭证与敏感系统路径。 |
 | 远程文件工具 | 让 Muse 快速按文件名检索、列出目录、读取与写入文件及建目录，支持大文件分片读取与 `raw=1` 原生二进制直传。 |
-| 受控命令执行 | 默认关闭；按需开启后，让 Muse 远程在授权项目子目录内运行开发工具与受控 PowerShell/cmd，运行于每工作区独立 SID 的 Windows 写受限沙箱与三档审批体系下，并可选开启跨设备远程审批台与分档限时免审批。 |
+| 受控命令执行 | 默认关闭；按需开启后，让 Muse 远程在授权项目子目录内运行开发工具与受控 Shell（Windows 支持 PowerShell/cmd，Linux 支持 sh/bash，macOS 支持 zsh/bash/sh），运行于 Windows / Linux / macOS 写受限沙箱与三档审批体系下，并可选开启跨设备远程审批台与分档限时免审批。 |
 | 专用凭证 | 在「连接」为多个 Muse 分别创建独立专用令牌（仅落盘 SHA-256 哈希，明文一次性展示）、独立设定操作与目录子集、动态复制接入说明，支持单令牌启停/轮换/撤销与 Muse 名称自动同步，日志自动脱敏并标注调用来源。 |
 | 桌面管理 | 默认按「全部类型」合并展示访问与运行日志，支持按时间、结果、类型（全部类型 / 文件操作 / 命令执行 / 审批记录 / 访问日志 / 运行日志）与关键词检索并默认折叠连续健康探测，在「设置 → 数据」查看占用、清除/导出（JSONL/CSV）日志与管理本机索引；支持后台静默检查更新、Windows / macOS / Linux 三端原生桌面新版本通知（设置可开关）、托盘菜单新版本直达入口与同步更新日志弹窗，支持开机静默自启、关闭时最小化到托盘、退出自动回收全部托管子进程，支持简体中文 / English / 日本語 / 한국어。 |
 
@@ -139,12 +139,12 @@
 ## 权限与连接边界
 
 - **文件与敏感路径保护**：Muse 的操作受已保存的授权范围和当前系统账户权限约束。目录选择按文件系统目录对象去重，大小写敏感卷上同名异大小写的目录可分别授权。默认排除凭证私钥目录、含令牌配置与浏览器凭证库（如 `~/.muse-bridge`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube`、`~/.azure`、gcloud、`~/.npmrc`、`~/.pypirc`、macOS `~/Library/Keychains` 及 Chrome / Edge / Firefox 凭证容器），并对系统目录、启动项、Shell Profile、`.gitconfig` 与程序自身目录（含 macOS `.app` 包）启用默认写保护；文件读取与原子写入通过已校验的内核句柄完成。
-- **每工作区独立写受限沙箱**：命令执行仅支持 Windows 且默认关闭，需在「文件权限」开启并至少授权一个可读写的项目范围后才会向 Muse 公布命令工具（开启后请重新复制接入说明发给 Muse）。命令默认运行在 Windows 写受限沙箱（`CreateRestrictedToken(WRITE_RESTRICTED)` + `JobObject` 内存/进程数硬限制；执行超时由运行时轮询强制，并非 JobObject 的时间限制）中，按工作区路径派生独立 SID，写入范围限于当次指定的具体项目子目录与单任务隔离临时目录（禁止直接对盘符根目录执行，不同项目与父子目录之间互不可写）；但需注意，受限令牌同时包含 `Everyone`（S-1-1-0）与 `RESTRICTED`（S-1-5-12）SID，凡对这些 SID 开放写权限的位置（例如对 `Everyone` 可写的共享文件夹或自定义目录）同样可写。沙箱仅限制写入、不隔离读取，读取以当前执行用户的权限进行；同时剥离内部与凭证类环境变量、失败即拒（绝不静默降级无沙箱）。
+- **每工作区独立写受限沙箱**：命令执行支持 Windows、Linux 与 macOS 且默认关闭，需在「文件权限」开启并至少授权一个可读写的项目范围后才会向 Muse 公布命令工具（开启后请重新复制接入说明发给 Muse）。Windows 采用 `CreateRestrictedToken(WRITE_RESTRICTED)` + 每工作区 SHA-256 派生 SID + `JobObject` 硬限制，锁定工作区内 `.git/hooks` 与 `.git/config` 不可写并在运行期间以不可继承守卫句柄阻止重命名/删除 `.git` 及 hooks（注意受限令牌仍含 `Everyone`/`RESTRICTED` SID，对二者可写的位置同样可写）；Linux 优先采用 `bubblewrap`（只读根文件系统、仅工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁死 `.git/hooks` 只读并遮蔽 `~/.muse-bridge` / `~/.ssh` 等敏感目录），在未装 `bwrap` 或非特权 userns 受限时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13）；macOS 基于系统内置 `/usr/bin/sandbox-exec`（Seatbelt）动态生成写受限配置（默认拒绝全盘写入、仅放行当前工作区与单任务临时目录、锁死 `.git/hooks` 不可写并禁止重命名/删除 `.git` 目录、拦截 `LaunchAgents`/`LaunchDaemons` 写入，并遮蔽 `~/.muse-bridge`、`~/.ssh`、`~/Library/Keychains` 等敏感目录）；Linux 与 macOS 均配合独立进程组（`setsid`/`killpg`）清理整棵子进程树；所有平台均禁止直接对盘符或 `/` 根目录执行、剥离内部与凭证类环境变量、沙箱不可用时严格失败收口（绝不静默降级无沙箱）。
 - **三档风险分流、跨设备远程审批与限时免审批**：
   - **自动放行**：项目内常见只读与标准开发构建/测试命令（如 `git status`/`diff`/`log`、`cargo test`/`check`、`pnpm build`、`pytest` 等），快速命令在短等待内直接返回 HTTP 200 与完整输出；纯只读直调命令不触碰工作区写权限。
-  - **项目会话免打扰与只读系统诊断**：首次在某项目目录内使用 `powershell`/`cmd`、纯只读系统诊断（如 `sc query`/`qc`、`reg query`、`wevtutil qe`/`gl`/`el`、`driverquery`、`systeminfo`）、安装/变更依赖或 `git push` 时，自动唤醒本机审批窗（或推送至已配对的远程审批台；桌面端与网页端统一 3 分钟 / 180 秒未确认自动拒绝），支持通过 `GET /agent/v1/exec/<job_id>?wait_ms=20000` 长轮询实时感知结果，可选择「仅允许这一次」或「本次会话允许该项目」（4 小时有效、按目录严格隔离，可在「文件权限 → 收回会话授权」一键撤销）。
-  - **强制单次确认**：触碰敏感目录、命令含跨目录路径（`..`）、强制推送、递归/强制删除、系统修改工具、混淆脚本、远程下载即执行（download cradle）或显式请求 `unsandboxed` 时，始终要求单次确认，不提供会话免打扰。
-  - **跨设备远程审批控制台与带外零信任隔离（`/approval`，默认关闭）**：可在 Windows「文件权限」按需开启（关闭时全部 `/approval/*` 返回 404）。其安全设计遵循「带外凭证隔离 + 最小权限」原则：
+  - **项目会话免打扰与只读系统诊断**：首次在某项目目录内使用受控 Shell（Windows `powershell`/`cmd`，Linux `sh`/`bash`，macOS `zsh`/`bash`/`sh`）、纯只读系统诊断（如 Windows `sc query`/`reg query`/`wevtutil qe`、Linux `systemctl status`/`journalctl`、macOS `launchctl list`/`sw_vers`）、安装/变更依赖或 `git push` 时，自动唤醒本机审批窗（或推送至已配对的远程审批台；桌面端与网页端统一 3 分钟 / 180 秒未确认自动拒绝），支持通过 `GET /agent/v1/exec/<job_id>?wait_ms=20000` 长轮询实时感知结果，可选择「仅允许这一次」或「本次会话允许该项目」（4 小时有效、按目录严格隔离，可在「文件权限 → 收回会话授权」一键撤销）。
+  - **强制单次确认**：触碰敏感目录（含 `.git/hooks`、`~/.ssh`、`~/.muse-bridge`、`~/Library/Keychains`、`LaunchAgents` 等）、命令含跨目录路径（`..`）、强制推送、递归/强制删除、系统修改与提权工具（如 `sudo`/`systemctl restart`/`launchctl unload`/`security`/`osascript`）、混淆脚本、远程下载即执行（download cradle）或显式请求 `unsandboxed` 时，始终要求单次确认，不提供会话免打扰。
+  - **跨设备远程审批控制台与带外零信任隔离（`/approval`，默认关闭）**：可在 Windows / Linux / macOS「文件权限」按需开启（关闭时全部 `/approval/*` 返回 404）。其安全设计遵循「带外凭证隔离 + 最小权限」原则：
     - **双向凭证隔离**：`/approval/*` 强制拒绝任何携带 `Authorization` 头的请求，Muse 持有的 `mfa_` 专用令牌**绝对无法访问审批台、自批命令或开启免审批**；反之，审批端浏览器仅使用独立 `HttpOnly; SameSite=Strict`（HTTPS 下附加 `Secure`）会话 Cookie（`mas_`），无法调用任何 `/agent/v1/*` 文件或命令接口。
     - **防爆破、防 CSRF / XSS / 点击劫持**：通过本机生成的 3 分钟高熵一次性内存配对码绑定浏览器（用后即焚、带失败限流锁定）；全部写请求强制校验 `X-MuseLink-CSRF` 自定义头与 `Sec-Fetch-Site` / `Origin` 同源核对，并附加严格 CSP、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff` 与 `Cache-Control: no-store`；磁盘文件 `remote-approval.json` 仅存加盐哈希及 100,000 次迭代独立确认密码（PIN）哈希，纳入敏感路径保护（AI 不可读）并对审计日志中的 `mas_` 自动脱敏。
     - **L1 只收不扩边界与推荐组合**：**官方推荐组合为「Tailscale Serve（仅 Tailnet 内网）+ 独立高风险确认密码（PIN）」**；若使用公网隧道（Funnel / Cloudflare），`/approval` 配对页公网可达，务必开启独立高风险确认密码（连接页与远程审批设置页也会主动提示）。远程审批台支持「远程优先 / 仅远程 / 双端提醒」路由（远程优先在主窗口隐藏时不抢本机焦点、无远程在线时回退本机弹窗；仅远程不回退本机弹窗）、高风险确认密码（批准高风险/非沙箱命令或远程开启完全放行时必验 PIN，拒绝与紧急停用免 PIN 秒生效）以及 L1 紧急停用单个 Muse 令牌，**严禁远程新增或扩大本机 `AccessPolicy` 授权目录**。
@@ -197,7 +197,7 @@ pnpm -C muse-connector tauri build --no-bundle
 
 **配置：** 在 Linux 上安装 Tailscale 后，需执行一次 `sudo tailscale set --operator=$USER`，否则应用无法配置 Funnel（serve 配置会被拒绝）。
 
-**限制：** 沙箱命令执行（`exec`）目前仅支持 Windows；在 Linux 上保持关闭并以失败收口。
+**沙箱命令执行：** Linux 已支持受控命令执行与跨设备远程审批（默认关闭）。推荐安装 `bubblewrap`（`sudo apt install bubblewrap`）以启用完整的只读根挂载、PID 隔离、`.git/hooks` 锁定与敏感目录遮蔽；若系统未安装 `bubblewrap` 或用户命名空间受限，将自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13）；两者均不可用时严格拒绝执行。
 
 ### macOS
 
@@ -214,7 +214,9 @@ pnpm -C muse-connector tauri build --bundles app --config '{"bundle":{"createUpd
 
 **配置：** 从官网或 Mac App Store 安装 Tailscale 应用并登录即可；应用会自动发现应用包内的命令行工具（`/Applications/Tailscale.app/Contents/MacOS/Tailscale`），Homebrew 安装的 `tailscale` / `cloudflared`（`/opt/homebrew/bin`）同样会被发现。使用「管理本机磁盘（整机授权）」访问桌面、文稿或下载等受保护目录时，请在系统弹窗中点击允许，或在「系统设置 → 隐私与安全性」为 `MuseLink` 授予对应权限或「完全磁盘访问权限」。
 
-**限制：** 沙箱命令执行（`exec`）目前仅支持 Windows；在 macOS 上保持关闭并以失败收口。macOS 预构建包目前未签名、未公证，从浏览器下载后首次打开会被 Gatekeeper 拦截（请按上方「下载与安装」中的两步指引放行），也可直接按本节步骤本地从源码构建。
+**沙箱命令执行：** macOS 已支持受控命令执行与跨设备远程审批（默认关闭），内置基于系统 `/usr/bin/sandbox-exec`（Seatbelt）的写受限沙箱（无需额外依赖），自动限制写入范围在授权工作区与单任务临时目录内、锁死 `.git/hooks` 并遮蔽 `~/.muse-bridge` / `~/.ssh` / `~/Library/Keychains` 等敏感目录；从访达或 Dock 启动时也会自动补全 Homebrew（`/opt/homebrew/bin`）、`/usr/local/bin`、`~/.cargo/bin` 等常见开发工具路径。
+
+**提示：** macOS 预构建包目前未签名、未公证，从浏览器下载后首次打开会被 Gatekeeper 拦截（请按上方「下载与安装」中的两步指引放行），也可直接按本节步骤本地从源码构建。
 
 ## 社区
 

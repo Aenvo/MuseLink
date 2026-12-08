@@ -21,6 +21,9 @@ const riskTagLabels = {
   unsandboxed: "跳出写受限沙箱",
   shell_powershell: "PowerShell 脚本",
   shell_cmd: "cmd 命令行",
+  shell_sh: "sh 脚本",
+  shell_bash: "Bash 脚本",
+  shell_zsh: "Zsh 脚本",
   system_diag_readonly: "只读系统诊断",
   system_admin_tool: "系统管理工具",
   obfuscated_command: "疑似编码或混淆命令",
@@ -42,6 +45,9 @@ type RiskTagKey = keyof typeof riskTagLabels;
 function modeLabel(mode: ApprovalView["mode"]) {
   if (mode === "powershell") return "PowerShell";
   if (mode === "cmd") return "cmd";
+  if (mode === "sh") return "sh";
+  if (mode === "bash") return "Bash";
+  if (mode === "zsh") return "Zsh";
   return "直调程序";
 }
 

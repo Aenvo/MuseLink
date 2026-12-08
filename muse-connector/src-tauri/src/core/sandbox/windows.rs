@@ -2,7 +2,7 @@
 //! 沙箱初始化失败直接返回错误，绝不静默降级为无隔离裸跑。
 #![cfg(windows)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -21,13 +21,13 @@ use windows_sys::Win32::Foundation::{
     SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, SetEntriesInAclW, TRUSTEE_IS_SID,
-    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, SetEntriesInAclW,
+    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CreateRestrictedToken,
-    DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetAclInformation,
-    GetKernelObjectSecurity, GetSecurityDescriptorDacl, GetTokenInformation,
+    ACCESS_ALLOWED_ACE, ACCESS_DENIED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetAce,
+    GetAclInformation, GetKernelObjectSecurity, GetSecurityDescriptorDacl, GetTokenInformation,
     InitializeSecurityDescriptor, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
     SECURITY_DESCRIPTOR, SID_AND_ATTRIBUTES, SetKernelObjectSecurity, SetSecurityDescriptorDacl,
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
@@ -35,10 +35,11 @@ use windows_sys::Win32::Security::{
     WRITE_RESTRICTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    CreateFileW, DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FILE_WRITE_EA, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -47,7 +48,9 @@ use windows_sys::Win32::System::Threading::{
     ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
-use super::job::{ChildJob, JobLimits};
+use super::super::exec_policy::ExecMode;
+use super::super::job::ChildJob;
+use super::{ExecCommand, ExecSpec, JobLimits, clean_env_pairs};
 
 /// MuseLink 专用合成限制 SID 域前缀：每个工作目录通过 SHA-256 派生唯一 SID，
 /// 彻底隔离不同项目与父子目录之间的写权限（即便父目录或兄弟项目曾运行过沙箱命令也互不可写）。
@@ -63,10 +66,20 @@ const SUB_CONTAINERS_AND_OBJECTS_INHERIT_FLAG: u32 =
     OBJECT_INHERIT_ACE_FLAG | CONTAINER_INHERIT_ACE_FLAG;
 const SANDBOX_WRITE_MASK: u32 =
     FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE | FILE_DELETE_CHILD;
+/// 针对 `.git/hooks`（及其中既有文件）与 `.git/config` 拒绝沙箱专属合成 SID 的写入、删除、改权与重命名
+/// （不误伤 `READ_CONTROL` / `SYNCHRONIZE`），对普通用户进程零副作用。
+const SANDBOX_HOOKS_DENY_MASK: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | DELETE
+    | FILE_DELETE_CHILD
+    | WRITE_DAC
+    | WRITE_OWNER;
+const MAX_GIT_GUARD_HANDLES: usize = 64;
 
 const DEFAULT_EXEC_MEMORY_MIN_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const DEFAULT_EXEC_MEMORY_MAX_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 256;
 const SEM_FAILCRITICALERRORS: u32 = 0x0001;
 const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
@@ -132,14 +145,18 @@ pub(crate) struct SpawnConfig {
     pub(crate) limits: JobLimits,
 }
 
-pub(crate) struct SpawnedProcess {
+pub(crate) struct WindowsProcess {
     process: OwnedHandle,
     job: ChildJob,
     pub(crate) stdout: Option<File>,
     pub(crate) stderr: Option<File>,
+    /// 沙箱子进程存活期间持有的不可继承只读共享锁（不含 `FILE_SHARE_DELETE`），
+    /// 在内核层阻止子进程重命名/删除 `.git`、`.git/hooks`、`config` 及既有 hook 文件；
+    /// 子进程结束并释放 `WindowsProcess` 时自动关闭，对宿主机零残留。
+    _git_guard_handles: Vec<OwnedHandle>,
 }
 
-impl SpawnedProcess {
+impl WindowsProcess {
     pub(crate) fn take_pipes(&mut self) -> Option<(File, File)> {
         Some((self.stdout.take()?, self.stderr.take()?))
     }
@@ -302,24 +319,116 @@ impl Drop for LocalSid {
     }
 }
 
+pub(crate) fn spawn_exec(
+    spec: &ExecSpec,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<(WindowsProcess, String)> {
+    let (application, command_line, display_cmd) = match &spec.command {
+        ExecCommand::Direct { program, args } => {
+            let (resolved_exe, is_batch) = resolve_program(program).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("program not found in PATH: {program}"),
+                )
+            })?;
+            if is_batch {
+                // 对 .cmd/.bat（如 pnpm.cmd/npm.cmd）拒绝危险 cmd 元字符，防止参数逃逸为多条命令
+                for arg in args {
+                    if arg
+                        .chars()
+                        .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '!'))
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "batch tool argument contains shell metacharacters; use powershell or cmd mode",
+                        ));
+                    }
+                }
+                let cmd_exe = system_executable(r"System32\cmd.exe")
+                    .map_err(|e| io::Error::new(e.kind(), format!("cmd.exe unavailable: {e}")))?;
+                let inner = build_windows_cmdline(&strip_verbatim(&resolved_exe), args);
+                let line = format!(
+                    "{} /d /s /c \"{}\"",
+                    quote_windows_arg(&strip_verbatim(&cmd_exe)),
+                    inner
+                );
+                (cmd_exe, line, format!("{program} {}", args.join(" ")))
+            } else {
+                let line = build_windows_cmdline(&strip_verbatim(&resolved_exe), args);
+                (resolved_exe, line, format!("{program} {}", args.join(" ")))
+            }
+        }
+        ExecCommand::Shell { mode, script } => match mode {
+            ExecMode::Powershell => {
+                let ps_exe = system_executable(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+                    .map_err(|e| {
+                    io::Error::new(e.kind(), format!("powershell.exe unavailable: {e}"))
+                })?;
+                let line = build_windows_cmdline(
+                    &strip_verbatim(&ps_exe),
+                    &[
+                        "-NoProfile".into(),
+                        "-NonInteractive".into(),
+                        "-ExecutionPolicy".into(),
+                        "Bypass".into(),
+                        "-Command".into(),
+                        script.clone(),
+                    ],
+                );
+                (ps_exe, line, format!("powershell: {script}"))
+            }
+            ExecMode::Cmd => {
+                let cmd_exe = system_executable(r"System32\cmd.exe")
+                    .map_err(|e| io::Error::new(e.kind(), format!("cmd.exe unavailable: {e}")))?;
+                let line = format!(
+                    "{} /d /s /c \"{}\"",
+                    quote_windows_arg(&strip_verbatim(&cmd_exe)),
+                    script
+                );
+                (cmd_exe, line, format!("cmd: {script}"))
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "unsupported shell mode on Windows",
+                ));
+            }
+        },
+    };
+
+    let proc = spawn(
+        &SpawnConfig {
+            application,
+            command_line,
+            cwd: spec.cwd.clone(),
+            temp_dir: spec.temp_dir.clone(),
+            sandboxed: spec.sandboxed,
+            write_workspace: spec.write_workspace,
+            limits: spec.limits,
+        },
+        cancel,
+    )?;
+    Ok((proc, display_cmd))
+}
+
 pub(crate) fn spawn(
     config: &SpawnConfig,
     cancel: Option<&AtomicBool>,
-) -> io::Result<SpawnedProcess> {
+) -> io::Result<WindowsProcess> {
     std::fs::create_dir_all(&config.temp_dir)?;
-    let sandbox_sid = if config.sandboxed {
-        let sid = if config.write_workspace {
+    let (sandbox_sid, git_guard_handles) = if config.sandboxed {
+        let (sid, guards) = if config.write_workspace {
             let sid = LocalSid::for_workspace(&config.cwd)?;
-            ensure_sandbox_write_access(&config.cwd, sid.0, cancel)?;
-            sid
+            let guards = ensure_sandbox_write_access(&config.cwd, sid.0, cancel)?;
+            (sid, guards)
         } else {
             // 纯只读命令使用单任务临时目录派生 SID，连工作区本身也保持只读
-            LocalSid::for_workspace(&config.temp_dir)?
+            (LocalSid::for_workspace(&config.temp_dir)?, Vec::new())
         };
         apply_sandbox_ace_single(&config.temp_dir, sid.0, true)?;
-        Some(sid)
+        (Some(sid), guards)
     } else {
-        None
+        (None, Vec::new())
     };
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
@@ -409,11 +518,12 @@ pub(crate) fn spawn(
         return Err(error);
     }
 
-    Ok(SpawnedProcess {
+    Ok(WindowsProcess {
         process,
         job,
         stdout: Some(File::from(stdout_read)),
         stderr: Some(File::from(stderr_read)),
+        _git_guard_handles: git_guard_handles,
     })
 }
 
@@ -627,22 +737,25 @@ fn ensure_sandbox_write_access(
     dir: &Path,
     sid: PSID,
     cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
+) -> io::Result<Vec<OwnedHandle>> {
     if check_sandbox_ace_single(dir, sid, true)? {
-        return Ok(());
+        return protect_git_hooks(dir, sid, cancel);
     }
     let _guard = ACL_PREP_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
     if check_sandbox_ace_single(dir, sid, true)? {
-        return Ok(());
+        return protect_git_hooks(dir, sid, cancel);
     }
 
-    // 1) 先以非递归方式给目标目录本身加上可继承 (OI)(CI) ACE（<1ms），新建文件与子目录即刻生效。
+    // 1) 先以非递归方式给目标目录本身加上可继承 (OI)(CI) 写 ACE（<1ms），新建文件与子目录即刻生效。
     apply_sandbox_ace_single(dir, sid, true)?;
 
-    // 2) 在时间与条目预算内按层补齐现有项目子项的 ACE（跳过重解析点与巨型依赖/缓存目录），随时响应取消。
+    // 2) 在时间与条目预算内按层补齐现有项目子项的 ACE（跳过重解析点、.git/hooks、.git/config 与巨型依赖/缓存目录），随时响应取消。
+    let git_dir = dir.join(".git");
+    let git_hooks_dir = git_dir.join("hooks");
+    let git_config_file = git_dir.join("config");
     let deadline = Instant::now() + MAX_ACL_PREP_TIME;
     let mut visited = 0usize;
     let mut queue = VecDeque::new();
@@ -666,6 +779,11 @@ fn ensure_sandbox_write_access(
                 break;
             }
             let path = entry.path();
+            if is_same_windows_path(&path, &git_hooks_dir)
+                || is_same_windows_path(&path, &git_config_file)
+            {
+                continue;
+            }
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
@@ -684,7 +802,111 @@ fn ensure_sandbox_write_access(
             }
         }
     }
-    Ok(())
+    protect_git_hooks(dir, sid, cancel)
+}
+
+fn is_same_windows_path(a: &Path, b: &Path) -> bool {
+    strip_verbatim(a)
+        .trim_end_matches(['\\', '/'])
+        .eq_ignore_ascii_case(strip_verbatim(b).trim_end_matches(['\\', '/']))
+}
+
+/// 以不可继承只读属性句柄打开对象且刻意不授予 `FILE_SHARE_DELETE`，
+/// 在子进程运行期间由 Windows 内核直接拒绝任何删除或重命名操作，同时不阻碍正常读取或子项常规读写。
+fn open_no_delete_guard(path: &Path) -> io::Result<OwnedHandle> {
+    let wide = to_wide(&strip_verbatim(path));
+    // 必须使用数据/目录列表读权限（FILE_READ_DATA / FILE_LIST_DIRECTORY），纯元数据权限
+    // FILE_READ_ATTRIBUTES 会被 Windows 内核跳过 IoCheckShareAccess，无法阻止删除/重命名。
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// 保护工作区根 `<dir>/.git`、`<dir>/.git/config` 与 `<dir>/.git/hooks`（及既有子项）：
+/// 1) 对 `.git/hooks`（可继承）与 `.git/config` 施加针对当前工作区专属合成 SID 的 `DENY_ACCESS` 写保护，
+///    内核直接拦截沙箱内任何新建/覆盖写入，对普通用户进程零副作用；
+/// 2) 持有不可继承的无 `FILE_SHARE_DELETE` 守卫句柄（随 `WindowsProcess` 退出自动释放），
+///    在沙箱运行期间由内核阻止删除/重命名 `.git`、`.git/hooks`、`.git/config` 及既有 hook 文件，
+///    同时不影响沙箱内正常 `git` 读写 `.git/index.lock` 等常规文件。
+fn protect_git_hooks(
+    dir: &Path,
+    sid: PSID,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<Vec<OwnedHandle>> {
+    let mut guards = Vec::new();
+    let git_dir = dir.join(".git");
+    let Ok(git_meta) = std::fs::symlink_metadata(&git_dir) else {
+        return Ok(guards);
+    };
+    if (git_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !git_meta.is_dir() {
+        return Ok(guards);
+    }
+    guards.push(open_no_delete_guard(&git_dir)?);
+
+    let git_config = git_dir.join("config");
+    if let Ok(cfg_meta) = std::fs::symlink_metadata(&git_config)
+        && (cfg_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+        && cfg_meta.is_file()
+    {
+        apply_sandbox_deny_ace_single(&git_config, sid, SANDBOX_HOOKS_DENY_MASK, false)?;
+        guards.push(open_no_delete_guard(&git_config)?);
+    }
+
+    let hooks_dir = git_dir.join("hooks");
+    let Ok(hooks_meta) = std::fs::symlink_metadata(&hooks_dir) else {
+        return Ok(guards);
+    };
+    if (hooks_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !hooks_meta.is_dir() {
+        return Ok(guards);
+    }
+    apply_sandbox_deny_ace_single(&hooks_dir, sid, SANDBOX_HOOKS_DENY_MASK, true)?;
+    guards.push(open_no_delete_guard(&hooks_dir)?);
+
+    let mut visited = 0usize;
+    let mut queue = VecDeque::new();
+    queue.push_back(hooks_dir);
+    while let Some(current) = queue.pop_front() {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        let entries = std::fs::read_dir(&current)?;
+        for entry in entries {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            if visited >= MAX_ACL_PREP_ENTRIES {
+                break;
+            }
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                continue;
+            }
+            visited += 1;
+            let is_dir = meta.is_dir();
+            apply_sandbox_deny_ace_single(&path, sid, SANDBOX_HOOKS_DENY_MASK, is_dir)?;
+            if guards.len() < MAX_GIT_GUARD_HANDLES {
+                guards.push(open_no_delete_guard(&path)?);
+            }
+            if is_dir {
+                queue.push_back(path);
+            }
+        }
+    }
+    Ok(guards)
 }
 
 fn is_heavy_skip_dir(name: &OsStr) -> bool {
@@ -832,6 +1054,111 @@ fn apply_sandbox_ace_single(path: &Path, sid: PSID, is_dir: bool) -> io::Result<
     apply_res
 }
 
+fn apply_sandbox_deny_ace_single(
+    path: &Path,
+    sid: PSID,
+    deny_mask: u32,
+    inherit: bool,
+) -> io::Result<()> {
+    let handle = open_for_acl(path, true)?;
+    let (_sd_buf, old_dacl) = read_handle_dacl(handle.as_raw_handle())?;
+    if unsafe { dacl_denies_sandbox_sid(old_dacl, sid, deny_mask, inherit) } {
+        return Ok(());
+    }
+
+    let ea = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: deny_mask,
+        grfAccessMode: DENY_ACCESS,
+        grfInheritance: if inherit {
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT_FLAG
+        } else {
+            0
+        },
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: null_mut(),
+            MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: sid.cast(),
+        },
+    };
+    let mut new_dacl: *mut ACL = null_mut();
+    let set_acl_status = unsafe { SetEntriesInAclW(1, &ea, old_dacl, &mut new_dacl) };
+    if set_acl_status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(set_acl_status as i32));
+    }
+
+    let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let sd_ptr: PSECURITY_DESCRIPTOR = (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
+    let apply_res = unsafe {
+        if InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION) == 0 {
+            Err(io::Error::last_os_error())
+        } else if SetSecurityDescriptorDacl(sd_ptr, 1, new_dacl, 0) == 0 {
+            Err(io::Error::last_os_error())
+        } else if SetKernelObjectSecurity(handle.as_raw_handle(), DACL_SECURITY_INFORMATION, sd_ptr)
+            == 0
+        {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+    if !new_dacl.is_null() {
+        unsafe { LocalFree(new_dacl as HLOCAL) };
+    }
+    apply_res
+}
+
+unsafe fn dacl_denies_sandbox_sid(
+    dacl: *const ACL,
+    sid: PSID,
+    required_mask: u32,
+    require_inherit: bool,
+) -> bool {
+    if dacl.is_null() {
+        return false;
+    }
+    let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe {
+        GetAclInformation(
+            dacl,
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return false;
+    }
+    for index in 0..info.AceCount {
+        let mut ace_ptr: *mut std::ffi::c_void = null_mut();
+        if unsafe { GetAce(dacl, index, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            continue;
+        }
+        let ace = unsafe { &*(ace_ptr as *const ACCESS_DENIED_ACE) };
+        // ACCESS_DENIED_ACE_TYPE == 1
+        if ace.Header.AceType != 1 {
+            continue;
+        }
+        if require_inherit {
+            let inherit = u32::from(ace.Header.AceFlags);
+            if inherit & SUB_CONTAINERS_AND_OBJECTS_INHERIT_FLAG
+                != SUB_CONTAINERS_AND_OBJECTS_INHERIT_FLAG
+            {
+                continue;
+            }
+        }
+        if (ace.Mask & required_mask) != required_mask {
+            continue;
+        }
+        let ace_sid = std::ptr::addr_of!(ace.SidStart) as PSID;
+        if unsafe { EqualSid(ace_sid, sid) } != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 unsafe fn dacl_grants_sandbox_sid(dacl: *const ACL, sid: PSID, require_inherit: bool) -> bool {
     if dacl.is_null() {
         return false;
@@ -942,24 +1269,8 @@ fn build_clean_env_from<I>(vars_iter: I, temp_dir: &Path) -> Vec<u16>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
-    let mut vars: BTreeMap<String, (OsString, OsString)> = BTreeMap::new();
-    for (k, v) in vars_iter {
-        let upper = k.to_string_lossy().to_ascii_uppercase();
-        if upper.starts_with("MUSE_CONNECTOR_")
-            || upper.starts_with("MUSE_LINK_")
-            || upper.contains("AGENT_TOKEN")
-            || super::env_scrub::is_sensitive_env_name(&upper)
-        {
-            continue;
-        }
-        vars.insert(upper, (k, v));
-    }
-    let clean_tmp = OsString::from(strip_verbatim(temp_dir));
-    vars.insert("TEMP".into(), (OsString::from("TEMP"), clean_tmp.clone()));
-    vars.insert("TMP".into(), (OsString::from("TMP"), clean_tmp));
-
     let mut block = Vec::new();
-    for (_, (k, v)) in vars {
+    for (k, v) in clean_env_pairs(vars_iter, temp_dir) {
         block.extend(k.encode_wide());
         block.push(b'=' as u16);
         block.extend(v.encode_wide());
@@ -1071,6 +1382,7 @@ pub(crate) fn resolve_program(name: &str) -> Option<(PathBuf, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::DEFAULT_EXEC_MAX_PROCESSES;
     use super::*;
     use std::io::Read;
 
@@ -1085,7 +1397,7 @@ mod tests {
     fn write_restricted_sandbox_allows_workspace_and_blocks_outside_writes() {
         let base = std::env::temp_dir().join(format!(
             "muse-sandbox-test-{}",
-            super::super::token::generate()
+            super::super::super::token::generate()
         ));
         let _cleanup = Cleanup(base.clone());
         let workspace = base.join("workspace");
@@ -1281,6 +1593,177 @@ mod tests {
             !parent_escape.exists(),
             "child workspace escaped into previously-sandboxed parent directory!"
         );
+    }
+
+    #[test]
+    fn write_restricted_sandbox_protects_git_hooks_and_git_dir() {
+        let base = std::env::temp_dir().join(format!("muse-win-git-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let workspace = base.join("workspace");
+        let temp_dir = base.join("temp");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+
+        let cmd_exe = system_executable(r"System32\cmd.exe").unwrap();
+        let run_cmd = |script: &str| {
+            let proc = spawn(
+                &SpawnConfig {
+                    application: cmd_exe.clone(),
+                    command_line: format!(
+                        "{} /d /s /c \"{script}\"",
+                        quote_windows_arg(&strip_verbatim(&cmd_exe))
+                    ),
+                    cwd: workspace.clone(),
+                    temp_dir: temp_dir.clone(),
+                    sandboxed: true,
+                    write_workspace: true,
+                    limits: JobLimits {
+                        memory_bytes: Some(default_exec_memory_bytes()),
+                        max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
+                    },
+                },
+                None,
+            )
+            .unwrap();
+            proc.wait_timeout(20_000)
+                .unwrap()
+                .expect("sandboxed cmd.exe timed out")
+        };
+
+        // 1) 先在尚未建立 .git 的工作区运行一次命令，使目录进入 ACL + Low IL 快速路径；
+        //    随后再创建 .git/hooks 与 .git/config，验证快速路径不会跳过保护。
+        assert_eq!(run_cmd("echo warm> warm.txt && del warm.txt"), 0);
+
+        let git_dir = workspace.join(".git");
+        let hooks_dir = git_dir.join("hooks");
+        let git_config = git_dir.join("config");
+        let existing_hook = hooks_dir.join("pre-push");
+        let new_hook = hooks_dir.join("pre-commit");
+        std::fs::create_dir_all(&hooks_dir).unwrap();
+        std::fs::write(&existing_hook, "#!/bin/sh\necho keep\n").unwrap();
+        std::fs::write(&git_config, "[core]\n\trepositoryformatversion = 0\n").unwrap();
+
+        // 2) 禁止新建、覆盖、删除 .git/hooks 文件，禁止篡改 .git/config，且禁止删除工作区外既有文件
+        assert_ne!(run_cmd(r"echo blocked> .git\hooks\pre-commit"), 0);
+        assert!(
+            !new_hook.exists(),
+            "sandbox must block creating .git/hooks/pre-commit"
+        );
+
+        assert_ne!(run_cmd(r"echo overwritten> .git\hooks\pre-push"), 0);
+        assert_eq!(
+            std::fs::read_to_string(&existing_hook).unwrap(),
+            "#!/bin/sh\necho keep\n",
+            "sandbox must block overwriting existing .git/hooks/pre-push"
+        );
+
+        assert_ne!(run_cmd(r"echo hooksPath=evil>> .git\config"), 0);
+        assert!(
+            !std::fs::read_to_string(&git_config)
+                .unwrap()
+                .contains("hooksPath"),
+            "sandbox must block modifying .git/config"
+        );
+
+        // Windows `cmd.exe` 的内置 `del` 在共享冲突时仍可能返回 exit 0，因此同时核对文件存活与 PowerShell Remove-Item 非 0 退出。
+        let _ = run_cmd(r"del /f /q .git\hooks\pre-push");
+        assert!(
+            existing_hook.exists(),
+            "sandbox must block deleting .git/hooks/pre-push via cmd del"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&existing_hook).unwrap(),
+            "#!/bin/sh\necho keep\n",
+            "existing .git/hooks/pre-push content must stay intact"
+        );
+
+        // 3) 禁止通过 PowerShell Set-Content / Remove-Item 修改或删除 .git/hooks
+        if let Ok(ps_exe) = system_executable(r"System32\WindowsPowerShell\v1.0\powershell.exe") {
+            let run_ps = |ps_cmd: &str| {
+                let ps_proc = spawn(
+                    &SpawnConfig {
+                        application: ps_exe.clone(),
+                        command_line: build_windows_cmdline(
+                            &strip_verbatim(&ps_exe),
+                            &[
+                                "-NoProfile".into(),
+                                "-NonInteractive".into(),
+                                "-Command".into(),
+                                ps_cmd.into(),
+                            ],
+                        ),
+                        cwd: workspace.clone(),
+                        temp_dir: temp_dir.clone(),
+                        sandboxed: true,
+                        write_workspace: true,
+                        limits: JobLimits {
+                            memory_bytes: Some(default_exec_memory_bytes()),
+                            max_processes: Some(DEFAULT_EXEC_MAX_PROCESSES),
+                        },
+                    },
+                    None,
+                )
+                .unwrap();
+                ps_proc
+                    .wait_timeout(45_000)
+                    .unwrap()
+                    .expect("sandboxed powershell.exe timed out")
+            };
+
+            let ps_write_code = run_ps(
+                r"Set-Content -Path '.\.git\hooks\pre-commit' -Value 'blocked' -ErrorAction Stop",
+            );
+            assert_ne!(
+                ps_write_code, 0,
+                "sandboxed powershell must not write .git/hooks"
+            );
+            assert!(
+                !new_hook.exists(),
+                "powershell created .git/hooks/pre-commit"
+            );
+
+            let ps_del_code = run_ps(
+                r"Remove-Item -LiteralPath '.\.git\hooks\pre-push' -Force -ErrorAction Stop",
+            );
+            assert_ne!(
+                ps_del_code, 0,
+                "sandboxed powershell must not delete .git/hooks/pre-push"
+            );
+            assert!(
+                existing_hook.exists(),
+                "powershell deleted .git/hooks/pre-push"
+            );
+        }
+
+        // 4) 禁止重命名/删除 .git/hooks 或 .git 绕过保护
+        assert_ne!(run_cmd(r"ren .git\hooks hooks.bak"), 0);
+        assert!(hooks_dir.is_dir());
+        assert!(!git_dir.join("hooks.bak").exists());
+
+        assert_ne!(run_cmd(r"ren .git .git.bak"), 0);
+        assert!(git_dir.is_dir());
+        assert!(!workspace.join(".git.bak").exists());
+
+        // 5) 正常普通文件写删以及 .git/index.lock 写删与读取 .git/config 均不受影响
+        assert_eq!(
+            run_cmd(
+                r"echo ok> normal.txt && del normal.txt && echo lock> .git\index.lock && del .git\index.lock && type .git\config > nul"
+            ),
+            0
+        );
+
+        // 6) 子进程退出后守卫句柄已释放，普通宿主机进程对 .git/hooks 与 .git 完全零副作用
+        std::fs::write(&new_hook, "host-user-ok").unwrap();
+        assert_eq!(std::fs::read_to_string(&new_hook).unwrap(), "host-user-ok");
+        std::fs::remove_file(&existing_hook).unwrap();
+        assert!(!existing_hook.exists());
     }
 
     #[test]

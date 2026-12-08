@@ -1,0 +1,300 @@
+//! 跨平台命令执行沙箱抽象：
+//! - Windows: Restricted Token (WRITE_RESTRICTED) + 工作区合成 SID ACL + Job Object
+//! - Linux: Bubblewrap (`bwrap`) 优先 + Landlock LSM 内核写受限自动回退；均不可用时严格 fail-closed
+//! - macOS: Seatbelt (`/usr/bin/sandbox-exec`) 动态配置，不可用时严格 fail-closed
+//!
+//! 任何平台的沙箱初始化失败都直接返回错误，绝不静默降级为无隔离裸跑。
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use serde::Serialize;
+
+use super::exec_policy::ExecMode;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(unix)]
+mod unix_process;
+#[cfg(windows)]
+mod windows;
+
+pub(crate) const DEFAULT_EXEC_MAX_PROCESSES: u32 = 256;
+
+pub(crate) fn default_exec_memory_bytes() -> u64 {
+    #[cfg(windows)]
+    {
+        windows::default_exec_memory_bytes()
+    }
+    #[cfg(not(windows))]
+    {
+        4 * 1024 * 1024 * 1024
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct JobLimits {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) memory_bytes: Option<u64>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) max_processes: Option<u32>,
+}
+
+/// 当前平台实际采用的写受限沙箱后端。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxBackend {
+    WindowsRestrictedToken,
+    LinuxBubblewrap,
+    LinuxLandlock,
+    MacosSeatbelt,
+    Unsupported,
+}
+
+/// 跨平台统一命令描述（由 `exec_runtime` 构造，交给平台后端安全翻译并拉起）。
+#[derive(Clone, Debug)]
+pub(crate) enum ExecCommand {
+    Direct { program: String, args: Vec<String> },
+    Shell { mode: ExecMode, script: String },
+}
+
+/// 跨平台统一执行规格。
+#[derive(Clone, Debug)]
+pub(crate) struct ExecSpec {
+    pub(crate) command: ExecCommand,
+    pub(crate) cwd: PathBuf,
+    pub(crate) temp_dir: PathBuf,
+    pub(crate) sandboxed: bool,
+    pub(crate) write_workspace: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) limits: JobLimits,
+    /// MuseLink 自身数据目录（如 `~/.muse-bridge`），Linux/macOS 沙箱会对其进行额外隔离遮蔽。
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) muse_home: Option<PathBuf>,
+}
+
+/// 当前平台是否已开放受控命令执行能力。
+pub(crate) const fn platform_exec_supported() -> bool {
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
+}
+
+/// 探测当前平台可用的写受限沙箱后端。
+pub(crate) fn detect_sandbox_backend() -> SandboxBackend {
+    #[cfg(windows)]
+    {
+        SandboxBackend::WindowsRestrictedToken
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::detect_backend()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::detect_backend()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        SandboxBackend::Unsupported
+    }
+}
+
+/// 平台子进程句柄抽象：统一提供管道接管、非阻塞/超时等待和整棵进程树清理。
+pub(crate) struct SpawnedProcess {
+    #[cfg(windows)]
+    inner: windows::WindowsProcess,
+    #[cfg(unix)]
+    inner: unix_process::UnixProcess,
+}
+
+impl SpawnedProcess {
+    pub(crate) fn take_pipes(&mut self) -> Option<(File, File)> {
+        self.inner.take_pipes()
+    }
+
+    pub(crate) fn wait_timeout(&self, timeout_ms: u32) -> io::Result<Option<i32>> {
+        self.inner.wait_timeout(timeout_ms)
+    }
+
+    pub(crate) fn terminate(&self) {
+        self.inner.terminate();
+    }
+}
+
+/// 按当前平台启动受控命令，返回统一进程句柄与供审计记录使用的展示命令串。
+pub(crate) fn spawn_exec(
+    spec: &ExecSpec,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<(SpawnedProcess, String)> {
+    #[cfg(windows)]
+    {
+        let (inner, display_cmd) = windows::spawn_exec(spec, cancel)?;
+        Ok((SpawnedProcess { inner }, display_cmd))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (inner, display_cmd) = linux::spawn_exec(spec, cancel)?;
+        Ok((SpawnedProcess { inner }, display_cmd))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (inner, display_cmd) = macos::spawn_exec(spec, cancel)?;
+        Ok((SpawnedProcess { inner }, display_cmd))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (spec, cancel);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "sandboxed execution is not supported on this platform",
+        ))
+    }
+}
+
+/// 跨平台清洗子进程环境变量：
+/// - 剔除 MuseLink 内部变量与所有疑似凭证/密钥变量；
+/// - 将临时目录变量指向隔离的 `temp_dir`。
+pub(crate) fn clean_env_pairs<I>(vars_iter: I, temp_dir: &Path) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let mut vars: BTreeMap<String, (OsString, OsString)> = BTreeMap::new();
+    for (k, v) in vars_iter {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("MUSE_CONNECTOR_")
+            || upper.starts_with("MUSE_LINK_")
+            || upper.contains("AGENT_TOKEN")
+            || super::env_scrub::is_sensitive_env_name(&upper)
+        {
+            continue;
+        }
+        vars.insert(upper, (k, v));
+    }
+    let clean_tmp = OsString::from(strip_verbatim_path(temp_dir));
+    vars.insert("TEMP".into(), (OsString::from("TEMP"), clean_tmp.clone()));
+    vars.insert("TMP".into(), (OsString::from("TMP"), clean_tmp.clone()));
+    #[cfg(unix)]
+    {
+        vars.insert("TMPDIR".into(), (OsString::from("TMPDIR"), clean_tmp));
+    }
+    vars.into_values().collect()
+}
+
+pub(crate) fn strip_verbatim_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+}
+
+/// 收集 Linux 沙箱需额外保护的敏感目录（仅返回实际存在且安全可遮蔽的路径）。
+#[cfg(target_os = "linux")]
+pub(crate) fn collect_unix_sensitive_dirs(muse_home: Option<&Path>, cwd: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = muse_home {
+        candidates.push(home.to_path_buf());
+    }
+    if let Some(user_home) = dirs::home_dir() {
+        for rel in [
+            ".muse-bridge",
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".kube",
+            ".docker",
+            ".azure",
+            ".config/gcloud",
+            ".config/gh",
+        ] {
+            candidates.push(user_home.join(rel));
+        }
+    }
+    let canonical_cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut unique = Vec::new();
+    for path in candidates {
+        let Ok(real) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if !real.is_dir() {
+            continue;
+        }
+        // 如果用户明确在某个敏感目录（如手动单次确认的目录）内运行，绝不把工作区或工作区祖先遮蔽掉
+        if canonical_cwd.starts_with(&real) || real.starts_with(&canonical_cwd) {
+            continue;
+        }
+        if !unique.contains(&real) {
+            unique.push(real);
+        }
+    }
+    unique
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_env_pairs_strips_internal_and_credential_vars_cross_platform() {
+        let pairs = clean_env_pairs(
+            [
+                (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+                (
+                    OsString::from("MUSE_CONNECTOR_INTERNAL"),
+                    OsString::from("1"),
+                ),
+                (OsString::from("MUSE_LINK_HOME"), OsString::from("x")),
+                (OsString::from("CUSTOM_AGENT_TOKEN"), OsString::from("tok")),
+                (OsString::from("GITHUB_TOKEN"), OsString::from("ghp_dummy")),
+                (OsString::from("OpenAI_Api_Key"), OsString::from("sk-dummy")),
+                (
+                    OsString::from("AWS_SECRET_ACCESS_KEY"),
+                    OsString::from("secret"),
+                ),
+                (OsString::from("NODE_ENV"), OsString::from("test")),
+            ],
+            Path::new("/tmp/muse-isolated-tmp"),
+        );
+
+        let map: BTreeMap<String, String> = pairs
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+
+        assert_eq!(map.get("PATH").map(String::as_str), Some("/usr/bin:/bin"));
+        assert_eq!(map.get("NODE_ENV").map(String::as_str), Some("test"));
+        assert_eq!(
+            map.get("TEMP").map(String::as_str),
+            Some("/tmp/muse-isolated-tmp")
+        );
+        assert_eq!(
+            map.get("TMP").map(String::as_str),
+            Some("/tmp/muse-isolated-tmp")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            map.get("TMPDIR").map(String::as_str),
+            Some("/tmp/muse-isolated-tmp")
+        );
+        for forbidden in [
+            "MUSE_CONNECTOR_INTERNAL",
+            "MUSE_LINK_HOME",
+            "CUSTOM_AGENT_TOKEN",
+            "GITHUB_TOKEN",
+            "OpenAI_Api_Key",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            assert!(
+                !map.contains_key(forbidden),
+                "clean_env_pairs must strip {forbidden}"
+            );
+        }
+    }
+}

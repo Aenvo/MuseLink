@@ -4,7 +4,19 @@
 
 이 변경 로그는 MuseLink의 기능 업데이트, 보안 강화 및 버그 수정을 기록하며, 저장소 푸시 및 릴리스와 함께 동기화됩니다.
 
-## [Unreleased]
+## [v0.6.0] - 2026-12-08
+
+### 추가됨
+- **Linux 및 macOS 쓰기 제한 샌드박스 명령 실행과 크로스 디바이스 원격 승인 지원**([#45](https://github.com/Aenvo/MuseLink/pull/45)): Windows에 이어 Linux와 macOS에서도 제어된 명령 실행(Linux: `direct`/`sh`/`bash`, macOS: `direct`/`zsh`/`bash`/`sh`), 로컬 승인 창, 4시간 프로젝트 세션, 단계별 시간 제한 자동 승인 및 `/approval` 크로스 디바이스 원격 승인 콘솔을 완전히 지원합니다.
+  - `core/sandbox`를 공용 추상화 계층과 3개 플랫폼 백엔드(`windows.rs`, `unix_process.rs`, `linux.rs`, `macos.rs`)로 분리했습니다. Linux는 `bubblewrap`(읽기 전용 루트 FS, 작업 공간·작업별 임시 디렉터리만 쓰기 허용, `--unshare-pid --die-with-parent`, `.git/hooks` 읽기 전용 잠금, 민감 디렉터리 `--tmpfs` 마스킹)을 우선 사용하고 불가 시 네이티브 커널 Landlock LSM(Kernel ≥ 5.13)으로 자동 폴백합니다. macOS는 내장 `/usr/bin/sandbox-exec`(Seatbelt) 가용성을 경량 프로브로 확인한 뒤 쓰기 제한 프로필을 동적 생성하여 작업 공간·작업별 임시 디렉터리 외 쓰기를 기본 거부하고, `.git/hooks` 쓰기 차단 및 `.git` 이름 변경/삭제 우회 방지, `LaunchAgents`/`LaunchDaemons` 보호, `~/.muse-bridge`·`~/.ssh`·`~/Library/Keychains` 등 읽기/쓰기 차단을 적용하며 `TMPDIR` 중간 상위 디렉터리에는 `file-read-metadata`만 허용합니다. 어떤 플랫폼에서도 샌드박스를 사용할 수 없으면 fail-closed로 거부합니다.
+  - `unix_process.rs`에 독립 프로세스 그룹 기반 하위 프로세스 트리 정리(`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`)와 Finder/Dock에서 실행된 macOS 앱용 `PATH` 보완(`/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin` 등)을 추가했습니다. `exec_policy.rs`에 `sh`/`bash`/`zsh` 모드 및 Unix/macOS 권한 상승·시스템 관리(`launchctl`, `security`, `spctl`, `sandbox-exec`, `osascript` 등)·다운로드 즉시 실행·난독화·강제 삭제·민감 경로(`Library/Keychains`, `LaunchAgents`, `.git/hooks`) 규칙을 확장하고, `lib.rs`에 macOS 승인·연결 전환 창의 전체 Space 임시 표시, 비포커스 상태(전체 화면 앱 포함) 시스템 알림 배너 및 클릭 시 포커스 이동, 자동 숨김 시 이전 앱으로 포커스 반환 및 Dock 클릭 복원을 추가했으며, UI·원격 승인 콘솔·4개 언어 연결 안내 및 문서를 동기화했습니다.
+
+### 수정 및 개선
+- **Windows 쓰기 제한 샌드박스 `.git/hooks`·`.git` 보호 강화, 원격 승인 비정상 종료 표시 구분 및 Windows 명령 출력 인코딩 복원**([#45](https://github.com/Aenvo/MuseLink/pull/45)): Windows 샌드박스에서도 Linux·macOS와 동일하게 `.git/hooks`·`.git/config` 쓰기·삭제 및 `.git` 이름 변경 우회를 차단하고, 원격 승인 페이지에서 0이 아닌 종료 코드가 초록색 「성공」으로 표시되던 문제와 비 UTF-8 Windows 출력 깨짐을 수정했습니다.
+  - `core/sandbox/windows.rs`에서 `<cwd>/.git/hooks`(상속 및 기존 하위 항목)와 `<cwd>/.git/config`에 작업 공간 전용 합성 SID 대상 `DENY_ACCESS` 쓰기 보호를 적용(ACL 빠른 경로에서도 무조건 검증)하고, 자식 프로세스 실행 중 `.git`·`.git/config`·`.git/hooks` 및 기존 hook 파일에 비상속·`FILE_SHARE_DELETE` 제외 읽기 가드 핸들을 유지해 삭제/이름 변경 우회를 차단합니다(종료 시 자동 해제되어 일반 호스트 프로세스에 영향 없음).
+  - `core/remote_approval_assets/app.js`에 4개 언어 비정상 종료 상태(`비정상 종료` / `Exited` / `异常退出` / `異常終了`)와 경고 스타일을 추가하고, `core/exec_runtime.rs`에 UTF-8 우선 디코딩 후 비 UTF-8 바이트를 Windows OEM/ANSI 코드페이지(`MultiByteToWideChar`)로 변환하는 `decode_process_output`을 추가했습니다.
+- **macOS에서 아래로 스크롤하거나 입력란에 포커스한 뒤 다시 위로 올릴 때 상단 제목 표시줄과 내비게이션 탭이 가려져 돌아오지 않는 문제 수정**([#45](https://github.com/Aenvo/MuseLink/pull/45)): 루트 문서와 스크롤 컨테이너의 `overflow` 및 `overscroll-behavior` 경계를 고정해 긴 페이지에서도 상단 영역이 항상 유지되도록 했습니다.
+  - `src/index.css`, `src/App.tsx`, `src/components/ui/scroll-area.tsx`에서 `html`/`body`/`#root`, `<main>`, `<Tabs>`, `ScrollArea`에 `overflow: hidden`과 `overscroll-behavior`를 적용해 WKWebView 오버스크롤 전파 및 `scrollIntoView`로 인한 외부 문서 스크롤을 차단했습니다.
 
 ## [v0.5.6] - 2026-12-07
 

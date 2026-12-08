@@ -573,7 +573,7 @@ $blocks += @"
 >      ``````bash
 >      xattr -dr com.apple.quarantine /Applications/MuseLink.app
 >      ``````
-> - 沙箱命令执行（``exec``）目前仅支持 Windows；macOS 与 Linux 支持完整文件 API（搜索 / 列表 / 读取 / 写入 / 建目录）及 Tailscale / Cloudflare 隧道。
+> - Windows、Linux 与 macOS 三端现均完整支持文件 API、写受限沙箱命令执行（``exec``）、跨设备远程审批（``/approval``）及 Tailscale / Cloudflare 隧道（Linux 优先使用 ``bubblewrap`` 并支持 Kernel ≥ 5.13 Landlock 自动回退；macOS 使用系统内置 Seatbelt）。
 
 Windows 版本需要 WebView2；由于未进行商业代码签名，Windows 可能提示未知发布者。
 "@

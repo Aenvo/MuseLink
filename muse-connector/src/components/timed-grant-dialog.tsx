@@ -247,7 +247,7 @@ export default function TimedGrantDialog({
                 </div>
                 <p className="text-caption leading-5 text-muted-foreground">
                   {isFull
-                    ? t("允许命令突破项目目录限制，以当前 Windows 账户权限修改或删除本机任意可写位置的文件")
+                    ? t("允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件")
                     : t("写入仍被锁死在当前授权项目目录与临时目录内；跳出沙箱或触碰敏感目录依然会弹窗确认")}
                 </p>
               </div>
@@ -263,7 +263,7 @@ export default function TimedGrantDialog({
                 </div>
                 <p className="text-caption leading-5 text-muted-foreground">
                   {isFull
-                    ? t("无需逐次确认即可执行 PowerShell/cmd 脚本、修改注册表与系统服务、强制删除或推送代码")
+                    ? t("无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码")
                     : t("自动放行沙箱内的脚本、依赖安装及只读诊断（查事件日志、驱动、服务状态），高危修改仍需确认")}
                 </p>
               </div>
@@ -279,7 +279,7 @@ export default function TimedGrantDialog({
                 </div>
                 <p className="text-caption leading-5 text-muted-foreground">
                   {isFull
-                    ? t("命令可访问外部网络、下载并运行远端脚本，且可读取当前 Windows 账户有权限查看的本机文件")
+                    ? t("命令可访问外部网络、下载并运行远端脚本，且可读取当前系统账户有权限查看的本机文件")
                     : t("可在沙箱内发起常规依赖下载或联网请求，但远端下载即执行等高危行为仍会拦截确认")}
                 </p>
               </div>

@@ -435,7 +435,7 @@ impl AccessRuntime {
         let effective_search = !search_roots.is_empty();
         let effective_read = !read_roots.is_empty();
         let effective_write = !write_roots.is_empty();
-        let effective_exec = cfg!(windows)
+        let effective_exec = super::sandbox::platform_exec_supported()
             && global_exec_enabled
             && record.enabled
             && principal.allows_exec()
@@ -2668,6 +2668,7 @@ mod tests {
         assert_eq!(access.index_status().bytes, Some(0));
         drop(access);
 
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut access = fixture.open();
         #[cfg(windows)]
         {

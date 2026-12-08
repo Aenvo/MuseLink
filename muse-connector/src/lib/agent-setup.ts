@@ -178,11 +178,20 @@ export function connectorBrief(
   capabilities: ConnectorCapabilities | boolean = true,
   tokenNote = "",
   tailnetOnly = false,
+  platform = "windows",
 ) {
   const caps: ConnectorCapabilities = typeof capabilities === "boolean"
     ? { search: true, read: true, write: true, exec: capabilities }
     : capabilities;
   const trimmedNote = tokenNote.trim();
+  const isLinux = platform === "linux";
+  const isMac = platform === "macos";
+  const shellModesHint = isLinux
+    ? "\"sh\" / \"bash\""
+    : isMac
+      ? "\"zsh\" / \"bash\" / \"sh\""
+      : "\"powershell\" / \"cmd\"";
+  const osDisplayName = isLinux ? "Linux" : isMac ? "macOS" : "Windows";
 
   if (language === "ko") {
     const noteLine = trimmedNote ? `\n이 토큰의 용도 메모(로컬 참고용): ${trimmedNote}` : "";
@@ -223,7 +232,7 @@ export function connectorBrief(
       lines.push("- POST /agent/v1/mkdir은 {\"root\":\"alias\",\"path\":\"상대 폴더\"}를 받습니다. 폴더 생성은 제가 명시적으로 요청한 경우에만 실행하세요.");
     }
     if (caps.exec) {
-      lines.push("- POST /agent/v1/exec는 허용된 프로젝트 하위 폴더 내에서 명령을 실행합니다(드라이브 루트 직접 실행 불가). {\"root\":\"alias\",\"cwd\":\"프로젝트 폴더 상대 경로\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"실행 목적 요약\"} 형식을 우선 사용하세요. 셸 파이프라인이나 스크립트가 필요하면 program/args 대신 mode를 \"powershell\" 또는 \"cmd\"로 지정하고 \"command\"를 전달하세요. 명령은 기본적으로 Windows 쓰기 제한 샌드박스에서 실행됩니다. 빠르고 자동 허용되는 명령은 HTTP 200을 즉시 반환합니다. 시간이 오래 걸리거나 승인이 필요한 작업은 job_id, status(\"running\" 또는 \"awaiting_approval\"), retry_after_ms와 함께 HTTP 202를 반환합니다. status가 \"awaiting_approval\" 또는 \"running\"인 동안에는 멈춰서 채팅 답변을 기다리지 마세요. 승인 요청은 대상 Windows 또는 페어링된 원격 승인 콘솔에 자동으로 표시됩니다(180초 제한). status가 종료 상태(\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", \"expired\")가 될 때까지 GET /agent/v1/exec/<job_id>?wait_ms=20000을 즉시 반복 폴링하세요. 제가 승인/거부하거나 작업이 끝나면 엔드포인트가 즉시 응답합니다. status가 \"expired\" 또는 \"denied\"이면 자동 재시도하지 말고 그 사실을 명확히 보고하세요. 폴링은 \"awaiting_approval\" 최대 연속 12회, \"running\" 최대 연속 18회까지 시도하고, 그래도 끝나지 않으면 job_id와 현재 status를 보고한 뒤 POST /agent/v1/exec/<job_id>/cancel로 취소할지 물어봐 주세요.");
+      lines.push(`- POST /agent/v1/exec는 허용된 프로젝트 하위 폴더 내에서 명령을 실행합니다(루트 직하 실행 불가). {"root":"alias","cwd":"프로젝트 폴더 상대 경로","mode":"direct","program":"git","args":["status"],"reason":"실행 목적 요약"} 형식을 우선 사용하세요. 셸 파이프라인이나 스크립트가 필요하면 program/args 대신 mode를 ${shellModesHint} 중 하나로 지정하고 "command"를 전달하세요. 명령은 기본적으로 ${osDisplayName} 쓰기 제한 샌드박스에서 실행됩니다. 빠르고 자동 허용되는 명령은 HTTP 200을 즉시 반환합니다. 시간이 오래 걸리거나 승인이 필요한 작업은 job_id, status("running" 또는 "awaiting_approval"), retry_after_ms와 함께 HTTP 202를 반환합니다. status가 "awaiting_approval" 또는 "running"인 동안에는 멈춰서 채팅 답변을 기다리지 마세요. 승인 요청은 대상 기기 또는 페어링된 원격 승인 콘솔에 자동으로 표시됩니다(180초 제한). status가 종료 상태("completed", "failed", "timed_out", "cancelled", "denied", "expired")가 될 때까지 GET /agent/v1/exec/<job_id>?wait_ms=20000을 즉시 반복 폴링하세요. 제가 승인/거부하거나 작업이 끝나면 엔드포인트가 즉시 응답합니다. status가 "expired" 또는 "denied"이면 자동 재시도하지 말고 그 사실을 명확히 보고하세요. 폴링은 "awaiting_approval" 최대 연속 12회, "running" 최대 연속 18회까지 시도하고, 그래도 끝나지 않으면 job_id와 현재 status를 보고한 뒤 POST /agent/v1/exec/<job_id>/cancel로 취소할지 물어봐 주세요.`);
     }
     return `${introduction}
 전용 agent-token은 보안 카드로 수집해 주세요. 각 요청에는 Authorization: Bearer <token>을 포함하세요. 토큰은 별도로 보관하고 ${origin}/agent/v1/ 요청에만 사용하며, 대화에는 결과만 표시하세요.${serveHint}
@@ -273,7 +282,7 @@ ${lines.join("\n")}
       lines.push("- POST /agent/v1/mkdir は {\"root\":\"alias\",\"path\":\"相対フォルダー\"} を受け付けます。フォルダーの作成は私が明示的に頼んだ場合だけ行ってください。");
     }
     if (caps.exec) {
-      lines.push("- POST /agent/v1/exec は、許可済みプロジェクトのサブフォルダー内でコマンドを実行します（ドライブのルート直下は不可）。{\"root\":\"alias\",\"cwd\":\"プロジェクトフォルダーの相対パス\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"意図の要約\"} の形式を優先してください。シェルのパイプラインやスクリプトには、program/args の代わりに mode を \"powershell\" または \"cmd\" にして \"command\" を渡してください。コマンドは既定で Windows の書き込み制限付きサンドボックス内で実行されます。高速で自動許可されるコマンドは HTTP 200 を直接返します。長時間かかるジョブや承認が必要なジョブは、job_id、status（\"running\" または \"awaiting_approval\"）、retry_after_ms とともに HTTP 202 を返します。status が \"awaiting_approval\" または \"running\" の間は、止まってチャットでの私の返信を待たないでください。承認要求は対象 Windows またはペアリング済みのリモート承認コンソールへ自動で届きます（180 秒でタイムアウト）。status が終端状態（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）になるまで、GET /agent/v1/exec/<job_id>?wait_ms=20000 をすぐにポーリングし続けてください。私が承認または拒否するか、ジョブが終われば、エンドポイントは即座に返ります。status が \"expired\" または \"denied\" になった場合は、自動で再試行せず、その旨を明確に報告してください。ポーリングの上限は \"awaiting_approval\" で連続 12 回、\"running\" で連続 18 回までとし、それでも終わらない場合は job_id と現在の status を報告し、POST /agent/v1/exec/<job_id>/cancel で中止するか尋ねてください。");
+      lines.push(`- POST /agent/v1/exec は、許可済みプロジェクトのサブフォルダー内でコマンドを実行します（ルート直下は不可）。{"root":"alias","cwd":"プロジェクトフォルダーの相対パス","mode":"direct","program":"git","args":["status"],"reason":"意図の要約"} の形式を優先してください。シェルのパイプラインやスクリプトには、program/args の代わりに mode を ${shellModesHint} にして "command" を渡してください。コマンドは既定で ${osDisplayName} の書き込み制限付きサンドボックス内で実行されます。高速で自動許可されるコマンドは HTTP 200 を直接返します。長時間かかるジョブや承認が必要なジョブは、job_id、status（"running" または "awaiting_approval"）、retry_after_ms とともに HTTP 202 を返します。status が "awaiting_approval" または "running" の間は、止まってチャットでの私の返信を待たないでください。承認要求は対象端末またはペアリング済みのリモート承認コンソールへ自動で届きます（180 秒でタイムアウト）。status が終端状態（"completed"、"failed"、"timed_out"、"cancelled"、"denied"、"expired"）になるまで、GET /agent/v1/exec/<job_id>?wait_ms=20000 をすぐにポーリングし続けてください。私が承認または拒否するか、ジョブが終われば、エンドポイントは即座に返ります。status が "expired" または "denied" になった場合は、自動で再試行せず、その旨を明確に報告してください。ポーリングの上限は "awaiting_approval" で連続 12 回、"running" で連続 18 回までとし、それでも終わらない場合は job_id と現在の status を報告し、POST /agent/v1/exec/<job_id>/cancel で中止するか尋ねてください。`);
     }
     return `${introduction}
 専用の agent-token はセキュリティカードで収集してください。各リクエストには Authorization: Bearer <token> を送ってください。トークンは別々に保管し、${origin}/agent/v1/ へのリクエストにだけ使ってください。会話には結果だけを表示してください。${serveHint}
@@ -323,7 +332,7 @@ This connector serves only “${deviceName}”. Ask me which device to use if I 
       lines.push("- POST /agent/v1/mkdir accepts {\"root\":\"alias\",\"path\":\"relative folder\"}. Create folders only at my explicit request.");
     }
     if (caps.exec) {
-      lines.push("- POST /agent/v1/exec runs a command inside an authorized project subfolder (never a bare drive root). Prefer {\"root\":\"alias\",\"cwd\":\"relative project folder\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"brief intent\"}. For shell pipelines or scripts, set mode to \"powershell\" or \"cmd\" and pass \"command\" instead of program/args. Commands run inside a Windows write-restricted sandbox by default. Fast auto-allowed commands return HTTP 200 directly; long-running or approval-required jobs return HTTP 202 with job_id, status (\"running\" or \"awaiting_approval\"), and retry_after_ms. When status is \"awaiting_approval\" or \"running\", do NOT stop and wait for me to reply in chat—the approval prompt is delivered automatically to Windows or my paired remote approval console (180s timeout). Immediately keep polling GET /agent/v1/exec/<job_id>?wait_ms=20000 until status reaches a terminal state (\"completed\", \"failed\", \"timed_out\", \"cancelled\", \"denied\", or \"expired\"). The endpoint returns immediately once I approve/deny or the job finishes. If status becomes \"expired\" or \"denied\", report it clearly instead of retrying automatically. Cap polling at 12 consecutive calls for \"awaiting_approval\" and 18 consecutive calls for \"running\"; if still unfinished, report the job_id and current status and ask whether to cancel via POST /agent/v1/exec/<job_id>/cancel.");
+      lines.push(`- POST /agent/v1/exec runs a command inside an authorized project subfolder (never a bare drive or filesystem root). Prefer {"root":"alias","cwd":"relative project folder","mode":"direct","program":"git","args":["status"],"reason":"brief intent"}. For shell pipelines or scripts, set mode to ${shellModesHint} and pass "command" instead of program/args. Commands run inside a ${osDisplayName} write-restricted sandbox by default. Fast auto-allowed commands return HTTP 200 directly; long-running or approval-required jobs return HTTP 202 with job_id, status ("running" or "awaiting_approval"), and retry_after_ms. When status is "awaiting_approval" or "running", do NOT stop and wait for me to reply in chat—the approval prompt is delivered automatically to the target host or my paired remote approval console (180s timeout). Immediately keep polling GET /agent/v1/exec/<job_id>?wait_ms=20000 until status reaches a terminal state ("completed", "failed", "timed_out", "cancelled", "denied", or "expired"). The endpoint returns immediately once I approve/deny or the job finishes. If status becomes "expired" or "denied", report it clearly instead of retrying automatically. Cap polling at 12 consecutive calls for "awaiting_approval" and 18 consecutive calls for "running"; if still unfinished, report the job_id and current status and ask whether to cancel via POST /agent/v1/exec/<job_id>/cancel.`);
     }
     return `${introduction}
 Use a security card to collect the dedicated agent-token. Send Authorization: Bearer <token> on each request. Store it separately and use it only for requests to ${origin}/agent/v1/. Show only the results in the conversation.${serveHint}
@@ -372,7 +381,7 @@ Once setup is complete, first call POST /agent/v1/client/identity to sync your c
     lines.push("- POST /agent/v1/mkdir 接收 {\"root\":\"目录别名\",\"path\":\"相对目录\"}，仅按我的明确请求建目录。");
   }
   if (caps.exec) {
-    lines.push("- POST /agent/v1/exec 在已授权的具体项目子目录内执行命令（不可直接传盘符根目录）。优先使用直调模式：{\"root\":\"目录别名\",\"cwd\":\"项目相对路径\",\"mode\":\"direct\",\"program\":\"git\",\"args\":[\"status\"],\"reason\":\"简要意图\"}；需要管道或脚本时把 mode 设为 \"powershell\" 或 \"cmd\" 并传 \"command\"。命令默认运行在 Windows 写受限沙箱中。快速且免审批的命令会直接返回 HTTP 200 与完整输出；耗时或需人工审批的任务返回 HTTP 202（含 job_id、status 为 \"running\" 或 \"awaiting_approval\"、retry_after_ms）。若状态为 \"awaiting_approval\" 或 \"running\"，不要中断当前工作流或停下来等我在聊天里回复——审批请求会自动推送至本机弹窗或我已配对的远程审批控制台（统一 180 秒 / 3 分钟有效），请直接持续轮询 GET /agent/v1/exec/<job_id>?wait_ms=20000 直到进入终态（\"completed\"、\"failed\"、\"timed_out\"、\"cancelled\"、\"denied\"、\"expired\"）；我一旦点允许/拒绝或任务结束，该接口会立刻返回，无需我回聊天报备。若状态变为 \"expired\"（审批超时）或 \"denied\"（已拒绝），请直接告知我，不要自动重试。轮询请设上限：\"awaiting_approval\" 最多连续 12 次，\"running\" 最多连续 18 次；达到上限仍未结束时，汇报 job_id 与当前状态，并询问是否通过 POST /agent/v1/exec/<job_id>/cancel 中止。");
+    lines.push(`- POST /agent/v1/exec 在已授权的具体项目子目录内执行命令（不可直接传磁盘或系统根目录）。优先使用直调模式：{"root":"目录别名","cwd":"项目相对路径","mode":"direct","program":"git","args":["status"],"reason":"简要意图"}；需要管道或脚本时把 mode 设为 ${shellModesHint} 并传 "command"。命令默认运行在 ${osDisplayName} 写受限沙箱中。快速且免审批的命令会直接返回 HTTP 200 与完整输出；耗时或需人工审批的任务返回 HTTP 202（含 job_id、status 为 "running" 或 "awaiting_approval"、retry_after_ms）。若状态为 "awaiting_approval" 或 "running"，不要中断当前工作流或停下来等我在聊天里回复——审批请求会自动推送至本机弹窗或我已配对的远程审批控制台（统一 180 秒 / 3 分钟有效），请直接持续轮询 GET /agent/v1/exec/<job_id>?wait_ms=20000 直到进入终态（"completed"、"failed"、"timed_out"、"cancelled"、"denied"、"expired"）；我一旦点允许/拒绝或任务结束，该接口会立刻返回，无需我回聊天报备。若状态变为 "expired"（审批超时）或 "denied"（已拒绝），请直接告知我，不要自动重试。轮询请设上限："awaiting_approval" 最多连续 12 次，"running" 最多连续 18 次；达到上限仍未结束时，汇报 job_id 与当前状态，并询问是否通过 POST /agent/v1/exec/<job_id>/cancel 中止。`);
   }
   return `${introduction}
 请用安全卡片收集此连接专用的 agent-token，每次请求发送 Authorization: Bearer <令牌>。使用独立的凭证项，只在请求 ${origin}/agent/v1/ 下的接口时使用。对话中只显示调用结果。${serveHint}

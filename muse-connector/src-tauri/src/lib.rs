@@ -20,6 +20,52 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 type Services = Arc<ServiceController>;
 
+const APPROVAL_NOTIFICATION_ID: i32 = 2002;
+const SWITCH_NOTIFICATION_ID: i32 = 2003;
+
+#[cfg(target_os = "macos")]
+fn send_macos_prompt_notification(
+    app: &tauri::AppHandle,
+    id: i32,
+    language: Language,
+    is_switch: bool,
+) {
+    let body = if is_switch {
+        language.text(
+            "Muse 请求切换连接方式，点击打开 MuseLink 确认。",
+            "Muse requested a connection switch. Click to review in MuseLink.",
+            "Muse が接続方式の切り替えを要求しました。クリックして MuseLink で確認してください。",
+            "Muse가 연결 방식 전환을 요청했습니다. 클릭하여 MuseLink에서 확인하세요.",
+        )
+    } else {
+        language.text(
+            "有新的命令等待审批，点击打开 MuseLink 确认。",
+            "A command is waiting for your approval. Click to review in MuseLink.",
+            "承認待ちのコマンドがあります。クリックして MuseLink で確認してください。",
+            "승인 대기 중인 명령이 있습니다. 클릭하여 MuseLink에서 확인하세요.",
+        )
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .id(id)
+        .title(language.product_name())
+        .body(body)
+        .show();
+}
+
+#[cfg(target_os = "macos")]
+fn focus_main_from_notification(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // 若此前处于全屏 Space，先清除 CanJoinAllSpaces 让 macOS 在激活时自动切回主窗口所在桌面
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.set_visible_on_all_workspaces(false);
+        }
+        let _ = tray::open_main(&handle);
+    });
+}
+
 #[tauri::command]
 fn get_snapshot(
     app: tauri::AppHandle,
@@ -1633,6 +1679,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.set_always_on_top(false);
+                #[cfg(target_os = "macos")]
+                let _ = window.set_visible_on_all_workspaces(false);
                 let close_to_tray = window
                     .try_state::<Services>()
                     .is_none_or(|state| state.desktop_state().close_to_tray);
@@ -1653,12 +1701,33 @@ pub fn run() {
             let _ = app.notification().on_action({
                 let handle = app.handle().clone();
                 move |performed| {
-                    if performed
-                        .notification()
-                        .is_some_and(|n| n.id() == updater::UPDATE_NOTIFICATION_ID)
-                        || performed.action_id() == "tap"
-                    {
+                    let notif_id = performed.notification().map(|n| n.id());
+                    if matches!(
+                        notif_id,
+                        Some(APPROVAL_NOTIFICATION_ID | SWITCH_NOTIFICATION_ID)
+                    ) {
+                        #[cfg(target_os = "macos")]
+                        focus_main_from_notification(&handle);
+                        #[cfg(not(target_os = "macos"))]
+                        tray::show_main(&handle);
+                        return;
+                    }
+                    if notif_id == Some(updater::UPDATE_NOTIFICATION_ID) {
                         updater::open_update_prompt(&handle);
+                        return;
+                    }
+                    if performed.action_id() == "tap" {
+                        let has_prompt = handle.try_state::<Services>().is_some_and(|svc| {
+                            svc.pending_approval_count() > 0 || svc.has_pending_connection_switch()
+                        });
+                        if has_prompt {
+                            #[cfg(target_os = "macos")]
+                            focus_main_from_notification(&handle);
+                            #[cfg(not(target_os = "macos"))]
+                            tray::show_main(&handle);
+                        } else {
+                            updater::open_update_prompt(&handle);
+                        }
                     }
                 }
             });
@@ -1721,6 +1790,11 @@ pub fn run() {
                                 .get_webview_window("main")
                                 .and_then(|w| w.is_visible().ok())
                                 .unwrap_or(false);
+                            #[cfg(target_os = "macos")]
+                            let was_focused = main_handle
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_focused().ok())
+                                .unwrap_or(false);
                             match event {
                                 ApprovalEvent::Requested => {
                                     if events.should_popup_local_desktop() {
@@ -1728,7 +1802,10 @@ pub fn run() {
                                             auto_shown.store(true, Ordering::Release);
                                         }
                                         if let Ok(window) = tray::open_main(&main_handle) {
-                                            // Windows 后台窗口调用 SetForegroundWindow 会被系统拦截，临时置顶才能立即弹出到当前视口上方
+                                            // Windows 后台窗口调用 SetForegroundWindow 会被系统拦截，临时置顶才能立即弹出到当前视口上方；
+                                            // macOS 同步临时允许跨 Space 显示，确保用户切到其他桌面空间时审批窗仍能立刻浮现。
+                                            #[cfg(target_os = "macos")]
+                                            let _ = window.set_visible_on_all_workspaces(true);
                                             let _ = window.set_always_on_top(true);
                                             approval_topmost.store(true, Ordering::Release);
                                             let _ = window.request_user_attention(Some(
@@ -1737,6 +1814,17 @@ pub fn run() {
                                             let _ = window.set_focus();
                                             let _ =
                                                 window.emit("bridge-snapshot", events.snapshot());
+                                        }
+                                        // macOS 全屏应用 Space 会隔离其他应用的普通 NSWindow，未聚焦时补发系统通知横幅
+                                        // 确保用户即便在全屏应用中也能收到右上角提醒，点击横幅即可直达审批弹窗。
+                                        #[cfg(target_os = "macos")]
+                                        if !was_focused {
+                                            send_macos_prompt_notification(
+                                                &main_handle,
+                                                APPROVAL_NOTIFICATION_ID,
+                                                events.desktop_state().language,
+                                                false,
+                                            );
                                         }
                                     } else if let Some(window) =
                                         main_handle.get_webview_window("main")
@@ -1752,12 +1840,16 @@ pub fn run() {
                                         if !has_local_prompt(&events) {
                                             if approval_topmost.swap(false, Ordering::AcqRel) {
                                                 let _ = window.set_always_on_top(false);
+                                                #[cfg(target_os = "macos")]
+                                                let _ = window.set_visible_on_all_workspaces(false);
                                                 let _ = window.request_user_attention(None);
                                             }
                                             if auto_shown.swap(false, Ordering::AcqRel)
                                                 && window.hide().is_ok()
                                             {
                                                 let _ = window.emit("desktop-visibility", false);
+                                                #[cfg(target_os = "macos")]
+                                                let _ = main_handle.hide();
                                             }
                                         }
                                     }
@@ -1790,12 +1882,19 @@ pub fn run() {
                                 .get_webview_window("main")
                                 .and_then(|w| w.is_visible().ok())
                                 .unwrap_or(false);
+                            #[cfg(target_os = "macos")]
+                            let was_focused = main_handle
+                                .get_webview_window("main")
+                                .and_then(|w| w.is_focused().ok())
+                                .unwrap_or(false);
                             match event {
                                 SwitchPromptEvent::Requested => {
                                     if !visible {
                                         auto_shown.store(true, Ordering::Release);
                                     }
                                     if let Ok(window) = tray::open_main(&main_handle) {
+                                        #[cfg(target_os = "macos")]
+                                        let _ = window.set_visible_on_all_workspaces(true);
                                         let _ = window.set_always_on_top(true);
                                         approval_topmost.store(true, Ordering::Release);
                                         let _ = window.request_user_attention(Some(
@@ -1803,6 +1902,15 @@ pub fn run() {
                                         ));
                                         let _ = window.set_focus();
                                         let _ = window.emit("bridge-snapshot", events.snapshot());
+                                    }
+                                    #[cfg(target_os = "macos")]
+                                    if !was_focused {
+                                        send_macos_prompt_notification(
+                                            &main_handle,
+                                            SWITCH_NOTIFICATION_ID,
+                                            events.desktop_state().language,
+                                            true,
+                                        );
                                     }
                                     tray::refresh(&main_handle);
                                 }
@@ -1812,12 +1920,16 @@ pub fn run() {
                                         if !has_local_prompt(&events) {
                                             if approval_topmost.swap(false, Ordering::AcqRel) {
                                                 let _ = window.set_always_on_top(false);
+                                                #[cfg(target_os = "macos")]
+                                                let _ = window.set_visible_on_all_workspaces(false);
                                                 let _ = window.request_user_attention(None);
                                             }
                                             if auto_shown.swap(false, Ordering::AcqRel)
                                                 && window.hide().is_ok()
                                             {
                                                 let _ = window.emit("desktop-visibility", false);
+                                                #[cfg(target_os = "macos")]
+                                                let _ = main_handle.hide();
                                             }
                                         }
                                     }
@@ -1913,6 +2025,17 @@ pub fn run() {
             "데스크톱 앱 초기화에 실패했습니다",
         ));
     application.run(move |app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+            && (!has_visible_windows
+                || controller.pending_approval_count() > 0
+                || controller.has_pending_connection_switch())
+        {
+            focus_main_from_notification(app);
+        }
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if !controller.exiting.swap(true, Ordering::SeqCst) {
                 api.prevent_exit();

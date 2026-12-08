@@ -257,7 +257,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${pad(h)}:${pad(m)}:${pad(sec)}`;
   };
-  return <TooltipProvider><main className="flex h-dvh flex-col" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
+  return <TooltipProvider><main className="flex h-full flex-col overflow-hidden" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
     {leadTimedGrant ? (
       <div
         role="alert"
@@ -305,7 +305,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
         {transitional ? <Spinner data-icon="inline-start" aria-hidden="true" role="presentation" /> : paused ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}{transitional ? stopping ? t("正在暂停…") : t("正在开启…") : paused ? t("开启连接") : t("暂停连接")}
       </Button> : null}
     </header>
-    <Tabs value={page} onValueChange={navigate} className="min-h-0 flex-1 gap-0">
+    <Tabs value={page} onValueChange={navigate} className="min-h-0 flex-1 gap-0 overflow-hidden">
       <nav className="app-shell app-navigation shrink-0" aria-label={t("主导航")}><TabsList className="grid h-10 w-full grid-cols-6">{pages.map(([value, label]) => {
         const showUpdateDot = value === "about" && updater.hasUpdate;
         const tabTitle = showUpdateDot && updater.result?.version

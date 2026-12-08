@@ -82,15 +82,15 @@
       tmHoursUnit: "小时（1–24，上限 24 小时）",
       tmCap1TitleFull: "跳出写受限沙箱",
       tmCap1TitleSandbox: "限定在写受限沙箱内",
-      tmCap1DescFull: "允许命令突破项目目录限制，以当前 Windows 账户权限修改或删除本机任意可写位置的文件",
+      tmCap1DescFull: "允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件",
       tmCap1DescSandbox: "写入仍被锁死在当前授权项目目录与临时目录内；跳出沙箱或触碰敏感目录依然会弹窗确认",
       tmCap2TitleFull: "高危命令与系统变更",
       tmCap2TitleSandbox: "开发工具与只读系统诊断",
-      tmCap2DescFull: "无需逐次确认即可执行 PowerShell/cmd 脚本、修改注册表与系统服务、强制删除或推送代码",
+      tmCap2DescFull: "无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码",
       tmCap2DescSandbox: "自动放行沙箱内的脚本、依赖安装及只读诊断（查事件日志、驱动、服务状态），高危修改仍需确认",
       tmCap3TitleFull: "网络访问与本机数据读取",
       tmCap3TitleSandbox: "网络请求与高危拦截",
-      tmCap3DescFull: "命令可访问外部网络、下载并运行远端脚本，且可读取当前 Windows 账户有权限查看的本机文件",
+      tmCap3DescFull: "命令可访问外部网络、下载并运行远端脚本，且可读取当前系统账户有权限查看的本机文件",
       tmCap3DescSandbox: "可在沙箱内发起常规依赖下载或联网请求，但远端下载即执行等高危行为仍会拦截确认",
       tmDisclaimer: "风险与免责声明：这会带来敏感数据丢失或泄露、提示注入（Prompt Injection）被利用等高危风险。官方强烈不建议设定长时间无人值守免审批；授权仅存内存且随时可一键收回，开启后产生的一切后果由您自行承担。",
       tmDisclaimerLink: "风险与免责声明",
@@ -125,6 +125,9 @@
         unsandboxed: "跳出写受限沙箱",
         shell_powershell: "PowerShell 脚本",
         shell_cmd: "cmd 命令行",
+        shell_sh: "sh 脚本",
+        shell_bash: "Bash 脚本",
+        shell_zsh: "Zsh 脚本",
         system_diag_readonly: "只读系统诊断",
         system_admin_tool: "系统管理工具",
         obfuscated_command: "混淆命令",
@@ -144,6 +147,7 @@
         awaiting_approval: "待审批",
         running: "运行中",
         completed: "成功",
+        exited_nonzero: "异常退出",
         failed: "失败",
         denied: "已拒绝",
         timed_out: "超时",
@@ -231,15 +235,15 @@
       tmHoursUnit: "hours (1–24 max)",
       tmCap1TitleFull: "Escape write-restricted sandbox",
       tmCap1TitleSandbox: "Stays inside write-restricted sandbox",
-      tmCap1DescFull: "Commands may leave the project folder and modify or delete any file writable by your Windows account",
+      tmCap1DescFull: "Commands may leave the project folder and modify or delete any file writable by your OS user account",
       tmCap1DescSandbox: "Writes remain locked to the authorized project folder and temp dir; unsandboxed or sensitive-path requests still prompt",
       tmCap2TitleFull: "High-risk commands & system changes",
       tmCap2TitleSandbox: "Dev tools & read-only diagnostics",
-      tmCap2DescFull: "Run PowerShell/cmd scripts, modify registry/services, force-delete files, or push code without per-command prompts",
+      tmCap2DescFull: "Run shell scripts, modify system configuration/services, force-delete files, or push code without per-command prompts",
       tmCap2DescSandbox: "Auto-approve sandboxed scripts, package installs, and read-only diagnostics (event logs, drivers, services); high-risk changes still prompt",
       tmCap3TitleFull: "Network access & host file reads",
       tmCap3TitleSandbox: "Network requests & high-risk checks",
-      tmCap3DescFull: "Commands can reach external networks, download and run remote scripts, and read any local files accessible to your Windows account",
+      tmCap3DescFull: "Commands can reach external networks, download and run remote scripts, and read any local files accessible to your OS user account",
       tmCap3DescSandbox: "Standard package downloads and network requests run inside the sandbox, while remote download-and-execute chains still prompt",
       tmDisclaimer: "Disclaimer: This introduces serious risks including sensitive data loss/exposure and prompt injection abuse. Unattended long-duration auto-approve is strongly discouraged; grants are memory-only and you assume full responsibility for any consequences.",
       tmDisclaimerLink: "Risks & Disclaimer",
@@ -274,6 +278,9 @@
         unsandboxed: "Unsandboxed",
         shell_powershell: "PowerShell Script",
         shell_cmd: "cmd Shell",
+        shell_sh: "sh Script",
+        shell_bash: "Bash Script",
+        shell_zsh: "Zsh Script",
         system_diag_readonly: "Read-only Diagnostics",
         system_admin_tool: "Admin Tool",
         obfuscated_command: "Obfuscated",
@@ -293,6 +300,7 @@
         awaiting_approval: "Pending",
         running: "Running",
         completed: "Success",
+        exited_nonzero: "Exited",
         failed: "Failed",
         denied: "Denied",
         timed_out: "Timed out",
@@ -380,15 +388,15 @@
       tmHoursUnit: "時間（1–24、上限 24 時間）",
       tmCap1TitleFull: "書き込み制限サンドボックス外での実行",
       tmCap1TitleSandbox: "書き込み制限サンドボックス内に限定",
-      tmCap1DescFull: "プロジェクトフォルダー外のファイルも、現在の Windows アカウント権限で変更・削除できます",
+      tmCap1DescFull: "プロジェクトフォルダー外のファイルも、現在の OS アカウント権限で変更・削除できます",
       tmCap1DescSandbox: "書き込みは許可済みプロジェクトと一時フォルダーに限定され、非サンドボックスや機密領域は引き続き確認が出ます",
       tmCap2TitleFull: "高リスクコマンドとシステム変更",
       tmCap2TitleSandbox: "開発ツールと読み取り専用診断",
-      tmCap2DescFull: "PowerShell / cmd スクリプト、レジストリ・サービス変更、強制削除やコードプッシュを確認なしで実行します",
+      tmCap2DescFull: "シェルスクリプト、システム設定・サービス変更、強制削除やコードプッシュを確認なしで実行します",
       tmCap2DescSandbox: "サンドボックス内のスクリプト・依存関係導入・読み取り専用診断を自動許可し、高リスク変更は引き続き確認します",
       tmCap3TitleFull: "外部通信とローカルデータ読み取り",
       tmCap3TitleSandbox: "通常のネットワーク通信と高リスク確認",
-      tmCap3DescFull: "外部ネットワークへの接続やリモートスクリプト実行ができ、現在の Windows アカウントが読めるローカルファイルにもアクセスできます",
+      tmCap3DescFull: "外部ネットワークへの接続やリモートスクリプト実行ができ、現在の OS アカウントが読めるローカルファイルにもアクセスできます",
       tmCap3DescSandbox: "通常のパッケージ取得や通信はサンドボックス内で許可し、ダウンロード即実行などの高リスク操作は引き続き確認します",
       tmDisclaimer: "免責事項：機密データの消失・漏えいやプロンプトインジェクション悪用のリスクがあります。長時間の無人自動承認は非推奨であり、有効化に伴う一切の結果はご自身の責任となります。",
       tmDisclaimerLink: "リスクと免責事項",
@@ -423,6 +431,9 @@
         unsandboxed: "非サンドボックス",
         shell_powershell: "PowerShell スクリプト",
         shell_cmd: "cmd コマンド",
+        shell_sh: "sh スクリプト",
+        shell_bash: "Bash スクリプト",
+        shell_zsh: "Zsh スクリプト",
         system_diag_readonly: "読み取り専用診断",
         system_admin_tool: "システム管理ツール",
         obfuscated_command: "難読化コマンド",
@@ -442,6 +453,7 @@
         awaiting_approval: "承認待ち",
         running: "実行中",
         completed: "成功",
+        exited_nonzero: "異常終了",
         failed: "失敗",
         denied: "拒否",
         timed_out: "タイムアウト",
@@ -529,15 +541,15 @@
       tmHoursUnit: "시간 (1–24, 최대 24시간)",
       tmCap1TitleFull: "쓰기 제한 샌드박스 해제",
       tmCap1TitleSandbox: "쓰기 제한 샌드박스 내부로 제한",
-      tmCap1DescFull: "프로젝트 폴더 제한을 벗어나 현재 Windows 계정이 쓸 수 있는 모든 위치의 파일을 수정·삭제할 수 있습니다",
+      tmCap1DescFull: "프로젝트 폴더 제한을 벗어나 현재 시스템 계정이 쓸 수 있는 모든 위치의 파일을 수정·삭제할 수 있습니다",
       tmCap1DescSandbox: "쓰기는 허용된 프로젝트 폴더와 임시 폴더로 고정되며, 비샌드박스나 민감 경로 접근은 계속 확인 팝업이 뜹니다",
       tmCap2TitleFull: "고위험 명령 및 시스템 변경",
       tmCap2TitleSandbox: "개발 도구 및 읽기 전용 진단",
-      tmCap2DescFull: "매번 확인 없이 PowerShell/cmd 스크립트 실행, 레지스트리·서비스 변경, 강제 삭제 및 코드 푸시를 수행합니다",
+      tmCap2DescFull: "매번 확인 없이 셸 스크립트 실행, 시스템 설정·서비스 변경, 강제 삭제 및 코드 푸시를 수행합니다",
       tmCap2DescSandbox: "샌드박스 내 스크립트, 패키지 설치, 읽기 전용 진단을 자동 허용하며 고위험 변경은 계속 확인합니다",
       tmCap3TitleFull: "네트워크 접근 및 로컬 데이터 읽기",
       tmCap3TitleSandbox: "일반 네트워크 요청 및 고위험 차단",
-      tmCap3DescFull: "외부 네트워크에 접속해 원격 스크립트를 다운로드·실행할 수 있으며, 현재 Windows 계정이 읽을 수 있는 로컬 파일에 접근할 수 있습니다",
+      tmCap3DescFull: "외부 네트워크에 접속해 원격 스크립트를 다운로드·실행할 수 있으며, 현재 시스템 계정이 읽을 수 있는 로컬 파일에 접근할 수 있습니다",
       tmCap3DescSandbox: "샌드박스 내 일반 패키지 다운로드나 네트워크 요청은 허용하되 원격 다운로드 즉시 실행 등 고위험 동작은 계속 확인합니다",
       tmDisclaimer: "면책 고지: 민감 데이터 유실·유출 및 프롬프트 인젝션 악용 위험이 있습니다. 장시간 무인 자동 승인은 공식적으로 권장하지 않으며, 활성화로 인한 모든 결과는 사용자 책임입니다.",
       tmDisclaimerLink: "위험 및 면책 고지",
@@ -572,6 +584,9 @@
         unsandboxed: "비샌드박스",
         shell_powershell: "PowerShell 스크립트",
         shell_cmd: "cmd 명령줄",
+        shell_sh: "sh 스크립트",
+        shell_bash: "Bash 스크립트",
+        shell_zsh: "Zsh 스크립트",
         system_diag_readonly: "읽기 전용 진단",
         system_admin_tool: "시스템 관리 도구",
         obfuscated_command: "난독화 명령",
@@ -591,6 +606,7 @@
         awaiting_approval: "승인 대기",
         running: "실행 중",
         completed: "성공",
+        exited_nonzero: "비정상 종료",
         failed: "실패",
         denied: "거부됨",
         timed_out: "시간 초과",
@@ -793,6 +809,9 @@
   function modeLabel(mode) {
     if (mode === "powershell") return "PowerShell";
     if (mode === "cmd") return "cmd";
+    if (mode === "sh") return "sh";
+    if (mode === "bash") return "Bash";
+    if (mode === "zsh") return "Zsh";
     return t().modeDirect;
   }
 
@@ -1380,14 +1399,18 @@
       title.textContent = item.token_label;
 
       const pill = document.createElement("span");
-      const ok = item.status === "completed";
+      const nonzeroExit =
+        item.status === "completed" && item.exit_code != null && item.exit_code !== 0;
+      const ok = item.status === "completed" && !nonzeroExit;
       const bad =
+        nonzeroExit ||
         item.status === "failed" ||
         item.status === "denied" ||
         item.status === "timed_out" ||
         item.status === "expired";
       pill.className = `pill ${ok ? "pill-ok" : bad ? "pill-danger" : "pill-warn"}`;
-      const stText = (d.statuses && d.statuses[item.status]) || item.status;
+      const stKey = nonzeroExit ? "exited_nonzero" : item.status;
+      const stText = (d.statuses && d.statuses[stKey]) || item.status;
       pill.textContent = item.exit_code != null ? `${stText} (${item.exit_code})` : stText;
       head.append(title, pill);
 
