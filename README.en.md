@@ -5,13 +5,13 @@
 <h1 align="center">MuseLink — Remote &amp; Multi-Device Connector for Muse</h1>
 
 <p align="center">
-  Securely connect Muse to your Windows, Linux, and macOS computers from anywhere: choose Tailnet-only private or encrypted public HTTPS endpoints, target devices by name, scope multiple Muses with per-token folder trees and OS-handle file isolation, and optionally run commands across all three platforms inside native write-restricted sandboxes (Windows per-workspace SID / Linux <code>bubblewrap</code> + Landlock / macOS Seatbelt) with an out-of-band cross-device approval console, independent PIN, and memory-only timed auto-approve.
+  MuseLink connects Muse safely to your own computers so it can read and write files and run controlled commands strictly within the scope you authorize. It runs on Windows, Linux, and macOS, supports multiple devices and per-Muse tokens, and lets you choose your exposure boundary: Tailnet-only Tailscale Serve or encrypted public HTTPS tunnels. Commands run inside each OS's native write-restricted sandbox, and high-risk actions require confirmation via the local desktop prompt by default or an optional out-of-band cross-device approval console with an independent PIN.
 </p>
 
 <p align="center">
   <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> ·
   <a href="https://github.com/Aenvo/MuseLink/releases/latest">Download latest</a> ·
-  <a href="#quick-start">Quick start</a> · <a href="#build-from-source">Build from source</a> ·
+  <a href="#quick-start">Quick start</a> · <a href="#faq">FAQ</a> · <a href="#build-from-source">Build from source</a> ·
   <a href="CHANGELOG.en.md">Changelog</a>
 </p>
 
@@ -153,6 +153,44 @@ File indexing starts in the background after you first save permissions (Windows
 - **Permission changes & legacy `/api` compatibility**: When you first authorize files, Muse can search, read, and write within that scope. Switching to selected folders preserves only the operations covered by your previous grant; switching from folders to drives requires confirming all operations on the selected drives. The early File Bridge legacy `/api` interface is off by default (all `/api/*` routes return 404 and no legacy token is generated automatically, leaving `/agent/v1` as the sole public surface; pure legacy File Bridge upgrades stay enabled automatically). Toggle it under **Settings → Compatibility** when needed—it stays scoped to selected folders or an existing legacy config without affecting current Muse drive access, preserves legacy read-only settings, and requires an explicit string `content` on legacy `/api/write` requests (send `"content": ""` for empty files).
 - **Multi-Muse tokens, diagnostics & tunnels**: A single host can issue separate tokens for multiple Muses (stored on disk as SHA-256 hashes only; plaintext is shown once on creation or individual rotation with privacy-clipboard copy, and legacy `agent-token` files migrate automatically on upgrade). Each token can scope operations and folder subsets, enable/rotate/revoke independently, and sync its Muse name via `POST /agent/v1/client/identity` alongside an AI-immutable local note shown in approval dialogs and audit logs. Every active authenticated Muse token also has built-in access to isolated diagnostic logs via `GET /agent/v1/logs` (no extra toggle needed; `~/.muse-bridge` raw log files remain protected, audit entries are strictly isolated by calling `token_id` with `/approval/*`, other tokens, and remote device IDs stripped, and runtime logs expose only whitelisted redacted tunnel/index/health/service events capped at 30–50 entries and ≤ 32 KiB). On Linux and macOS, the private credential directory (`0700`) and token files (`0600`) enforce owner-only permissions. Local and endpoint probes use a short-lived memory-only probe credential restricted strictly to `GET /agent/v1/health` regardless of how many folders are authorized; authenticated Muses can also query the read-only `GET /agent/v1/connection` endpoint for the active tunnel provider, exposure (`tailnet` vs `public`), HTTPS port, `tailscale_cli_ready` / `cloudflare_configured` readiness flags, and remote approval/PIN posture (without revealing hostnames, tunnel IDs, or local paths), and request controlled tunnel switches via `POST /agent/v1/connection/switch-request` (never silent: always returns `202 Accepted` and opens a dedicated local desktop confirmation dialog, switching ~500ms after local approval; unconfigured Cloudflare returns `409` with step-by-step local wizard guidance without ever passing credentials through AI, and previously configured Cloudflare settings are preserved when switching back to Tailscale); transient failures keep retrying with bounded backoff up to two minutes, while port or mapping conflicts pause automatic retries and can be recovered via **Retry now** once resolved. Managed Cloudflare named tunnels verify edge readiness via local `/ready` and display process state, edge connection, endpoint check time, and categorized diagnostics (without logging raw tool output). If the Muse cloud computer is joined to the same Tailscale network as this machine and you do not want public exposure, switch to **Tailscale Serve (Tailnet only)** under **Connection**; otherwise use Tailscale Funnel or a Cloudflare named tunnel. Tailscale Funnel supports ports `443` (default), `8443`, and `10000`, while Tailscale Serve supports custom HTTPS ports (`1–65535`) so it can coexist with other services on port `443` (if the chosen port already has a matching `tailscale serve` rule, Funnel mode refuses to auto-upgrade it to public Funnel and prompts you to switch; Serve mode similarly refuses to take over an active public Funnel endpoint; existing matching manual mappings are borrowed so pausing or quitting stops the local API while preserving manual or externally modified rules). Cloudflare named tunnels require an available domain in your account; update the URL in Muse whenever switching providers or ports changes the endpoint.
 - **File size limits, large-file reads & conditional writes**: `/agent/v1/read` supports whole-file JSON reads up to **10 MiB** and returns a content-hash `edit_version` on both whole-file reads and `/agent/v1/write` responses; pass `if_version` when updating an existing file to reject concurrent writes within the same MuseLink instance with HTTP 412 so callers can reread and merge (external local editors do not participate in this commit lock). Also supports `offset`/`limit` chunked reading with **no hard total-file-size limit** (2 MiB default / 4 MiB max per JSON chunk, with `if_match` / `ETag` consistency checks) and `raw=1` raw binary streaming (no Base64 overhead, up to 32 MiB per request; 4 MiB chunks are recommended above 4 MiB for tunnel reliability). Single-file writes are limited to **10 MiB**, and legacy `/api/read` remains at **2 MiB** for v0.3 compatibility.
+
+## FAQ
+
+### Why do I need MuseLink if Muse already runs in the cloud?
+
+Muse runs in the cloud and cannot reach files or developer tools on your local computer on its own. MuseLink runs a controlled local service on your machine and exposes only your authorized folders and command capabilities over an encrypted tunnel, rejecting everything outside that scope (see [Quick start](#quick-start) and [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### Do I need a static public IP or router port forwarding?
+
+No. Connections work through Tailscale Funnel, Tailscale Serve, or a Cloudflare named tunnel on your own domain. If you do not want a public endpoint—and your Muse cloud machine is joined to the same Tailscale network—choose Tailscale Serve so the endpoint stays strictly inside your private Tailnet (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### Does MuseLink route traffic through third-party relay servers or collect my data?
+
+No. MuseLink is open-source under the MIT license and runs entirely on your own computer with no proprietary cloud relay or telemetry backend. Your files and commands travel only over the encrypted Tailscale or Cloudflare tunnel you configure between your computer and Muse.
+
+### How are tokens stored, and what if one leaks?
+
+Only SHA-256 hashes are stored on disk, plaintext is shown once on creation or individual rotation, and tokens are automatically redacted in logs. Each Muse gets its own token with independent operation toggles and folder-tree scoping, so you can disable, rotate, or revoke a single token anytime without disrupting other Muses (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### If the sandbox fails to start, does MuseLink fall back to running unsandboxed?
+
+Never. On Linux, MuseLink prefers `bubblewrap` and falls back to native kernel Landlock LSM (Kernel ≥ 5.13) if `bwrap` or unprivileged user namespaces are unavailable; if no sandbox backend is available on any platform (Windows, Linux, or macOS), command execution is strictly refused fail-closed without ever downgrading to unsandboxed execution (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### Can Muse approve its own commands or expand authorized folders?
+
+No. The cross-device Remote Approval Console (`/approval`) is off by default (returning 404); when enabled, it uses a completely separate out-of-band browser session and strictly rejects requests carrying Muse tokens, while approval sessions cannot call any file or command APIs. Remote control is also shrink-only (L1): it can never add or expand authorized folders on the host (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### Can I connect multiple computers at the same time?
+
+Yes. You can run MuseLink simultaneously across Windows, Linux, and macOS machines; each host has its own device name, connector, and dedicated tokens so you can address any machine by name in Muse without mix-ups (see [Quick start](#quick-start)).
+
+### Is command execution enabled by default?
+
+No. Command execution is supported on Windows, Linux, and macOS, but it is turned off by default everywhere. MuseLink advertises command tools to Muse only after you explicitly enable it under **File Access** and authorize at least one readable and writable project folder (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### What if macOS says MuseLink is damaged or blocked by Gatekeeper?
+
+Because prebuilt macOS packages are not yet Apple Developer ID notarized, Gatekeeper blocks browser-downloaded builds on first launch. Try opening `MuseLink.app` once, then click **Open Anyway** under **System Settings → Privacy & Security**; on macOS Sequoia (15+), run `xattr -dr com.apple.quarantine /Applications/MuseLink.app` once in Terminal (see [Download and install](#download-and-install)).
 
 ## Build from source
 
