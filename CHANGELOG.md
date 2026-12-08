@@ -4,6 +4,13 @@
 
 本文件记录 MuseLink 的功能更新、安全加固与问题修复，随版本发布与推送同步维护。
 
+## [Unreleased]
+
+### 问题修复与体验优化
+- **优化 Tailscale Serve 代理路由排障指引与命令执行参数说明**：在四语接入说明与 README 常见问题中补充 Tailscale Serve 代理路由排查顺序（避免将沙箱/代理走错端口导致的无响应断开误判为设备离线），并明确命令接口的 `timeout_sec` 与直调程序名规则。
+  - 在 `src/lib/agent-setup.ts` 的四语 `tailnetOnly` 提示中补充环境无关的代理路由排查顺序（优先核对 `.ts.net` 是否走环境预留的 Tailnet 代理路由，再核对同网/证书与临时切 Funnel）；在 `POST /agent/v1/exec` 说明中补充可选 `timeout_sec`（默认 60 秒、最高 300 秒）以及 `direct` 模式 `program` 仅接受不含 `/`、`\`、`:` 的裸程序名提示。
+  - 在四语 `README*.md` 的常见问题章节同步新增 Tailscale Serve「本机显示正常但 Muse 连不上/空回复断开」排查条目。
+
 ## [v0.6.0] - 2026-12-08
 
 ### 新增功能

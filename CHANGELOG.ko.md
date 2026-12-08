@@ -4,6 +4,13 @@
 
 이 변경 로그는 MuseLink의 기능 업데이트, 보안 강화 및 버그 수정을 기록하며, 저장소 푸시 및 릴리스와 함께 동기화됩니다.
 
+## [Unreleased]
+
+### 수정 및 개선
+- **Tailscale Serve 프록시 라우팅 점검 안내 및 `exec` 매개변수 설명 보강**: 4개 언어 연결 안내와 README 자주 묻는 질문에 Tailscale Serve 프록시 라우팅 점검 순서를 추가해(샌드박스/프록시 라우팅 오류로 인한 무응답 연결 종료를 기기 오프라인으로 오인하는 문제를 예방) `exec`의 `timeout_sec` 및 `direct` 모드 프로그램 이름 규칙을 명시했습니다.
+  - `src/lib/agent-setup.ts`의 4개 언어 `tailnetOnly` 안내에 환경 독립적인 점검 순서(`.ts.net`용 Tailnet 프록시 라우팅 우선 확인 → 동일 Tailnet·MagicDNS/HTTPS Certificates → 임시 Funnel 전환)를 추가하고, `POST /agent/v1/exec` 설명에 선택 필드 `timeout_sec`(기본 60초, 최대 300초)과 `direct` 모드 `program`의 경로 구분자(`/`, `\`, `:`) 금지 규칙을 보강했습니다.
+  - 4개 언어 `README*.md`의 자주 묻는 질문에 Tailscale Serve 연결 정상 표시 시 무응답 연결 종료 점검 항목을 추가했습니다.
+
 ## [v0.6.0] - 2026-12-08
 
 ### 추가됨

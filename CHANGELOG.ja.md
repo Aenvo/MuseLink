@@ -4,6 +4,13 @@
 
 このファイルは MuseLink の機能追加、セキュリティ強化、不具合修正を記録し、リポジトリのプッシュおよびリリースと同期して更新されます。
 
+## [Unreleased]
+
+### 不具合修正・改善
+- **Tailscale Serve のプロキシ経路トラブルシューティング案内と `exec` パラメーター説明を拡充**：4 言語の接続手順と README よくある質問に Tailscale Serve 向けのプロキシ経路確認順を追加し（サンドボックス／プロキシ経路誤りによる無応答切断を端末オフラインと誤認しないように改善）、`exec` の `timeout_sec` と `direct` モードのプログラム名制約を明記しました。
+  - `src/lib/agent-setup.ts` の 4 言語 `tailnetOnly` 案内に環境非依存の確認順（`.ts.net` 向け Tailnet プロキシ経路 → 同一 Tailnet・MagicDNS／HTTPS Certificates → 一時的な Funnel 切替）を追加し、`POST /agent/v1/exec` の説明へ任意の `timeout_sec`（既定 60 秒・最大 300 秒）と `direct` モードの `program` がパス区切り（`/`、`\`、`:`）不可である旨を追記しました。
+  - 4 言語の `README*.md` よくある質問に、Tailscale Serve で本機は正常表示なのに Muse から無応答切断される場合の切り分け項目を追加しました。
+
 ## [v0.6.0] - 2026-12-08
 
 ### 新機能

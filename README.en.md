@@ -188,6 +188,10 @@ Yes. You can run MuseLink simultaneously across Windows, Linux, and macOS machin
 
 No. Command execution is supported on Windows, Linux, and macOS, but it is turned off by default everywhere. MuseLink advertises command tools to Muse only after you explicitly enable it under **File Access** and authorize at least one readable and writable project folder (see [Access and connection boundaries](#access-and-connection-boundaries)).
 
+### What if MuseLink shows connected under Tailscale Serve, but Muse cannot reach it or gets an empty reply?
+
+Troubleshoot in this order: (1) **Client-side proxy routing (check first)**—if Muse runs inside a sandbox or cloud environment behind an HTTP proxy, requests to `*.ts.net` hosts may need that environment's dedicated Tailnet proxy route or port instead of the default internet egress proxy; using the default egress proxy typically drops connections with no response (such as `RemoteDisconnected` or `Empty reply`), closely mimicking an offline host or stopped app; (2) **Tailnet and certificates**—confirm Muse and your computer are on the same Tailnet with both MagicDNS and HTTPS Certificates enabled in the Tailscale admin console; (3) **Local service status**—verify on the MuseLink **Connection** tab that the tunnel is active and the HTTPS port matches the URL configured in Muse (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
 ### What if macOS says MuseLink is damaged or blocked by Gatekeeper?
 
 Because prebuilt macOS packages are not yet Apple Developer ID notarized, Gatekeeper blocks browser-downloaded builds on first launch. Try opening `MuseLink.app` once, then click **Open Anyway** under **System Settings → Privacy & Security**; on macOS Sequoia (15+), run `xattr -dr com.apple.quarantine /Applications/MuseLink.app` once in Terminal (see [Download and install](#download-and-install)).

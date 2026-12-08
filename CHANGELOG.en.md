@@ -4,6 +4,13 @@
 
 This changelog tracks feature updates, security hardening, and bug fixes for MuseLink, kept in sync with repository pushes and releases.
 
+## [Unreleased]
+
+### Fixed & Improved
+- **Improve Tailscale Serve proxy-routing troubleshooting guidance and `exec` parameter hints**: Added proxy-routing troubleshooting order to all four-locale setup briefs and README FAQs (preventing sandbox/proxy misrouting empty replies from being misdiagnosed as offline hosts), and documented `exec` `timeout_sec` and bare `program` name rules.
+  - Updated the four-locale `tailnetOnly` hint in `src/lib/agent-setup.ts` with an environment-agnostic troubleshooting sequence (check dedicated Tailnet proxy routing for `.ts.net` first, then Tailnet membership/certificates, then temporary Funnel fallback), and documented optional `timeout_sec` (default 60s, max 300s) plus the bare-executable-name requirement (no `/`, `\`, or `:`) for `direct` mode in `POST /agent/v1/exec`.
+  - Added a matching FAQ entry across all four `README*.md` files covering Tailscale Serve unreachable / empty-reply troubleshooting order.
+
 ## [v0.6.0] - 2026-12-08
 
 ### Added
