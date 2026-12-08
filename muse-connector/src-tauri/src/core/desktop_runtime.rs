@@ -7,6 +7,8 @@ mod engine;
 mod input;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod timing;
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(crate) use tests::windows::{DesktopFixture, choose_fixture, launch_fixture, wait_fixture};
@@ -38,6 +40,8 @@ const PENDING_TTL: Duration = Duration::from_secs(120);
 const ACTIVE_TTL: Duration = Duration::from_secs(600);
 const DESKTOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_RECEIPTS: usize = 100;
+#[cfg(all(windows, target_arch = "x86_64"))]
+const PRIMARY_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const INPUT_FRAME_TTL: Duration = Duration::from_secs(45);
 
@@ -247,6 +251,8 @@ struct Session {
     active: Option<Active>,
     refs: HashMap<String, Reference>,
     actions: Actions,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    primary_retry_at: Option<Instant>,
     #[cfg(test)]
     receipts: HashMap<String, StoredReceipt>,
     #[cfg(test)]
@@ -355,6 +361,8 @@ pub(crate) struct DesktopRuntime {
     state: Mutex<State>,
     engine_job: Arc<Semaphore>,
     changes: watch::Sender<u64>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    cua_engine: tokio::sync::OnceCell<cua::Verified>,
     #[cfg(all(test, windows, target_arch = "x86_64"))]
     fixture: Mutex<Option<Arc<DesktopFixture>>>,
 }
@@ -368,6 +376,8 @@ impl DesktopRuntime {
             state: Mutex::new(State::default()),
             engine_job: Arc::new(Semaphore::new(1)),
             changes: watch::channel(0).0,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            cua_engine: tokio::sync::OnceCell::new(),
             #[cfg(all(test, windows, target_arch = "x86_64"))]
             fixture: Mutex::new(None),
         })
@@ -468,6 +478,8 @@ impl DesktopRuntime {
             active: None,
             refs: HashMap::new(),
             actions: Actions::default(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            primary_retry_at: None,
             #[cfg(test)]
             receipts: HashMap::new(),
             #[cfg(test)]
@@ -488,6 +500,38 @@ impl DesktopRuntime {
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
         Ok(state.owned_mut(id, principal)?.remote())
+    }
+
+    pub(crate) async fn wait_status(
+        &self,
+        id: &str,
+        principal: &AgentPrincipal,
+        approval_id: Option<&str>,
+        wait_ms: u64,
+    ) -> DesktopResult<(u16, Value)> {
+        // Subscribe before reading so approval between the read and await is
+        // not lost. No state/access/engine guard is held while waiting.
+        let mut changes = self.subscribe();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms.min(25_000));
+        loop {
+            let result = match approval_id {
+                Some(approval) => self.action_status(id, principal, approval)?,
+                None => (200, self.status(id, principal)?),
+            };
+            let pending = matches!(
+                result.1["status"].as_str(),
+                Some("awaiting_approval" | "running")
+            );
+            let now = tokio::time::Instant::now();
+            if !pending || now >= deadline {
+                return Ok(result);
+            }
+            // Also prune expiry and recheck grants when no event is emitted.
+            tokio::select! {
+                _ = changes.changed() => {},
+                _ = tokio::time::sleep_until(deadline.min(now + DESKTOP_CHECK_INTERVAL)) => {},
+            }
+        }
     }
 
     pub(crate) fn local_state(&self) -> Option<DesktopStateView> {
@@ -1063,6 +1107,34 @@ impl DesktopRuntime {
         cancelled: watch::Receiver<bool>,
         allow_fallback: bool,
     ) -> DesktopResult<Value> {
+        // Remember a proven primary timeout only within this approved HWND
+        // instance. Action preflight/readback always uses the primary engine.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if allow_fallback {
+            let prefer_read_only = {
+                let _access = self.access.legacy_requests.read().unwrap();
+                let mut state = self.state.lock().unwrap();
+                self.prune(&mut state);
+                self.require_input_desktop(&mut state)?;
+                let session = state.current_mut(id)?;
+                if !active.target.is_live() || !active.target.title_matches() {
+                    return Err(DesktopError::WINDOW_CHANGED);
+                }
+                session
+                    .primary_retry_at
+                    .is_some_and(|until| until > Instant::now())
+            };
+            if prefer_read_only {
+                let result = self.capture_read_only(id, active, cancelled).await;
+                if result.is_err()
+                    && let Ok(session) = self.state.lock().unwrap().current_mut(id)
+                {
+                    // A failed fallback must not hide a recovered primary.
+                    session.primary_retry_at = None;
+                }
+                return result;
+            }
+        }
         let snapshot = self
             .snapshot(id, active, &active.target, "window", cancelled.clone())
             .await;
@@ -1070,7 +1142,13 @@ impl DesktopRuntime {
             Ok(data) => data,
             #[cfg(all(windows, target_arch = "x86_64"))]
             Err(SnapshotError::Timeout) if allow_fallback => {
-                return self.capture_read_only(id, active, cancelled).await;
+                let result = self.capture_read_only(id, active, cancelled).await;
+                if result.is_ok()
+                    && let Ok(session) = self.state.lock().unwrap().current_mut(id)
+                {
+                    session.primary_retry_at = Some(Instant::now() + PRIMARY_RETRY_INTERVAL);
+                }
+                return result;
             }
             Err(error) => {
                 let _ = allow_fallback;
@@ -1140,9 +1218,13 @@ impl DesktopRuntime {
         cancelled: watch::Receiver<bool>,
     ) -> DesktopResult<Value> {
         let target = &active.target;
-        let tree = cua::observe(&self.home, target, cancelled, |command| {
-            self.launch(id, Some(target), command)
-        })
+        let tree = async {
+            let driver = self.cua_engine.get_or_try_init(cua::Verified::open).await?;
+            cua::observe(driver, &self.home, target, cancelled, |command| {
+                self.launch(id, Some(target), command)
+            })
+            .await
+        }
         .await
         .map_err(|error| match error {
             DesktopError::WINDOW_CHANGED | DesktopError::NOT_INTERACTIVE => error,

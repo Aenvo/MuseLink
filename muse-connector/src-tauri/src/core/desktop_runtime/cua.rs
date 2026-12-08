@@ -1,5 +1,5 @@
 //! Read-only Windows fallback for a window MuseLink already pinned.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -16,34 +16,94 @@ const WORKER_SHA256: &str = "d8ea0ae1a057f04f3be5855fe915885e184171d4d38048b53a1
 const MAX_OUTPUT: u64 = 512 * 1024;
 const COMPLETE: DesktopError = DesktopError(409, "window_observation_incomplete");
 
+// Cached bytes stay write/delete protected for this runtime's lifetime. No
+// driver process, UI tree, policy, window or actionable reference is cached.
+pub(super) struct Verified {
+    paths: [PathBuf; 2],
+    files: [std::fs::File; 2],
+}
+
+impl Verified {
+    pub(super) async fn open() -> DesktopResult<Self> {
+        tokio::task::spawn_blocking(|| {
+            #[cfg(test)]
+            let _timing = super::timing::Span::new("cua.verify_binaries");
+            #[cfg(test)]
+            let fixture_path = std::env::var_os("MUSELINK_CUA_QA_DIR").map(PathBuf::from);
+            #[cfg(not(test))]
+            let fixture_path: Option<PathBuf> = None;
+            let directory = fixture_path
+                .or_else(bundled_directory)
+                .ok_or(DesktopError::UNAVAILABLE)?;
+            let paths = [
+                directory.join("cua-driver.exe"),
+                directory.join("cua-driver-uia.exe"),
+            ];
+            for path in &paths {
+                super::super::access::reject_reparse_ancestors(path)
+                    .map_err(|_| DesktopError::UNAVAILABLE)?;
+            }
+            let files = [
+                open_verified(&paths[0], DRIVER_SHA256).map_err(|_| DesktopError::UNAVAILABLE)?,
+                open_verified(&paths[1], WORKER_SHA256).map_err(|_| DesktopError::UNAVAILABLE)?,
+            ];
+            Ok(Self { paths, files })
+        })
+        .await
+        .map_err(|_| DesktopError::UNAVAILABLE)?
+    }
+
+    fn revalidate(&self) -> DesktopResult<Vec<std::fs::File>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        #[cfg(test)]
+        let _timing = super::timing::Span::new("cua.revalidate_binaries");
+        self.paths
+            .iter()
+            .zip(&self.files)
+            .map(|(path, verified)| {
+                super::super::access::reject_reparse_ancestors(path)
+                    .map_err(|_| DesktopError::UNAVAILABLE)?;
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .open(path)
+                    .map_err(|_| DesktopError::UNAVAILABLE)?;
+                if identity(&file)? != identity(verified)? {
+                    return Err(DesktopError::UNAVAILABLE);
+                }
+                Ok(file)
+            })
+            .collect()
+    }
+}
+
+fn identity(file: &std::fs::File) -> DesktopResult<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(DesktopError::UNAVAILABLE);
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
 pub(super) async fn observe(
+    verified: &Verified,
     home: &Path,
     pin: &WindowPin,
     mut cancelled: watch::Receiver<bool>,
     launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
 ) -> DesktopResult<Value> {
     #[cfg(test)]
-    let fixture_path = std::env::var_os("MUSELINK_CUA_QA_DIR").map(std::path::PathBuf::from);
-    #[cfg(not(test))]
-    let fixture_path: Option<std::path::PathBuf> = None;
-    let directory = fixture_path
-        .or_else(bundled_directory)
-        .ok_or(DesktopError::UNAVAILABLE)?;
-    let driver = directory.join("cua-driver.exe");
-    let worker = directory.join("cua-driver-uia.exe");
-    let (driver, _files) = tokio::task::spawn_blocking(move || {
-        super::super::access::reject_reparse_ancestors(&driver)
-            .map_err(|_| DesktopError::UNAVAILABLE)?;
-        super::super::access::reject_reparse_ancestors(&worker)
-            .map_err(|_| DesktopError::UNAVAILABLE)?;
-        let files = [
-            open_verified(&driver, DRIVER_SHA256).map_err(|_| DesktopError::UNAVAILABLE)?,
-            open_verified(&worker, WORKER_SHA256).map_err(|_| DesktopError::UNAVAILABLE)?,
-        ];
-        Ok::<_, DesktopError>((driver, files))
-    })
-    .await
-    .map_err(|_| DesktopError::UNAVAILABLE)??;
+    let _timing = super::timing::Span::new("cua.total");
+    let _files = verified.revalidate()?;
 
     let home = home.join("computer-use");
     super::super::access::reject_reparse_ancestors(&home).map_err(|_| DesktopError::UNAVAILABLE)?;
@@ -66,7 +126,7 @@ pub(super) async fn observe(
     });
     std::fs::write(&policy, permission.to_string()).map_err(|_| DesktopError::UNAVAILABLE)?;
 
-    let mut command = Command::new(driver);
+    let mut command = Command::new(&verified.paths[0]);
     configure_child(&mut command, temporary.path());
     command
         .args(["mcp", "--direct", "--text-only"])
@@ -74,12 +134,18 @@ pub(super) async fn observe(
         .env("CUA_DRIVER_POLICY_FILE", policy)
         .env("CUA_TELEMETRY_ENABLED", "0")
         .stdin(Stdio::piped());
-    let mut child = launch(&mut command)?;
+    let mut child = {
+        #[cfg(test)]
+        let _timing = super::timing::Span::new("cua.spawn");
+        launch(&mut command)?
+    };
     let mut input = child.stdin.take().ok_or(DesktopError::INTERRUPTED)?;
     let output = child.stdout.take().ok_or(DesktopError::INTERRUPTED)?;
     let mut output = BufReader::new(output).take(MAX_OUTPUT);
     let exchange =
         async {
+            #[cfg(test)]
+            let initialization = super::timing::Span::new("cua.initialize");
             send(&mut input, json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": { "protocolVersion": "2025-03-26", "capabilities": {},
@@ -94,6 +160,10 @@ pub(super) async fn observe(
                 json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
             )
             .await?;
+            #[cfg(test)]
+            drop(initialization);
+            #[cfg(test)]
+            let _timing = super::timing::Span::new("cua.read_window");
             send(
                 &mut input,
                 json!({
@@ -207,6 +277,35 @@ fn project(result: Value, pid: u32, hwnd: usize, title: &str) -> DesktopResult<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_binaries_stay_pinned_and_reject_another_file_identity() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let home = tempfile::tempdir().unwrap();
+        let paths = [home.path().join("driver"), home.path().join("worker")];
+        for path in &paths {
+            std::fs::write(path, "fixture bytes").unwrap();
+        }
+        let files = paths.each_ref().map(|path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(path)
+                .unwrap()
+        });
+        let mut verified = Verified { paths, files };
+        assert!(verified.revalidate().is_ok());
+        assert!(std::fs::write(&verified.paths[0], "changed").is_err());
+        assert!(std::fs::rename(&verified.paths[0], home.path().join("renamed")).is_err());
+        let other = home.path().join("other");
+        std::fs::write(&other, "fixture bytes").unwrap();
+        verified.paths[0] = other;
+        assert!(matches!(
+            verified.revalidate(),
+            Err(DesktopError::UNAVAILABLE)
+        ));
+    }
 
     fn synthetic() -> Value {
         json!({ "structuredContent": {

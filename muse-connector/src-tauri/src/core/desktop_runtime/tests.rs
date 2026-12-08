@@ -92,6 +92,7 @@ pub(crate) mod windows {
             active: None,
             refs: HashMap::new(),
             actions: Actions::default(),
+            primary_retry_at: None,
             receipts: HashMap::new(),
             input_frame: None,
         }
@@ -103,6 +104,13 @@ pub(crate) mod windows {
 param([string]$operation)
 $ErrorActionPreference = 'Stop'
 switch ($operation) {
+    'batch' {
+        if (Test-Path -LiteralPath (Join-Path $PWD 'stale')) {
+            '{"version":"2.7","ok":true,"data":{"results":[{"command":"get","execution":"completed","ok":false,"error":{"code":"STALE_REF"}}]}}'
+        } else {
+            '{"version":"2.7","ok":true,"data":{"results":[{"command":"get","execution":"completed","ok":true,"data":{"value":"Test action"}},{"command":"is","execution":"completed","ok":true,"data":{"result":true}}]}}'
+        }
+    }
     'snapshot' {
         $counter = Join-Path $PWD 'clicks'
         $count = if (Test-Path -LiteralPath $counter) { @(Get-Content -LiteralPath $counter).Count } else { 0 }
@@ -390,6 +398,124 @@ switch ($operation) {
             .kill_on_drop(true)
             .spawn()
             .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires interactive Windows, pinned drivers and a disposable WPF fixture"]
+    async fn windows_live_read_only_route_boundaries() {
+        let harness = Harness::new();
+        let runtime = &harness.runtime;
+        let principal = harness.issue("Read-only route boundaries");
+        let path = harness.home.path().join("state.json");
+        let mut worker = launch_fixture(&path, "owned");
+        let ready = wait_fixture(&path, |s| s["generation"] == 1).await;
+        let hwnd = ready["target"]["handle"].as_u64().unwrap();
+        let cover = ready["cover"]["handle"].as_u64().unwrap();
+        let id = choose_fixture(
+            runtime,
+            &principal,
+            "cached",
+            hwnd,
+            DesktopMode::Control,
+            false,
+        )
+        .await;
+        let first = runtime.observe(&id, &principal).await.unwrap();
+        let reference = node(&first["tree"], "button", "Export fixture").unwrap()["reference"]
+            .as_str()
+            .unwrap();
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .current_mut(&id)
+            .unwrap()
+            .primary_retry_at = Some(Instant::now() + PRIMARY_RETRY_INTERVAL);
+        let fallback = runtime.observe(&id, &principal).await.unwrap();
+        assert_eq!(fallback["read_only"], true);
+        assert!(
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .current_mut(&id)
+                .unwrap()
+                .refs
+                .is_empty()
+        );
+        let request = serde_json::from_value(
+            json!({"request_id":"old-ref", "reference":reference,"operation":"click"}),
+        )
+        .unwrap();
+        assert_eq!(
+            runtime.request_action(&id, &principal, request),
+            Err(DesktopError(409, "reference_stale_or_action_unavailable"))
+        );
+        // Expiry permits a healthy primary to restore actionable references.
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .current_mut(&id)
+            .unwrap()
+            .primary_retry_at = Some(Instant::now());
+        let recovered = runtime.observe(&id, &principal).await.unwrap();
+        assert_ne!(recovered["read_only"], true);
+        assert!(
+            node(&recovered["tree"], "button", "Export fixture").unwrap()["reference"].is_string()
+        );
+        // Ending a session discards its routing hint along with its references.
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .current_mut(&id)
+            .unwrap()
+            .primary_retry_at = Some(Instant::now() + PRIMARY_RETRY_INTERVAL);
+        runtime.end(&id, None).unwrap();
+        assert_eq!(
+            runtime.observe(&id, &principal).await,
+            Err(DesktopError::INACTIVE)
+        );
+        let next = choose_fixture(
+            runtime,
+            &principal,
+            "new-session",
+            hwnd,
+            DesktopMode::Control,
+            false,
+        )
+        .await;
+        assert!(
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .current_mut(&next)
+                .unwrap()
+                .primary_retry_at
+                .is_none()
+        );
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .current_mut(&next)
+            .unwrap()
+            .primary_retry_at = Some(Instant::now() + PRIMARY_RETRY_INTERVAL);
+        std::fs::write(path.with_extension("json.recreate"), "").unwrap();
+        wait_fixture(&path, |s| s["generation"] == 2).await;
+        assert_eq!(
+            runtime.observe(&next, &principal).await,
+            Err(DesktopError::INACTIVE)
+        );
+        assert_eq!(
+            runtime.status(&next, &principal).unwrap()["status"],
+            "window_changed"
+        );
+        assert!(!path.with_extension(format!("json.{hwnd}.export")).exists());
+        assert!(!path.with_extension(format!("json.{cover}.export")).exists());
+        worker.kill().await.unwrap();
     }
 
     #[tokio::test]

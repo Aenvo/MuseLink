@@ -16,6 +16,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - The first version uses agent-desktop 1.4.0 and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
 
 ### Fixes & Improvements
+- **Shorter waits for desktop observations and approval feedback**. Repeated reads of a timed-out window prefer read-only fallback, and approval state changes can return promptly.
+  - Primary timeout preference lasts up to 30 seconds within the same session and window. Verified driver files stay protected against writing and replacement, with file identity checked before each launch. Two read-only action checks share one process; dispatch and readback remain separate. Status queries support waits of up to 25 seconds; the default still returns immediately.
 - **Remote emergency disable ends desktop assistance**. Disabling a Muse token clears its pending request, ends its active session, and invalidates its control and screenshot references.
   - Actions still waiting for dispatch are cancelled. Actions already delivered or possibly delivered retain their receipt and audit behavior. Grants for other tokens stay valid.
 - **Desktop assistance ends when Windows leaves the interactive desktop**. When MuseLink detects a lock or secure-desktop switch, it ends the session and requires a new local approval to resume.

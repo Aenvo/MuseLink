@@ -1498,11 +1498,13 @@ async fn desktop_action_status(
         Ok(credentials) => credentials,
         Err(response) => return response,
     };
-    desktop_response(
-        &state,
-        &parts,
-        runtime.action_status(&id, &principal, &approval_id),
-    )
+    let result = runtime
+        .wait_status(&id, &principal, Some(&approval_id), desktop_wait_ms(&parts))
+        .await;
+    if !state.check_auth_readonly(auth_header(&parts)) {
+        return unauthorized_response(&state, &parts);
+    }
+    desktop_response(&state, &parts, result)
 }
 
 async fn desktop_action_execute(
@@ -1556,11 +1558,21 @@ async fn desktop_status(
         Ok(credentials) => credentials,
         Err(response) => return response,
     };
-    desktop_response(
-        &state,
-        &parts,
-        runtime.status(&id, &principal).map(|data| (200, data)),
-    )
+    let result = runtime
+        .wait_status(&id, &principal, None, desktop_wait_ms(&parts))
+        .await;
+    if !state.check_auth_readonly(auth_header(&parts)) {
+        return unauthorized_response(&state, &parts);
+    }
+    desktop_response(&state, &parts, result)
+}
+
+fn desktop_wait_ms(parts: &axum::http::request::Parts) -> u64 {
+    query_map(parts.uri.query())
+        .get("wait_ms")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(25_000)
 }
 
 async fn desktop_observe(

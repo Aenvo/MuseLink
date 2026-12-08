@@ -150,6 +150,7 @@ The action receipt reports delivery and verification separately. For delivered o
 ## Access and connection boundaries
 
 - **Desktop assistance (Windows x64, unreleased)**. Desktop assistance is off by default and has a separate permission from files and commands. The Windows x64 installer and portable package bundle agent-desktop 1.4.0 and Cua Driver 0.73.6. MuseLink verifies SHA-256 before starting either driver. Agent-desktop handles standard control actions and captures. If its control tree times out, Cua can return read-only labels for the approved window.
+  - After a control-tree timeout, the same approved window prefers read-only labels for 30 seconds before retrying the primary engine. Every read still verifies the window instance; fallback results carry no action references. Session and action status queries accept `wait_ms` (0–25000 milliseconds, default 0) to wait for approval or execution status changes.
   - MuseLink ends desktop assistance when it detects a Windows lock or switch to the secure desktop. Resuming requires a new local approval.
   - Emergency disable in Remote Approval clears the selected Muse token's pending desktop request, ends its active desktop session, and invalidates its control and screenshot references. Actions already delivered or possibly delivered retain their receipt and audit behavior.
 

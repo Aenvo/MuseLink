@@ -164,6 +164,16 @@ impl Engine {
         mut cancelled: watch::Receiver<bool>,
         launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
     ) -> DesktopResult<Value> {
+        #[cfg(test)]
+        let _timing = super::timing::Span::new(match args.first().copied() {
+            Some("snapshot") => "engine.snapshot",
+            Some("list-surfaces") => "engine.list_surfaces",
+            Some("get") => "engine.get",
+            Some("is") => "engine.is",
+            Some("batch") => "engine.reference_checks",
+            Some("click" | "set-value" | "check" | "uncheck") => "engine.dispatch",
+            _ => "engine.other",
+        });
         let mut command = Command::new(&self.path);
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         if let Some(script) = &self.fixture_script {
@@ -188,7 +198,11 @@ impl Engine {
                 Stdio::null()
             });
 
-        let mut child = launch(&mut command)?;
+        let mut child = {
+            #[cfg(test)]
+            let _timing = super::timing::Span::new("engine.spawn");
+            launch(&mut command)?
+        };
         let output_limit = if args.first() == Some(&"screenshot") {
             MAX_SCREENSHOT_OUTPUT
         } else {

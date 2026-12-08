@@ -422,6 +422,7 @@ impl DesktopRuntime {
                 .map_err(|_| DesktopError::BUSY)?;
             let proposal = entry.proposal.take().ok_or(MISSING)?;
             entry.phase = Phase::Running { started: false };
+            self.signal_change();
             #[cfg(test)]
             {
                 session.input_frame = None;
@@ -545,6 +546,7 @@ impl DesktopRuntime {
                 if let Some(verified) = verified {
                     runtime.action_audit(session, &approval_id, "verify", verified, "system", 200);
                 }
+                runtime.signal_change();
             }
             if started && receipt.retry == "unsafe" {
                 let _ = runtime
@@ -569,28 +571,23 @@ impl DesktopRuntime {
         if !active.target.title_matches() || !reference.target.is_live() {
             return Err(STALE);
         }
+        // These are read-only checks. Reuse one adapter/process while keeping
+        // the actual mutation behind launch_action's single-use reservation.
+        let checks = json!([
+            {"command":"get", "args":{"ref_id":reference.engine_ref,"property":"title"}},
+            {"command":"is", "args":{"ref_id":reference.engine_ref,"property":"enabled"}}
+        ])
+        .to_string();
         let reply = active
             .engine
             .run(
-                &["get", &reference.engine_ref, "--property", "title"],
-                None,
-                cancelled.clone(),
-                |command| self.launch(id, Some(&reference.target), command),
-            )
-            .await?;
-        if reply["ok"] != true || reply["data"]["value"].as_str() != Some(reference.name.as_str()) {
-            return Err(STALE);
-        }
-        let reply = active
-            .engine
-            .run(
-                &["is", &reference.engine_ref, "--property", "enabled"],
+                &["batch", &checks, "--stop-on-error", "--timeout-ms", "6500"],
                 None,
                 cancelled,
                 |command| self.launch(id, Some(&reference.target), command),
             )
             .await?;
-        if reply["ok"] == true && reply["data"]["result"] == true {
+        if reference_confirmed(&reply, &reference.name) {
             Ok(())
         } else {
             Err(STALE)
@@ -726,6 +723,7 @@ impl DesktopRuntime {
                 "system",
                 200,
             );
+            self.signal_change();
         }
     }
 
@@ -745,5 +743,50 @@ impl DesktopRuntime {
             actor,
             code,
         );
+    }
+}
+
+fn reference_confirmed(reply: &Value, name: &str) -> bool {
+    let Some(rows) = reply["data"]["results"].as_array() else {
+        return false;
+    };
+    reply["ok"] == true
+        && rows.len() == 2
+        && rows[0]["command"] == "get"
+        && rows[1]["command"] == "is"
+        && rows
+            .iter()
+            .all(|row| row["ok"] == true && row["execution"] == "completed")
+        && rows[0]["data"]["value"].as_str() == Some(name)
+        && rows[1]["data"]["result"] == true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_batch_requires_both_completed_checks() {
+        let valid = json!({"ok":true,"data":{"results":[
+            {"command":"get","execution":"completed","ok":true,"data":{"value":"Export"}},
+            {"command":"is","execution":"completed","ok":true,"data":{"result":true}}
+        ]}});
+        assert!(reference_confirmed(&valid, "Export"));
+        assert!(!reference_confirmed(&valid, "Other"));
+        for (index, key, value) in [
+            (0, "ok", json!(false)),
+            (1, "ok", json!(false)),
+            (1, "execution", json!("not_started")),
+            (1, "command", json!("get")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["data"]["results"][index][key] = value;
+            assert!(!reference_confirmed(&invalid, "Export"));
+        }
+        let mut invalid = valid.clone();
+        invalid["data"]["results"][1]["data"]["result"] = json!(false);
+        assert!(!reference_confirmed(&invalid, "Export"));
+        invalid["data"]["results"].as_array_mut().unwrap().pop();
+        assert!(!reference_confirmed(&invalid, "Export"));
     }
 }

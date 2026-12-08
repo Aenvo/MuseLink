@@ -8,6 +8,9 @@ use crate::core::agent_tokens::AgentTokenScopes;
 use crate::core::desktop_runtime::{DesktopFixture, DesktopRuntime};
 use crate::core::remote_approval::RemoteApprovalMode;
 
+#[path = "computer_use_tests/performance.rs"]
+mod performance;
+
 const GET: reqwest::Method = reqwest::Method::GET;
 const POST: reqwest::Method = reqwest::Method::POST;
 const SESSIONS: &str = "/agent/v1/computer-use/sessions";
