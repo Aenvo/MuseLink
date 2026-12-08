@@ -135,6 +135,7 @@ pub struct ServiceController {
     setup_error: RwLock<Option<String>>,
     tools: std::sync::Mutex<Option<(Instant, Value)>>,
     tailscale_preflight: std::sync::Mutex<Option<(Instant, crate::tunnel::TailscalePreflight)>>,
+    last_peer_notify: std::sync::Mutex<Option<Instant>>,
     run_id: String,
     port_override: Option<u16>,
     pub exiting: AtomicBool,
@@ -373,6 +374,7 @@ impl ServiceController {
             setup_error: RwLock::new(setup_error),
             tools: std::sync::Mutex::new(None),
             tailscale_preflight: std::sync::Mutex::new(None),
+            last_peer_notify: std::sync::Mutex::new(None),
             run_id: format!(
                 "{}-{}",
                 std::process::id(),
@@ -750,6 +752,29 @@ impl ServiceController {
         } else {
             self.revoke_all_agent_tokens().await
         }
+    }
+
+    pub(crate) fn notify_agent_authenticated(&self, first_use: bool) {
+        const PEER_NOTIFY_THROTTLE: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let needs_peer_stamp = {
+            let status = self.status.borrow();
+            status.api_up && status.funnel_up && status.agent_peer_verified_at.is_none()
+        };
+        let should_push = first_use || needs_peer_stamp || {
+            let guard = self.last_peer_notify.lock().unwrap();
+            guard.is_none_or(|prev| now.duration_since(prev) >= PEER_NOTIFY_THROTTLE)
+        };
+        if !should_push {
+            return;
+        }
+        *self.last_peer_notify.lock().unwrap() = Some(now);
+        let stamp = now_iso();
+        self.status.send_modify(|status| {
+            if status.api_up && status.funnel_up {
+                status.agent_peer_verified_at = Some(stamp);
+            }
+        });
     }
 
     pub(crate) fn notify_client_identity_changed(&self, previous: Option<&str>, current: &str) {
@@ -1451,10 +1476,15 @@ impl ServiceController {
             api_port: port,
             public_verified: None,
             agent_public_verified: None,
+            agent_probe_inconclusive: false,
+            agent_peer_verified_at: None,
+            tailscale_out_of_sync: observation.tailscale_out_of_sync,
+            tailscale_health: observation.tailscale_health,
             effective_https_port: observation.effective_https_port,
             relocated_from: observation.relocated_from,
         };
         let mut log_note = None;
+        let mut sync_warn = None;
         self.status.send_modify(|previous| {
             if previous.api_up
                 && next.api_up
@@ -1469,10 +1499,35 @@ impl ServiceController {
             {
                 next.public_verified = previous.public_verified;
                 next.agent_public_verified = previous.agent_public_verified;
+                next.agent_probe_inconclusive = previous.agent_probe_inconclusive;
                 next.agent_probe_at.clone_from(&previous.agent_probe_at);
+                next.agent_peer_verified_at
+                    .clone_from(&previous.agent_peer_verified_at);
                 if previous.public_verified.is_some() {
                     next.note = previous.note.clone();
                 }
+            }
+            if !previous.tailscale_out_of_sync
+                && next.tailscale_out_of_sync
+                && next.health == Health::Up
+            {
+                let summary = next.tailscale_health.first().cloned().unwrap_or_default();
+                sync_warn = Some(if summary.is_empty() {
+                    msg(
+                        "检测到 Tailscale 与协调服务器同步异常，请检查 Tailscale 状态与本机代理/VPN 分流规则",
+                        "Tailscale appears out of sync with its coordination server; check Tailscale status and local proxy/VPN routing rules",
+                        "Tailscale とコーディネーションサーバーの同期異常を検出しました。Tailscale の状態とローカルのプロキシ／VPN ルーティング設定を確認してください",
+                        "Tailscale과 조정 서버 간 동기화 이상이 감지되었습니다. Tailscale 상태와 로컬 프록시/VPN 라우팅 규칙을 확인하세요",
+                    )
+                } else {
+                    msgf(
+                        "检测到 Tailscale 与协调服务器同步异常（{}），请检查本机代理/VPN 分流规则",
+                        "Tailscale appears out of sync with its coordination server ({}); check local proxy/VPN routing rules",
+                        "Tailscale とコーディネーションサーバーの同期異常を検出しました（{}）。ローカルのプロキシ／VPN ルーティング設定を確認してください",
+                        "Tailscale과 조정 서버 간 동기화 이상이 감지되었습니다({}). 로컬 프록시/VPN 라우팅 규칙을 확인하세요",
+                        &[&summary],
+                    )
+                });
             }
             if previous.health != next.health || previous.note != next.note {
                 let level = match next.health {
@@ -1487,6 +1542,10 @@ impl ServiceController {
         if let Some((level, note)) = log_note {
             self.logs
                 .runtime_event(RuntimeLogCategory::Tunnel, level, &note);
+        }
+        if let Some(warning) = sync_warn {
+            self.logs
+                .runtime_event(RuntimeLogCategory::Tunnel, "warning", &warning);
         }
     }
     pub fn spawn_supervisor(self: &Arc<Self>) {
@@ -2780,7 +2839,8 @@ impl ServiceController {
         self.status.send_if_modified(|status| {
             let verified = status.agent_public_verified.take().is_some();
             let probe_at = status.agent_probe_at.take().is_some();
-            verified || probe_at
+            let inconclusive = std::mem::take(&mut status.agent_probe_inconclusive);
+            verified || probe_at || inconclusive
         });
     }
 
@@ -2790,6 +2850,7 @@ impl ServiceController {
         token_version: Option<&str>,
         policy: &AccessPolicy,
         success: bool,
+        inconclusive: bool,
         failure_detail: Option<&str>,
     ) -> Result<(), String> {
         let _update = self.access_update.lock().await;
@@ -2807,6 +2868,7 @@ impl ServiceController {
         self.record_public_result(expected, |status| {
             status.agent_probe_at = Some(now_iso());
             status.agent_public_verified = Some(success);
+            status.agent_probe_inconclusive = !success && inconclusive;
         })?;
         let message = if success {
             msg(
@@ -2815,6 +2877,23 @@ impl ServiceController {
                 "エントリのヘルスチェックに合格しました",
                 "진입점 상태 검사를 통과했습니다",
             )
+        } else if inconclusive {
+            if let Some(detail) = failure_detail.filter(|s| !s.is_empty()) {
+                msgf(
+                    "本机入口自检未能确认（{}）；不代表对端不可达，请以 Muse 实测为准",
+                    "Local entry self-check was inconclusive ({}); this does not mean peers cannot connect—verify from Muse directly",
+                    "ローカルの疎通自己チェックで確認できませんでした（{}）。外部から接続できないとは限らないため、Muse からの実接続で確認してください",
+                    "로컬 진입점 자가 진단을 확인할 수 없습니다({}). 원격 연결 불가를 의미하지 않으므로 Muse에서 직접 연결해 확인하세요",
+                    &[&detail],
+                )
+            } else {
+                msg(
+                    "本机入口自检未能确认；不代表对端不可达，请以 Muse 实测为准",
+                    "Local entry self-check was inconclusive; this does not mean peers cannot connect—verify from Muse directly",
+                    "ローカルの疎通自己チェックで確認できませんでした。外部から接続できないとは限らないため、Muse からの実接続で確認してください",
+                    "로컬 진입점 자가 진단을 확인할 수 없습니다. 원격 연결 불가를 의미하지 않으므로 Muse에서 직접 연결해 확인하세요",
+                )
+            }
         } else if let Some(detail) = failure_detail.filter(|s| !s.is_empty()) {
             msgf(
                 "入口健康检查未通过（{}）",
@@ -3990,9 +4069,7 @@ mod tests {
                     online: true,
                     url: Some("https://test.ts.net".into()),
                     note: "configured".into(),
-                    effective_https_port: None,
-                    relocated_from: None,
-                    exit_detail: None,
+                    ..Default::default()
                 }))
             })
             .await;
@@ -4092,9 +4169,7 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
-            effective_https_port: None,
-            relocated_from: None,
-            exit_detail: None,
+            ..Default::default()
         };
         controller.publish(
             Health::Up,
@@ -4157,9 +4232,7 @@ mod tests {
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
-            effective_https_port: None,
-            relocated_from: None,
-            exit_detail: None,
+            ..Default::default()
         };
         controller.publish(
             Health::Up,
@@ -4173,7 +4246,14 @@ mod tests {
             .mark_public_result(&expected, false, "legacy failed")
             .unwrap();
         controller
-            .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true, None)
+            .mark_agent_public_result(
+                &expected,
+                token_version.as_deref(),
+                &policy,
+                true,
+                false,
+                None,
+            )
             .await
             .unwrap();
         controller.publish(Health::Up, true, observation, "configured".into(), 1234);
@@ -4185,10 +4265,95 @@ mod tests {
         assert_eq!(controller.status().agent_public_verified, None);
         assert!(
             controller
-                .mark_agent_public_result(&expected, token_version.as_deref(), &policy, true, None)
+                .mark_agent_public_result(
+                    &expected,
+                    token_version.as_deref(),
+                    &policy,
+                    true,
+                    false,
+                    None
+                )
                 .await
                 .is_err()
         );
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn inconclusive_probe_and_peer_activity_track_connection_lifecycle() {
+        let profile = profile();
+        let home = profile.home.clone();
+        let controller = ServiceController::open(profile);
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), home.join("files"))].into(),
+            read: GrantScope::Folders,
+            ..Default::default()
+        };
+        controller.save_file_access(policy.clone()).await.unwrap();
+        controller.set_agent_access(true).await.unwrap();
+        let observation = TunnelObservation {
+            cloudflare_diagnostic: None,
+            configured: true,
+            online: true,
+            url: Some("https://test.ts.net".into()),
+            note: "configured".into(),
+            ..Default::default()
+        };
+        controller.publish(
+            Health::Up,
+            true,
+            observation.clone(),
+            "configured".into(),
+            1234,
+        );
+        let expected = controller.status();
+        let (_, guard, token_version, _) = controller.agent_probe_context().await.unwrap();
+        drop(guard);
+
+        controller
+            .mark_agent_public_result(
+                &expected,
+                token_version.as_deref(),
+                &policy,
+                false,
+                true,
+                Some("stage=connect kind=timeout"),
+            )
+            .await
+            .unwrap();
+        let after_inconclusive = controller.status();
+        assert_eq!(after_inconclusive.agent_public_verified, Some(false));
+        assert!(after_inconclusive.agent_probe_inconclusive);
+        assert!(after_inconclusive.agent_peer_verified_at.is_none());
+
+        controller.notify_agent_authenticated(true);
+        let after_peer = controller.status();
+        assert!(after_peer.agent_peer_verified_at.is_some());
+
+        // Same active connection preserves both fields across periodic publish.
+        controller.publish(Health::Up, true, observation, "configured".into(), 1234);
+        let preserved = controller.status();
+        assert!(preserved.agent_probe_inconclusive);
+        assert!(preserved.agent_peer_verified_at.is_some());
+
+        // Changing endpoint URL resets peer/probe verification state.
+        let switched = TunnelObservation {
+            cloudflare_diagnostic: None,
+            configured: true,
+            online: true,
+            url: Some("https://other.ts.net".into()),
+            note: "configured".into(),
+            ..Default::default()
+        };
+        controller.publish(Health::Up, true, switched, "configured".into(), 1234);
+        let reset = controller.status();
+        assert_eq!(reset.agent_public_verified, None);
+        assert!(!reset.agent_probe_inconclusive);
+        assert!(reset.agent_peer_verified_at.is_none());
+
         controller.shutdown().await;
         drop(controller);
         std::fs::remove_dir_all(home).unwrap();
@@ -4227,14 +4392,12 @@ mod tests {
         let (_probe_secret, _probe_guard, token_version, policy) =
             controller.agent_probe_context().await.unwrap();
         let observation = TunnelObservation {
-            effective_https_port: None,
-            relocated_from: None,
             cloudflare_diagnostic: None,
             configured: true,
             online: true,
             url: Some("https://test.ts.net".into()),
             note: "configured".into(),
-            exit_detail: None,
+            ..Default::default()
         };
         controller.publish(
             Health::Up,
@@ -4249,6 +4412,7 @@ mod tests {
                 &expected,
                 token_version.as_deref(),
                 &policy,
+                false,
                 false,
                 Some("stage=status http=502"),
             )

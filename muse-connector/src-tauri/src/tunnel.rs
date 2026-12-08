@@ -37,6 +37,18 @@ pub struct TunnelStatus {
     pub agent_probe_at: Option<String>,
     pub public_verified: Option<bool>,
     pub agent_public_verified: Option<bool>,
+    /// True when the latest local self-probe failed at transport/connect/timeout
+    /// level (often caused by local proxy/TUN or router hairpinning) rather than
+    /// a definitive HTTP or protocol error.
+    pub agent_probe_inconclusive: bool,
+    /// Timestamp of the latest authenticated call from a real Muse agent token
+    /// on this active connection (excludes internal local health probes).
+    pub agent_peer_verified_at: Option<String>,
+    /// True when `tailscale status --json` reports coordination/control sync
+    /// warnings or the node is offline with active health warnings.
+    pub tailscale_out_of_sync: bool,
+    /// Sanitized Tailscale Health warning excerpts from `tailscale status --json`.
+    pub tailscale_health: Vec<String>,
     /// The port the running mapping actually serves, when a start
     /// relocated away from the configured port. None when no
     /// relocation happened (the configured port is the bound port).
@@ -60,6 +72,10 @@ impl Default for TunnelStatus {
             agent_probe_at: None,
             public_verified: None,
             agent_public_verified: None,
+            agent_probe_inconclusive: false,
+            agent_peer_verified_at: None,
+            tailscale_out_of_sync: false,
+            tailscale_health: Vec::new(),
             effective_https_port: None,
             relocated_from: None,
         }
@@ -72,6 +88,8 @@ pub struct TunnelObservation {
     pub online: bool,
     pub url: Option<String>,
     pub note: String,
+    pub tailscale_out_of_sync: bool,
+    pub tailscale_health: Vec<String>,
     /// Set only when start() relocated the HTTPS port: the port the
     /// running mapping actually serves. Runtime-only: it is published
     /// through the status channel and never persisted into the provider
@@ -98,6 +116,8 @@ impl TunnelObservation {
                 "開発用の模擬接続です。公開エントリは作成されません",
                 "개발용 시뮬레이션 연결입니다. 공용 진입점을 생성하지 않습니다",
             ),
+            tailscale_out_of_sync: false,
+            tailscale_health: Vec::new(),
             effective_https_port: None,
             relocated_from: None,
             exit_detail: None,
@@ -1153,6 +1173,8 @@ impl TunnelManager {
                     },
                     effective_https_port: None,
                     relocated_from: None,
+                    tailscale_out_of_sync: false,
+                    tailscale_health: Vec::new(),
                     exit_detail,
                 })
             }
@@ -1261,6 +1283,7 @@ fn relocate_https_port(
 pub enum TailscalePreflightState {
     NotInstalled,
     LoggedOut,
+    OutOfSync,
     HttpsDisabled,
     Ready,
     Unknown,
@@ -1270,7 +1293,61 @@ pub enum TailscalePreflightState {
 pub struct TailscalePreflight {
     pub state: TailscalePreflightState,
     pub backend_state: Option<String>,
+    #[serde(default)]
+    pub health_warnings: Vec<String>,
+    #[serde(default)]
+    pub coordination_issue: bool,
     pub checked_at: String,
+}
+
+fn is_tailscale_coordination_health_warning(warning: &str) -> bool {
+    let lower = warning.to_ascii_lowercase();
+    [
+        "coordination server",
+        "out of sync",
+        "not in map poll",
+        "map poll",
+        "controlplane",
+        "control server",
+        "unable to connect to control",
+        "could not connect to control",
+        "derp",
+        "relay server",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn extract_tailscale_health(node: &Value) -> (Vec<String>, bool) {
+    let mut warnings = Vec::new();
+    let mut coordination_issue = false;
+    if let Some(entries) = node.get("Health").and_then(Value::as_array) {
+        for entry in entries {
+            let Some(raw) = entry.as_str() else {
+                continue;
+            };
+            let cleaned: String = raw
+                .chars()
+                .filter(|ch| !ch.is_control() || *ch == ' ' || *ch == '\t')
+                .collect();
+            let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+            if collapsed.is_empty() {
+                continue;
+            }
+            if is_tailscale_coordination_health_warning(&collapsed) {
+                coordination_issue = true;
+            }
+            if warnings.len() < 4 {
+                let (sanitized, _) =
+                    crate::core::audit::sanitize_diagnostic_text(&collapsed, true, 200);
+                let trimmed = sanitized.trim();
+                if !trimmed.is_empty() {
+                    warnings.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    (warnings, coordination_issue)
 }
 
 fn has_valid_cert_domain(node: &Value) -> bool {
@@ -1288,8 +1365,16 @@ pub fn evaluate_tailscale_preflight(node: &Value) -> TailscalePreflight {
         .get("BackendState")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let (health_warnings, coordination_issue) = extract_tailscale_health(node);
+    let self_offline = node
+        .get("Self")
+        .and_then(|s| s.get("Online"))
+        .and_then(Value::as_bool)
+        == Some(false);
     let state = if backend_state.as_deref().is_some_and(|s| s != "Running") {
         TailscalePreflightState::LoggedOut
+    } else if coordination_issue || self_offline {
+        TailscalePreflightState::OutOfSync
     } else if !has_valid_cert_domain(node) {
         TailscalePreflightState::HttpsDisabled
     } else {
@@ -1298,6 +1383,8 @@ pub fn evaluate_tailscale_preflight(node: &Value) -> TailscalePreflight {
     TailscalePreflight {
         state,
         backend_state,
+        health_warnings,
+        coordination_issue: coordination_issue || self_offline,
         checked_at: crate::core::audit::now_iso(),
     }
 }
@@ -1307,6 +1394,8 @@ pub async fn probe_tailscale_preflight() -> TailscalePreflight {
         return TailscalePreflight {
             state: TailscalePreflightState::NotInstalled,
             backend_state: None,
+            health_warnings: Vec::new(),
+            coordination_issue: false,
             checked_at: crate::core::audit::now_iso(),
         };
     };
@@ -1314,6 +1403,8 @@ pub async fn probe_tailscale_preflight() -> TailscalePreflight {
         return TailscalePreflight {
             state: TailscalePreflightState::Unknown,
             backend_state: None,
+            health_warnings: Vec::new(),
+            coordination_issue: false,
             checked_at: crate::core::audit::now_iso(),
         };
     };
@@ -1322,6 +1413,8 @@ pub async fn probe_tailscale_preflight() -> TailscalePreflight {
         Err(_) => TailscalePreflight {
             state: TailscalePreflightState::Unknown,
             backend_state: None,
+            health_warnings: Vec::new(),
+            coordination_issue: false,
             checked_at: crate::core::audit::now_iso(),
         },
     }
@@ -1476,15 +1569,20 @@ async fn observe_tailscale_mode(
         ),
     )?;
     let online = node["BackendState"] == "Running" && node["Self"]["Online"] == true;
-    Ok(evaluate_tailscale_status(
+    let (health_warnings, coordination_issue) = extract_tailscale_health(&node);
+    let out_of_sync = coordination_issue || (!online && node["BackendState"] == "Running");
+    Ok(evaluate_tailscale_status_with_health(
         &cfg,
         online,
         port,
         https_port,
         require_funnel,
+        out_of_sync,
+        health_warnings,
     ))
 }
 
+#[cfg(test)]
 fn evaluate_tailscale_status(
     cfg: &Value,
     online: bool,
@@ -1492,6 +1590,43 @@ fn evaluate_tailscale_status(
     https_port: u16,
     require_funnel: bool,
 ) -> TunnelObservation {
+    evaluate_tailscale_status_with_health(
+        cfg,
+        online,
+        port,
+        https_port,
+        require_funnel,
+        false,
+        Vec::new(),
+    )
+}
+
+fn evaluate_tailscale_status_with_health(
+    cfg: &Value,
+    online: bool,
+    port: u16,
+    https_port: u16,
+    require_funnel: bool,
+    tailscale_out_of_sync: bool,
+    tailscale_health: Vec<String>,
+) -> TunnelObservation {
+    let offline_note = || {
+        if tailscale_out_of_sync || !tailscale_health.is_empty() {
+            msg(
+                "Tailscale 节点未在线，可能无法连接协调服务器；请查看 Tailscale 同步状态，并检查本机代理/VPN 分流规则",
+                "The Tailscale node is offline and may be unable to reach the coordination server; check Tailscale sync status and local proxy/VPN routing rules",
+                "Tailscale ノードがオフラインです。コーディネーションサーバーに接続できていない可能性があります。Tailscale の同期状態とローカルのプロキシ／VPN ルーティング設定を確認してください",
+                "Tailscale 노드가 오프라인이며 조정 서버에 연결하지 못했을 수 있습니다. Tailscale 동기화 상태와 로컬 프록시/VPN 라우팅 규칙을 확인하세요",
+            )
+        } else {
+            msg(
+                "Tailscale 节点未在线",
+                "The Tailscale node is offline",
+                "Tailscale ノードがオフラインです",
+                "Tailscale 노드가 오프라인입니다",
+            )
+        }
+    };
     if require_funnel {
         let configured = has_mapping(cfg, port, https_port);
         let serve_only = !configured && has_serve_only_mapping(cfg, port, https_port);
@@ -1506,12 +1641,7 @@ fn evaluate_tailscale_status(
             online,
             url,
             note: if !online {
-                msg(
-                    "Tailscale 节点未在线",
-                    "The Tailscale node is offline",
-                    "Tailscale ノードがオフラインです",
-                    "Tailscale 노드가 오프라인입니다",
-                )
+                offline_note()
             } else if serve_only {
                 msgf(
                     "检测到 HTTPS 端口 {} 已配置 Tailscale Serve（仅内网）；如需仅 Tailnet 访问，请在连接页切换为 Tailscale Serve",
@@ -1535,6 +1665,8 @@ fn evaluate_tailscale_status(
                     "터널이 구성되었지만 공용 진입점은 아직 검증되지 않았습니다",
                 )
             },
+            tailscale_out_of_sync,
+            tailscale_health,
             effective_https_port: None,
             relocated_from: None,
             exit_detail: None,
@@ -1553,12 +1685,7 @@ fn evaluate_tailscale_status(
             online,
             url,
             note: if !online {
-                msg(
-                    "Tailscale 节点未在线",
-                    "The Tailscale node is offline",
-                    "Tailscale ノードがオフラインです",
-                    "Tailscale 노드가 오프라인입니다",
-                )
+                offline_note()
             } else if funnel_on {
                 msgf(
                     "HTTPS 端口 {} 当前已开启公网 Funnel，与仅 Tailnet 内网模式不符",
@@ -1582,6 +1709,8 @@ fn evaluate_tailscale_status(
                     "Tailnet 내부 전달이 구성되었습니다(공용 인터넷에 노출되지 않음). 연결은 아직 검증되지 않았습니다",
                 )
             },
+            tailscale_out_of_sync,
+            tailscale_health,
             effective_https_port: None,
             relocated_from: None,
             exit_detail: None,
@@ -2044,6 +2173,8 @@ mod tests {
             online: true,
             url: Some("https://node.example.ts.net:10000".into()),
             note: "隧道已配置；公网来源尚未验证".into(),
+            tailscale_out_of_sync: false,
+            tailscale_health: Vec::new(),
             effective_https_port: None,
             relocated_from: None,
         };
@@ -2121,9 +2252,74 @@ mod tests {
 
         let ready = evaluate_tailscale_preflight(&json!({
             "BackendState": "Running",
-            "CertDomains": ["my-box.tail99.ts.net"]
+            "CertDomains": ["my-box.tail99.ts.net"],
+            "Self": { "Online": true },
+            "Health": []
         }));
         assert_eq!(ready.state, TailscalePreflightState::Ready);
+        assert!(!ready.coordination_issue);
+        assert!(ready.health_warnings.is_empty());
+
+        let out_of_sync_health = evaluate_tailscale_preflight(&json!({
+            "BackendState": "Running",
+            "CertDomains": ["my-box.tail99.ts.net"],
+            "Self": { "Online": true },
+            "Health": ["Unable to connect to the Tailscale coordination server"]
+        }));
+        assert_eq!(out_of_sync_health.state, TailscalePreflightState::OutOfSync);
+        assert!(out_of_sync_health.coordination_issue);
+        assert_eq!(out_of_sync_health.health_warnings.len(), 1);
+
+        let out_of_sync_offline = evaluate_tailscale_preflight(&json!({
+            "BackendState": "Running",
+            "CertDomains": ["my-box.tail99.ts.net"],
+            "Self": { "Online": false },
+            "Health": []
+        }));
+        assert_eq!(
+            out_of_sync_offline.state,
+            TailscalePreflightState::OutOfSync
+        );
+        assert!(out_of_sync_offline.coordination_issue);
+    }
+
+    #[test]
+    fn evaluate_tailscale_status_surfaces_out_of_sync_guidance() {
+        let cfg = json!({
+            "TCP": { "443": { "HTTPS": true } },
+            "Web": {
+                "box.tail.ts.net:443": {
+                    "Handlers": { "/": { "Proxy": "http://127.0.0.1:18790" } }
+                }
+            }
+        });
+        let offline = evaluate_tailscale_status_with_health(
+            &cfg,
+            false,
+            18790,
+            443,
+            false,
+            true,
+            vec!["Unable to connect to the Tailscale coordination server".into()],
+        );
+        assert!(!offline.online);
+        assert!(offline.tailscale_out_of_sync);
+        assert_eq!(offline.tailscale_health.len(), 1);
+        assert!(offline.note.contains("VPN") || offline.note.contains("协调服务器"));
+
+        let degraded_sync = evaluate_tailscale_status_with_health(
+            &cfg,
+            true,
+            18790,
+            443,
+            false,
+            true,
+            vec!["not in map poll".into()],
+        );
+        assert!(degraded_sync.online);
+        assert!(degraded_sync.configured);
+        assert!(degraded_sync.tailscale_out_of_sync);
+        assert_eq!(degraded_sync.tailscale_health, vec!["not in map poll"]);
     }
     #[cfg(target_os = "macos")]
     #[test]

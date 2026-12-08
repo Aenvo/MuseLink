@@ -34,6 +34,10 @@ export interface TunnelStatus {
   cloudflare_diagnostic?: { message: string; time: string } | null;
   agent_probe_at?: string | null;
   public_verified: boolean | null; agent_public_verified: boolean | null;
+  agent_probe_inconclusive?: boolean;
+  agent_peer_verified_at?: string | null;
+  tailscale_out_of_sync?: boolean;
+  tailscale_health?: string[];
   effective_https_port?: number | null;
   relocated_from?: number | null;
 }
@@ -192,10 +196,12 @@ export interface RemoteApprovalSnapshot {
   devices: RemoteApprovalDeviceView[];
   pending_pairing: PendingPairingView | null;
 }
-export type TailscalePreflightState = "not_installed" | "logged_out" | "https_disabled" | "ready" | "unknown";
+export type TailscalePreflightState = "not_installed" | "logged_out" | "out_of_sync" | "https_disabled" | "ready" | "unknown";
 export interface TailscalePreflight {
   state: TailscalePreflightState;
   backend_state: string | null;
+  health_warnings?: string[];
+  coordination_issue?: boolean;
   checked_at: string;
 }
 export interface Snapshot {

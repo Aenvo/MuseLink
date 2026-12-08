@@ -188,9 +188,17 @@ Muse 运行在云端，本身碰不到你本地的文件和开发环境。MuseLi
 
 不是。Windows、Linux 与 macOS 三端均支持受控命令执行，但默认全部关闭；只有当你在本机「文件权限」主动开启并至少授权一个可读写的项目目录后，MuseLink 才会向 Muse 公布命令能力（详见 [权限与连接边界](#权限与连接边界)）。
 
+### 在沙箱里运行 Playwright / Puppeteer 等多进程工具报「拒绝访问」怎么办？
+
+写受限沙箱默认面向常规单进程及工作区内命令；需要拉起外部驱动或子进程的多进程运行时（如 Playwright、Puppeteer、Electron 等）被沙箱拦截属于预期安全边界，不应放宽沙箱隔离。请在 `POST /agent/v1/exec` 中显式传入 `"unsandboxed": true` 并经本机或远程审批确认后以非沙箱模式运行；MuseLink 也会在检测到此类拦截时通过 `sandbox_hint` 字段主动提示切换（详见 [权限与连接边界](#权限与连接边界)）。
+
 ### 使用 Tailscale Serve 时，本机显示正常连接但 Muse 连不上或报空回复断开怎么办？
 
 请按以下顺序排查：① **Muse 侧代理路由（最优先）**——若 Muse 运行在带 HTTP 代理的沙箱或云端环境中，访问 `*.ts.net` 地址可能需要走该环境为 Tailnet 预留的专用代理路由或端口，而不是默认外网出口；走错默认出口时常见现象是连接被远端无响应断开（如 `RemoteDisconnected` / `Empty reply`），表现极像电脑离线或应用未运行，应先核对代理路由再判断设备状态；② **Tailnet 与证书配置**——确认 Muse 与本机已加入同一 Tailnet，且 Tailscale 管理台已开启 MagicDNS 与 HTTPS Certificates；③ **本机服务状态**——在 MuseLink「连接」页核对服务处于「已连接」状态、HTTPS 端口与 Muse 中配置的地址一致（详见 [权限与连接边界](#权限与连接边界)）。
+
+### 本机入口自检失败，或 Tailscale 提示 Out of sync / 接入后突然掉线怎么办？
+
+先区分两类常见原因：① **本机自检未能确认不等于对端不可达**——本机访问自己的 `*.ts.net` 地址常受本机代理/VPN 路由或家用路由器不支持 NAT 回流影响，即使本机自检未能确认，Muse 从外部或同 Tailnet 仍可能正常连入；可直接跳过自检交由 Muse 实测，收到真实 Muse 调用后状态会自动转为「已确认可达」。② **本机代理/VPN 影响了 Tailscale 同步**——若 Tailscale 出现 `Out of sync`、无法连接协调服务器或连接一段时间后超时掉线，请检查本机的代理/VPN 环境（包括但不限于 TUN 模式、所用节点对协调服务器的连通性与分流规则）；必要时为 Tailscale 配置直连放行（优先放行 `tailscaled` / `tailscale` 进程、排除或直连 `100.64.0.0/10` 网段、直连 `tailscale.com` 与 `tailscale.io` 域名，详见 [权限与连接边界](#权限与连接边界)）。
 
 ### macOS 提示「已损坏」或被 Gatekeeper 拦截怎么办？
 

@@ -504,22 +504,32 @@ impl AccessRuntime {
         Some(AgentPrincipal::from_record(&active.tokens[idx].record))
     }
 
+    #[cfg(test)]
     pub(crate) fn authenticate_agent(&self, header: Option<&str>) -> Option<AgentPrincipal> {
-        let principal = self.authenticate_agent_readonly(header)?;
-        self.touch_token_last_used(&principal.token_id);
-        Some(principal)
+        self.authenticate_agent_with_first_use(header)
+            .map(|(principal, _)| principal)
     }
 
-    fn touch_token_last_used(&self, token_id: &str) {
+    pub(crate) fn authenticate_agent_with_first_use(
+        &self,
+        header: Option<&str>,
+    ) -> Option<(AgentPrincipal, bool)> {
+        let principal = self.authenticate_agent_readonly(header)?;
+        let first_use = self.touch_token_last_used(&principal.token_id);
+        Some((principal, first_use))
+    }
+
+    fn touch_token_last_used(&self, token_id: &str) -> bool {
         self.pending_secrets.lock().unwrap().remove(token_id);
         let now_str = now_iso();
         let mut active = self.active.write().unwrap();
         let Some(item) = active.tokens.iter_mut().find(|t| t.record.id == token_id) else {
-            return;
+            return false;
         };
         let previous = item.record.last_used_at.clone();
+        let first_use = previous.is_none();
         item.record.last_used_at = Some(now_str);
-        let should_flush = {
+        let should_flush = first_use || {
             let mut flush = self.last_used_flush.lock().unwrap();
             let now = Instant::now();
             if flush.is_none_or(|prev| now.duration_since(prev) >= LAST_USED_FLUSH_INTERVAL) {
@@ -535,6 +545,7 @@ impl AccessRuntime {
             // Keep memory state updated even if periodic last_used_at flush hits transient I/O.
             let _ = previous;
         }
+        first_use
     }
 
     pub(crate) fn flush_token_metadata(&self) {

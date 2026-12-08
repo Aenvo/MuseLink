@@ -7,6 +7,13 @@
 ## [Unreleased]
 
 ### 不具合修正・改善
+- **サンドボックスでマルチプロセスツールが拒否された際の診断ヒントと接続手順の境界説明を追加**：サンドボックスの隔離強度を緩めることなく、外部ドライバーや子プロセス起動でアクセス拒否終了した場合に `"unsandboxed": true` での再実行を促す `sandbox_hint` を返し、4 言語の接続手順と README よくある質問にも明記しました。
+  - `core/exec_runtime.rs` の `ExecJobView` に任意フィールド `sandbox_hint` を追加し、サンドボックス実行が非 0 終了かつアクセス拒否＋子プロセス／ドライバー起動の特徴（Playwright の `WinError 5` / `EACCES` 等）を同時に満たす場合のみ 4 言語ヒントを付与（通常の単一プロセスコマンドには影響なし）。
+  - `src/lib/agent-setup.ts` と 4 言語の `README*.md` よくある質問で、Playwright・Puppeteer・Electron 等のマルチプロセスツールはサンドボックス内で再試行せず `"unsandboxed": true` で承認後に実行する旨を追記しました。
+- **初回接続フローを改善：疎通自己チェックの強制ブロック解除、トークン接続状態と名前同期状態の分離、新規トークン画面での接続手順ボタン常時表示、ガイド完了時の自動非表示、Tailscale 同期異常の検知を追加**：ローカル自己チェックの接続／タイムアウト失敗は非ブロッキングの参考案内に緩和し、実際の Muse 通信を受信すると自動的に「到達確認済み」を優先表示します。トークンは初回認証リクエスト直後に「接続済み・名前未同期」へ切り替わり、新規トークン画面でも「接続手順をコピー」を常に表示（条件未達時は理由を明示）。初回設定完了後は右下のガイドボタンを自動で隠し「接続」画面のボタン表記を「ガイドを閉じる」へ統一しました。さらに Tailscale の `Health` 警告を解析してコーディネーションサーバー同期異常を検知し、本機のプロキシ／VPN 見直しを案内します。
+  - `src-tauri/src/lib.rs` と `service.rs` で `.ts.net` 宛ローカル検証に `.no_proxy()` を適用し、通信／タイムアウト未確認（`agent_probe_inconclusive`）と確定的な HTTP／プロトコル異常を分離。実 Muse トークンによる初回認証時に `agent_peer_verified_at` を記録（内部ヘルスプローブは除外）して即座に `bridge-snapshot` を配信し、`setup-guide.tsx`・`connection-presentation.ts`・`overview.tsx`・`App.tsx` でゲート解除と実通信優先表示を反映しました。
+  - `src/components/agent-connection.tsx` でトークンの接続状態と Muse 名同期を分離し、新規／ローテーションダイアログの「接続手順をコピー」を条件付き非表示から常時表示（未接続・デバイス名未保存時は無効表示＋理由案内）へ変更しました。
+  - `src-tauri/src/tunnel.rs`・`service.rs`・`src/pages/connection.tsx` で `tailscale status --json` の `Health` 配列を解析して同期異常（`OutOfSync` / `tailscale_out_of_sync`）を検知・ログ出力・UI 案内し、4 言語の `README*.md` よくある質問に本機側プロキシ／VPN の切り分け項目を追加しました。
 - **Tailscale Serve のプロキシ経路トラブルシューティング案内と `exec` パラメーター説明を拡充**：4 言語の接続手順と README よくある質問に Tailscale Serve 向けのプロキシ経路確認順を追加し（サンドボックス／プロキシ経路誤りによる無応答切断を端末オフラインと誤認しないように改善）、`exec` の `timeout_sec` と `direct` モードのプログラム名制約を明記しました。
   - `src/lib/agent-setup.ts` の 4 言語 `tailnetOnly` 案内に環境非依存の確認順（`.ts.net` 向け Tailnet プロキシ経路 → 同一 Tailnet・MagicDNS／HTTPS Certificates → 一時的な Funnel 切替）を追加し、`POST /agent/v1/exec` の説明へ任意の `timeout_sec`（既定 60 秒・最大 300 秒）と `direct` モードの `program` がパス区切り（`/`、`\`、`:`）不可である旨を追記しました。
   - 4 言語の `README*.md` よくある質問に、Tailscale Serve で本機は正常表示なのに Muse から無応答切断される場合の切り分け項目を追加しました。

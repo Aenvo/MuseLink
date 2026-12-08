@@ -7,6 +7,13 @@
 ## [Unreleased]
 
 ### 问题修复与体验优化
+- **补充沙箱拦截多进程工具时的诊断引导与接入边界说明**：不放宽沙箱安全隔离，在沙箱任务因拉起外部驱动或子进程被拒绝访问失败时自动附带 `sandbox_hint` 引导改用 `"unsandboxed": true` 申请非沙箱执行，并同步补齐四语接入说明与 README 常见问题。
+  - 在 `core/exec_runtime.rs` 的 `ExecJobView` 新增可选字段 `sandbox_hint`，仅在沙箱命令非零退出且输出同时命中权限拒绝与子进程/驱动特征（如 Playwright `WinError 5` / `EACCES`）时返回四语切换提示，不干扰普通单进程命令。
+  - 在 `src/lib/agent-setup.ts` 与四语 `README*.md` 常见问题中明确写受限沙箱面向单进程/工作区内命令，多进程工具应显式传 `"unsandboxed": true` 经确认后在非沙箱模式运行。
+- **优化首次接入链路：解除入口自检硬门禁、拆分令牌接入与名称同步状态、常显弹窗接入说明按钮、完善指引关闭体验并增加 Tailscale 同步异常识别**：本机自检连接/超时失败现降级为非阻断参考提示，收到真实 Muse 活跃调用后自动优先显示「已确认可达」；令牌在任意已认证调用后立即切换为「已接入 · 未同步名称」而非长期停在等待同步；新建令牌弹窗始终显示「复制接入说明」并在前置条件未就绪时直出原因；首次配置完成后自动隐藏右下角指引浮窗并将「连接」页按钮改为「关闭指引」；同时自动读取 Tailscale `Health` 告警识别协调服务器失联并提示排查本机代理/VPN 分流规则。
+  - 在 `src-tauri/src/lib.rs` 与 `service.rs` 中将 `.ts.net` 本机探测默认绕过系统 HTTP 代理（`.no_proxy()`），区分传输/超时类未确认结果（`agent_probe_inconclusive`）与确定性 HTTP/协议异常，并在收到真实 Muse 专用令牌调用时记录 `agent_peer_verified_at`（排除内部健康探针）且于令牌首次使用时立即推送 `bridge-snapshot` 消除 15 秒轮询延迟；前端 `setup-guide.tsx`、`connection-presentation.ts`、`overview.tsx` 与 `App.tsx` 同步取消自检对向导下一步的硬阻断、对未确认结果改用温和提示，并以真实 Muse 实测状态优先。
+  - 在 `src/components/agent-connection.tsx` 将令牌主标题与「是否已使用」和「是否已同步 Muse 名称」解耦（已调用未同步时显示「已接入 · 未同步名称」并附说明），并将新建/轮换令牌弹窗的「复制接入说明」按钮由条件隐藏改为常显，未开启连接或未保存设备名时置灰并展示明确前置提示。
+  - 在 `src-tauri/src/tunnel.rs`、`service.rs` 与 `src/pages/connection.tsx` 解析 `tailscale status --json` 的 `Health` 告警数组与节点在线状态，识别协调服务器失联/同步异常（`OutOfSync` / `tailscale_out_of_sync`）并记录脱敏运行日志、展示排障引导，同时在四语 `README*.md` 常见问题中补充本机代理/VPN 排查说明。
 - **优化 Tailscale Serve 代理路由排障指引与命令执行参数说明**：在四语接入说明与 README 常见问题中补充 Tailscale Serve 代理路由排查顺序（避免将沙箱/代理走错端口导致的无响应断开误判为设备离线），并明确命令接口的 `timeout_sec` 与直调程序名规则。
   - 在 `src/lib/agent-setup.ts` 的四语 `tailnetOnly` 提示中补充环境无关的代理路由排查顺序（优先核对 `.ts.net` 是否走环境预留的 Tailnet 代理路由，再核对同网/证书与临时切 Funnel）；在 `POST /agent/v1/exec` 说明中补充可选 `timeout_sec`（默认 60 秒、最高 300 秒）以及 `direct` 模式 `program` 仅接受不含 `/`、`\`、`:` 的裸程序名提示。
   - 在四语 `README*.md` 的常见问题章节同步新增 Tailscale Serve「本机显示正常但 Muse 连不上/空回复断开」排查条目。

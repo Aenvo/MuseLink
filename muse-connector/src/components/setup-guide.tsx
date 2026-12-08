@@ -31,6 +31,7 @@ type GuideProps = {
   activation: number;
   onExpand: () => void;
   onCollapse: () => void;
+  onDismiss: () => void;
   onNavigate: (page: string, target?: string) => void;
   onHeightChange: (height: number) => void;
   onProgressChange: (inProgress: boolean) => void;
@@ -39,7 +40,7 @@ type GuideProps = {
 };
 
 export default function SetupGuide({
-  snapshot, bridge, deviceName, storageKey, page, expanded, suspended, activation, onExpand, onCollapse,
+  snapshot, bridge, deviceName, storageKey, page, expanded, suspended, activation, onExpand, onCollapse, onDismiss,
   onNavigate, onHeightChange, onProgressChange, confirm, onTestPublicConnection,
 }: GuideProps) {
   const { language, t, diagnostic } = useLanguage();
@@ -92,8 +93,11 @@ export default function SetupGuide({
   const saved = scope && verification?.scope === scope && (!address || verification.address === address) ? verification : null;
   const readConfirmed = saved?.read === true;
   const handedOff = !!saved && !!address;
-  const publicReady = !!address && status.agent_public_verified === true;
-  const canHandoff = publicReady || (handedOff && status.agent_public_verified !== false);
+  const peerVerified = !!address && !!status.agent_peer_verified_at;
+  const probeInconclusive = !!address && status.agent_public_verified === false && !!status.agent_probe_inconclusive;
+  const deterministicFailure = !!address && status.agent_public_verified === false && !status.agent_probe_inconclusive && !peerVerified;
+  const publicReady = !!address && (status.agent_public_verified === true || peerVerified);
+  const canHandoff = !!address && (!deterministicFailure || handedOff);
   const recommended = !accessReady ? 0 : readConfirmed ? 3 : !canHandoff ? 1 : handedOff ? 3 : 2;
   const selectable = [true, accessReady, canHandoff, handedOff || readConfirmed];
   const active = review?.recommended === recommended && selectable[review.step] ? review.step : recommended;
@@ -315,7 +319,7 @@ export default function SetupGuide({
     }
   };
   const next = (read: boolean) => {
-    if (!address || !scope || busy || (read ? !handedOff : !publicReady || !instructions)) return;
+    if (!address || !scope || busy || (read ? !handedOff : !canHandoff || !instructions)) return;
     const value = { scope, alias, address, read };
     saveSetupVerification(verificationKey, value);
     setVerification(value);
@@ -324,6 +328,10 @@ export default function SetupGuide({
     focusNext.current = true;
   };
   const collapse = () => {
+    if (finished) {
+      onDismiss();
+      return;
+    }
     restoreCollapsedFocus.current = true;
     onCollapse();
   };
@@ -363,21 +371,42 @@ export default function SetupGuide({
       content = <p>{localReady
         ? t("模拟连接已启动。本机阶段已完成，公网验证和 Muse 试用需在正式环境完成。")
         : t("此环境只启动本机模拟连接。公网验证将在正式环境完成。")}</p>;
-      action = localReady ? <Button size="sm" onClick={collapse}>{t("收起引导")}</Button>
+      action = localReady ? <Button size="sm" onClick={onDismiss}>{t("关闭指引")}</Button>
         : <Button size="sm" disabled={busy || waiting} onClick={() => void run("startConnection", "toggle_connection", { enable: true })}>
           {waiting || busy ? t("正在开启…") : t("开启模拟连接")}
         </Button>;
     } else if (address) {
       content = <>
         <p className="break-all">{tailscaleServe ? t("Tailnet 地址") : t("公网地址")} <span className="select-text text-foreground">{address}</span></p>
-        <p role="status">{publicReady
-          ? (tailscaleServe ? t("Muse 专用令牌的 Tailnet 验证已通过。") : t("Muse 专用令牌的公网验证已通过。"))
-          : status.agent_public_verified === false
-            ? (tailscaleServe ? t("Tailnet 验证未通过，请重试。") : t("公网验证未通过，请重试。"))
-            : (tailscaleServe ? t("使用 Muse 专用令牌验证此 Tailnet 入口。") : t("使用 Muse 专用令牌验证此公网入口。"))}</p>
+        <p role="status">{peerVerified
+          ? t("已收到 Muse 实测连接，入口已确认可达。")
+          : publicReady
+            ? (tailscaleServe ? t("本机 Tailnet 自检已通过。") : t("本机公网自检已通过。"))
+            : probeInconclusive
+              ? t("本机自检未能确认（本机代理/VPN 或路由器不支持回流时常见，不代表对端不可达），可直接继续并交由 Muse 实测。")
+              : deterministicFailure
+                ? (tailscaleServe ? t("Tailnet 入口响应异常，请检查设置后重试。") : t("公网入口响应异常，请检查设置后重试。"))
+                : t("连接已就绪，可直接进入下一步接入 Muse，或按需先做一次本机自检。")}</p>
+        {status.tailscale_out_of_sync ? (
+          <p className="break-words text-status-warning" role="status">
+            {t("检测到本机 Tailscale 与协调服务器同步异常，请先检查 Tailscale 状态与本机代理/VPN 分流规则。")}
+          </p>
+        ) : null}
       </>;
-      action = publicReady ? <Button size="sm" onClick={() => showStep(handedOff ? 3 : 2)}>{t("继续到 Muse")}<ArrowRight data-icon="inline-end" /></Button>
-        : <Button size="sm" disabled={busy} onClick={onTestPublicConnection}>{status.agent_public_verified === false ? (tailscaleServe ? t("重试 Tailnet 验证") : t("重试公网验证")) : (tailscaleServe ? t("验证 Tailnet 连接") : t("验证公网连接"))}</Button>;
+      action = <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant={canHandoff ? "outline" : "default"} disabled={busy} onClick={onTestPublicConnection}>
+          {deterministicFailure
+            ? (tailscaleServe ? t("重试 Tailnet 验证") : t("重试公网验证"))
+            : probeInconclusive || publicReady
+              ? t("重新自检")
+              : t("本机自检（可选）")}
+        </Button>
+        {canHandoff ? (
+          <Button size="sm" onClick={() => showStep(handedOff ? 3 : 2)}>
+            {t("继续到 Muse")}<ArrowRight data-icon="inline-end" />
+          </Button>
+        ) : null}
+      </div>;
     } else {
       const preflight = usesTailscale && installed && !development ? bridge.tailscalePreflight : null;
       const needsHttpsCert = preflight?.state === "https_disabled"
@@ -395,6 +424,11 @@ export default function SetupGuide({
             {t("Tailscale 已安装，但尚未登录或未运行。请先在 Tailscale 客户端完成登录。")}
           </p>
         ) : null}
+        {preflight?.state === "out_of_sync" ? (
+          <p className="break-words text-status-warning" role="status">
+            {t("检测到本机 Tailscale 与协调服务器同步异常，请先检查 Tailscale 状态与本机代理/VPN 分流规则。")}
+          </p>
+        ) : null}
         {preflight?.state === "https_disabled" ? (
           <p className="break-words text-status-warning" role="status">
             {t("检测到 Tailnet 尚未开启 HTTPS Certificates，请先在 Tailscale 管理台 DNS 页面启用。")}
@@ -403,7 +437,7 @@ export default function SetupGuide({
         {desktop.desired_enabled && status.note !== actionError?.message ? <p className="break-words" role="status">{diagnostic(status.note)}</p> : null}
         {status.relocated_from != null && status.effective_https_port != null ? <p className="break-words" role="status">{t("HTTPS 端口 {0} 不可用，已自动切换到端口 {1} 继续运行。", status.relocated_from, status.effective_https_port)}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {!installed || preflight?.state === "logged_out" || preflight?.state === "https_disabled" ? (
+          {!installed || preflight?.state === "logged_out" || preflight?.state === "out_of_sync" || preflight?.state === "https_disabled" ? (
             <Button size="sm" variant="outline" disabled={busy || refreshing || bridge.preflightChecking} onClick={() => void refreshTools()}>
               <RefreshCw data-icon="inline-start" />{refreshing || bridge.preflightChecking ? t("正在检测…") : t("重新检测")}
             </Button>
@@ -487,14 +521,14 @@ export default function SetupGuide({
     action = <Button
       size="sm"
       variant={showCredentialActions ? "default" : "outline"}
-      disabled={busy || !scope || (!publicReady && !handedOff) || (!showCredentialActions)}
+      disabled={busy || !scope || (!canHandoff && !handedOff) || (!showCredentialActions)}
       onClick={() => handedOff ? showStep(3) : next(false)}
     >
       {handedOff ? t("查看试用") : t("已填写，继续")}
     </Button>;
   } else if (readConfirmed) {
     content = <p role="status" className="text-foreground">{t("已在 Muse 完成首次试用。后续可在「连接」页为更多 Muse 分别创建独立令牌与权限范围。")}</p>;
-    action = <Button size="sm" onClick={collapse}>{t("收起引导")}</Button>;
+    action = <Button size="sm" onClick={onDismiss}>{t("关闭指引")}</Button>;
   } else {
     content = <>
       {deviceName.saved ? <p>{t("请在 Muse 中指定设备「{0}」。", deviceName.saved)}</p> : null}
@@ -512,6 +546,8 @@ export default function SetupGuide({
     </>;
     action = <Button size="sm" disabled={busy || !address} onClick={() => next(true)}>{trial.confirm}</Button>;
   }
+
+  if (!expanded && finished) return null;
 
   return <aside ref={container} className={cn("setup-guide", expanded && "setup-guide-expanded")} aria-label={t("首次配置指引")} hidden={suspended}>
     {expanded ? <Card id="muse-setup-guide" className="setup-guide-panel gap-0 overflow-hidden py-0 max-[600px]:py-0">

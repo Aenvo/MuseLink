@@ -223,7 +223,7 @@ export default function Connection({
       <CardContent className="flex items-center justify-between gap-4">
         <CardTitle>{t("指引")}</CardTitle>
         <Button size="sm" variant={guideVisible ? "outline" : "default"} onClick={guideVisible ? onCollapseGuide : onStartGuide}>
-          {guideVisible ? t("收起指引") : guideCanContinue ? t("继续指引") : t("开始指引")}
+          {guideVisible ? t("关闭指引") : guideCanContinue ? t("继续指引") : t("开始指引")}
         </Button>
       </CardContent>
     </Card>
@@ -319,6 +319,38 @@ export default function Connection({
             </div>
           </div>
         ) : null}
+        {usesTailscale && installed && !development && (s.status.tailscale_out_of_sync || preflight?.state === "out_of_sync") ? (
+          <div className="mt-2">
+            <Notice
+              tone="warning"
+              title={t("Tailscale 同步状态异常")}
+            >
+              <p>
+                {t("检测到本机 Tailscale 可能无法连接协调服务器，可能导致自检失败或连接中断。请先查看 Tailscale 同步状态，并检查本机代理/VPN 环境（包括但不限于 TUN 模式、节点可用性与分流规则，可放行 Tailscale 进程、100.64.0.0/10 网段及 tailscale.com / tailscale.io 域名直连）。")}
+              </p>
+              {((s.status.tailscale_health && s.status.tailscale_health.length > 0) || (preflight?.health_warnings && preflight.health_warnings.length > 0)) ? (
+                <p className="mt-1.5 break-words font-mono text-caption text-muted-foreground">
+                  {(s.status.tailscale_health && s.status.tailscale_health.length > 0
+                    ? s.status.tailscale_health
+                    : preflight?.health_warnings ?? []
+                  ).join(" · ")}
+                </p>
+              ) : null}
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!!busy || refreshingTools || bridge.preflightChecking}
+                  onClick={() => void refreshTools()}
+                >
+                  <RefreshCw data-icon="inline-start" />
+                  {refreshingTools || bridge.preflightChecking ? t("正在检测…") : t("重新检测")}
+                </Button>
+              </div>
+            </Notice>
+          </div>
+        ) : null}
         {usesTailscale && installed && !development && !s.status.funnel_up && preflight && (preflight.state === "logged_out" || preflight.state === "https_disabled") && !(s.desktop.desired_enabled && s.status.note.includes("HTTPS Certificates")) ? (
           <div className="mt-2">
             <Notice
@@ -378,8 +410,20 @@ export default function Connection({
                 {t("边缘连接")} · {s.status.funnel_up ? t("已就绪") : t("未就绪")}
               </Badge>
               <Badge variant="outline">
-                {t("本机入口验证")} · {s.status.agent_probe_at ? new Date(s.status.agent_probe_at).toLocaleString(language) : "—"}
-                {s.status.agent_public_verified === true ? " ✓" : s.status.agent_public_verified === false ? " ✗" : ""}
+                {s.status.agent_peer_verified_at
+                  ? t("Muse 实测可达")
+                  : t("本机入口验证")} · {s.status.agent_peer_verified_at
+                    ? new Date(s.status.agent_peer_verified_at).toLocaleString(language)
+                    : s.status.agent_probe_at
+                      ? new Date(s.status.agent_probe_at).toLocaleString(language)
+                      : "—"}
+                {s.status.agent_peer_verified_at
+                  ? " ✓"
+                  : s.status.agent_public_verified === true
+                    ? " ✓"
+                    : s.status.agent_public_verified === false
+                      ? (s.status.agent_probe_inconclusive ? " ?" : " ✗")
+                      : ""}
               </Badge>
             </div>
             {s.status.cloudflare_diagnostic ? (

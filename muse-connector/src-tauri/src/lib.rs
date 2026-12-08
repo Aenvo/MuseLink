@@ -1310,7 +1310,10 @@ async fn test_public_connection(
             "연결 테스트는 TLS를 거치는 구성된 진입점만 사용할 수 있습니다",
         ));
     }
-    let client = public_http_client()?;
+    let is_ts_net = parsed
+        .host_str()
+        .is_some_and(|h| h.to_ascii_lowercase().ends_with(".ts.net"));
+    let client = public_http_client(is_ts_net)?;
     let agent_context = if agent.unwrap_or(false) {
         Some(state.agent_probe_context().await?)
     } else {
@@ -1340,29 +1343,43 @@ async fn test_public_connection(
             "공용 주소가 올바르지 않습니다",
         )
     })?;
-    let result: Result<(), (String, String)> = async {
+    let result: Result<(), (String, String, bool)> = async {
         let mut response = client
             .get(endpoint)
             .bearer_auth(&credential)
             .send()
             .await
             .map_err(|err| {
-                let msg = pick2(
-                    "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书",
-                    "The tailnet request failed; check the Tailscale sign-in, DNS, and certificate",
-                    "Tailnet へのリクエストに失敗しました。Tailscale のサインイン、DNS、証明書を確認してください",
-                    "Tailnet 요청에 실패했습니다. Tailscale 로그인, DNS, 인증서를 확인하세요",
-                    "公网请求失败，请检查网络、DNS 和证书",
-                    "The public request failed; check the network, DNS, and certificate",
-                    "パブリックへのリクエストに失敗しました。ネットワーク、DNS、証明書を確認してください",
-                    "공용 요청에 실패했습니다. 네트워크, DNS, 인증서를 확인하세요",
-                );
+                let msg = if agent_context.is_some() {
+                    pick2(
+                        "本机自检未能确认 Tailnet 入口（常见于本机代理/VPN 分流或回环限制，不代表对端不可达），请直接由 Muse 实测",
+                        "Local self-check could not confirm the tailnet entry (often due to local proxy/VPN routing or loopback limits, not peer unreachability); verify directly from Muse",
+                        "ローカル自己チェックで Tailnet エントリを確認できませんでした（ローカルのプロキシ／VPN ルーティングやループバック制限によることが多く、外部から到達不能とは限りません）。Muse から直接接続して確認してください",
+                        "로컬 자가 진단으로 Tailnet 진입점을 확인하지 못했습니다(로컬 프록시/VPN 라우팅이나 루프백 제한 때문인 경우가 많으며 원격 접속 불가를 의미하지 않습니다). Muse에서 직접 연결해 확인하세요",
+                        "本机自检未能确认公网入口（常见于本机代理/VPN 或路由器不支持回流，不代表对端不可达），请直接由 Muse 实测",
+                        "Local self-check could not confirm the public entry (often due to local proxy/VPN or lack of NAT hairpinning, not peer unreachability); verify directly from Muse",
+                        "ローカル自己チェックで公開エントリを確認できませんでした（ローカルのプロキシ／VPN やルーターのヘアピン非対応によることが多く、外部から到達不能とは限りません）。Muse から直接接続して確認してください",
+                        "로컬 자가 진단으로 공용 진입점을 확인하지 못했습니다(로컬 프록시/VPN 또는 라우터 NAT 헤어핀 미지원 때문인 경우가 많으며 원격 접속 불가를 의미하지 않습니다). Muse에서 직접 연결해 확인하세요",
+                    )
+                } else {
+                    pick2(
+                        "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书",
+                        "The tailnet request failed; check the Tailscale sign-in, DNS, and certificate",
+                        "Tailnet へのリクエストに失敗しました。Tailscale のサインイン、DNS、証明書を確認してください",
+                        "Tailnet 요청에 실패했습니다. Tailscale 로그인, DNS, 인증서를 확인하세요",
+                        "公网请求失败，请检查网络、DNS 和证书",
+                        "The public request failed; check the network, DNS, and certificate",
+                        "パブリックへのリクエストに失敗しました。ネットワーク、DNS、証明書を確認してください",
+                        "공용 요청에 실패했습니다. 네트워크, DNS, 인증서를 확인하세요",
+                    )
+                };
                 (
                     msg,
                     format!(
                         "stage=connect {}",
                         summarize_public_probe_reqwest_error(&err)
                     ),
+                    true,
                 )
             })?;
         if response.status() != reqwest::StatusCode::OK {
@@ -1379,6 +1396,7 @@ async fn test_public_connection(
             return Err((
                 msg,
                 format!("stage=status http={}", response.status().as_u16()),
+                false,
             ));
         }
         let mut bytes = Vec::new();
@@ -1400,6 +1418,7 @@ async fn test_public_connection(
                     bytes.len(),
                     summarize_public_probe_reqwest_error(&err)
                 ),
+                true,
             )
         })? {
             if bytes.len() + chunk.len() > 65536 {
@@ -1413,7 +1432,7 @@ async fn test_public_connection(
                     "パブリック応答がヘルスエンドポイントの制限を超えました",
                     "공용 응답이 상태 엔드포인트 제한을 초과했습니다",
                 );
-                return Err((msg, "stage=read payload_too_large>65536B".into()));
+                return Err((msg, "stage=read payload_too_large>65536B".into(), false));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -1431,6 +1450,7 @@ async fn test_public_connection(
             (
                 msg,
                 format!("stage=json invalid_json bytes={}", bytes.len()),
+                false,
             )
         })?;
         let matches_protocol = if agent_context.is_some() {
@@ -1452,6 +1472,7 @@ async fn test_public_connection(
             return Err((
                 msg,
                 format!("stage=protocol unexpected_payload bytes={}", bytes.len()),
+                false,
             ));
         }
         Ok(())
@@ -1459,22 +1480,30 @@ async fn test_public_connection(
     .await;
     if let Some((_probe_secret, probe_guard, token_version, policy)) = agent_context {
         drop(probe_guard);
+        let inconclusive = result.as_ref().err().is_some_and(|(_, _, inc)| *inc);
         state
             .mark_agent_public_result(
                 &status,
                 token_version.as_deref(),
                 &policy,
                 result.is_ok(),
-                result.as_ref().err().map(|(_, detail)| detail.as_str()),
+                inconclusive,
+                result.as_ref().err().map(|(_, detail, _)| detail.as_str()),
             )
             .await?;
-        return result
-            .map(|()| {
-                json!({
-                    "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 専用トークンの Tailnet 検証に合格しました", "Muse 전용 토큰이 Tailnet 검증을 통과했습니다", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification", "Muse 専用トークンのパブリック検証に合格しました", "Muse 전용 토큰이 공용 검증을 통과했습니다")
-                })
-            })
-            .map_err(|(msg, _)| msg.to_owned());
+        return match result {
+            Ok(()) => Ok(json!({
+                "verified": true,
+                "inconclusive": false,
+                "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 専用トークンの Tailnet 検証に合格しました", "Muse 전용 토큰이 Tailnet 검증을 통과했습니다", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification", "Muse 専用トークンのパブリック検証に合格しました", "Muse 전용 토큰이 공용 검증을 통과했습니다")
+            })),
+            Err((msg, _, true)) => Ok(json!({
+                "verified": false,
+                "inconclusive": true,
+                "message": msg
+            })),
+            Err((msg, _, false)) => Err(msg),
+        };
     }
     match result {
         Ok(()) => {
@@ -1494,10 +1523,12 @@ async fn test_public_connection(
                 ),
             );
             Ok(json!({
+                "verified": true,
+                "inconclusive": false,
                 "message": pick2("Tailnet 健康接口验证通过，尚未代替 Muse 读写验收", "The tailnet health endpoint passed verification; this does not replace Muse read/write acceptance", "Tailnet ヘルスエンドポイントの検証に合格しましたが、Muse の読み書き受け入れに代わるものではありません", "Tailnet 상태 엔드포인트 검증을 통과했지만, Muse 읽기/쓰기 승인을 대체하지는 않습니다", "公网健康接口验证通过，尚未代替 Muse 读写验收", "The public health endpoint passed verification; this does not replace Muse read/write acceptance", "パブリックヘルスエンドポイントの検証に合格しましたが、Muse の読み書き受け入れに代わるものではありません", "공용 상태 엔드포인트 검증을 통과했지만, Muse 읽기/쓰기 승인을 대체하지는 않습니다")
             }))
         }
-        Err((msg, detail)) => {
+        Err((msg, detail, _)) => {
             state.logs.runtime_event(
                 core::audit::RuntimeLogCategory::Health,
                 "warning",
@@ -1510,7 +1541,7 @@ async fn test_public_connection(
                 ),
             );
             state.mark_public_result(&status, false, &msg)?;
-            Err(msg.into())
+            Err(msg)
         }
     }
 }
@@ -1547,29 +1578,32 @@ fn summarize_public_probe_reqwest_error(err: &reqwest::Error) -> String {
     }
     parts.join(" ")
 }
-fn public_http_client() -> Result<reqwest::Client, String> {
+fn public_http_client(no_proxy: bool) -> Result<reqwest::Client, String> {
     // reqwest's rustls-no-provider requires an explicit process provider even
     // when ring was already enabled transitively by the updater dependency.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| {
-            profile::msg(
-                "无法初始化 TLS 客户端",
-                "Could not initialize the TLS client",
-                "TLS クライアントを初期化できませんでした",
-                "TLS 클라이언트를 초기화하지 못했습니다",
-            )
-        })
+        .timeout(Duration::from_secs(15));
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|_| {
+        profile::msg(
+            "无法初始化 TLS 客户端",
+            "Could not initialize the TLS client",
+            "TLS クライアントを初期化できませんでした",
+            "TLS 클라이언트를 초기화하지 못했습니다",
+        )
+    })
 }
 #[cfg(test)]
 mod updater_tests {
     use super::*;
     #[test]
     fn public_tls_client_constructs_without_first_checking_updates() {
-        assert!(public_http_client().is_ok());
+        assert!(public_http_client(false).is_ok());
+        assert!(public_http_client(true).is_ok());
         assert!(rustls::crypto::CryptoProvider::get_default().is_some());
     }
 

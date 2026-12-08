@@ -7,6 +7,13 @@
 ## [Unreleased]
 
 ### 수정 및 개선
+- **샌드박스에서 멀티 프로세스 도구가 차단될 때의 진단 안내와 연결 지침 보강**: 샌드박스 격리 강도를 낮추지 않고, 외부 드라이버나 하위 프로세스 실행 중 접근 거부로 실패한 경우 `"unsandboxed": true` 전환을 안내하는 `sandbox_hint`를 반환하며 4개 언어 연결 안내와 README 자주 묻는 질문에 경계를 명시했습니다.
+  - `core/exec_runtime.rs`의 `ExecJobView`에 선택 필드 `sandbox_hint`를 추가해 샌드박스 작업이 0이 아닌 코드로 종료하고 접근 거부 및 하위 프로세스/드라이버 신호(Playwright `WinError 5` / `EACCES` 등)가 모두 감지될 때만 4개 언어 안내를 포함합니다(일반 단일 프로세스 명령에는 영향 없음).
+  - `src/lib/agent-setup.ts`와 4개 언어 `README*.md` 자주 묻는 질문에 Playwright·Puppeteer·Electron 등 멀티 프로세스 도구는 샌드박스에서 반복 재시도하지 말고 `"unsandboxed": true`로 승인 후 실행하도록 안내를 보강했습니다.
+- **첫 연결 흐름 개선: 진입점 자가 진단 차단 해제, 토큰 연결·이름 동기화 상태 분리, 새 토큰 창 연결 안내 버튼 상시 표시, 첫 설정 완료 시 가이드 자동 숨김 및 Tailscale 동기화 이상 감지 추가**: 로컬 자가 진단의 연결/시간 초과 실패를 비차단 참고 안내로 완화하고 실제 Muse 호출이 확인되면 「도달 확인됨」을 우선 표시합니다. 토큰은 첫 인증 요청 직후 「연결됨 · 이름 미동기화」로 즉시 전환되며, 새 토큰 창에서도 「연결 안내 복사」 버튼을 항상 표시하고 조건 미충족 시 사유를 안내합니다. 첫 설정 완료 후 오른쪽 하단 가이드 버튼이 자동으로 사라지며 「연결」 탭의 버튼 문구도 「가이드 닫기」로 정리했습니다. 또한 Tailscale `Health` 경고를 분석해 조정 서버 동기화 이상을 감지하고 로컬 프록시/VPN 점검 방향을 안내합니다.
+  - `src-tauri/src/lib.rs` 및 `service.rs`에서 `.ts.net` 로컬 자가 진단에 `.no_proxy()`를 적용하고 전송/시간 초과 미확인(`agent_probe_inconclusive`)과 확정적 HTTP/프로토콜 오류를 분리했으며, 실제 Muse 토큰 인증 시 `agent_peer_verified_at` 기록(내부 상태 프로브 제외) 및 첫 호출 즉시 `bridge-snapshot` 푸시를 추가하고 `setup-guide.tsx`, `connection-presentation.ts`, `overview.tsx`, `App.tsx`에 비차단 흐름과 실제 연결 우선 표시를 반영했습니다.
+  - `src/components/agent-connection.tsx`에서 토큰 연결 여부와 Muse 이름 동기화 상태를 분리하고, 토큰 생성/교체 창에서 「연결 안내 복사」 버튼이 숨겨지지 않고 비활성 상태와 선행 조건 안내를 함께 표시하도록 수정했습니다.
+  - `src-tauri/src/tunnel.rs`, `service.rs`, `src/pages/connection.tsx`에서 `tailscale status --json`의 `Health` 경고 배열을 파싱해 조정 서버 동기화 이상(`OutOfSync` / `tailscale_out_of_sync`)을 감지·로깅·안내하고, 4개 언어 `README*.md` 자주 묻는 질문에 로컬 프록시/VPN 점검 항목을 추가했습니다.
 - **Tailscale Serve 프록시 라우팅 점검 안내 및 `exec` 매개변수 설명 보강**: 4개 언어 연결 안내와 README 자주 묻는 질문에 Tailscale Serve 프록시 라우팅 점검 순서를 추가해(샌드박스/프록시 라우팅 오류로 인한 무응답 연결 종료를 기기 오프라인으로 오인하는 문제를 예방) `exec`의 `timeout_sec` 및 `direct` 모드 프로그램 이름 규칙을 명시했습니다.
   - `src/lib/agent-setup.ts`의 4개 언어 `tailnetOnly` 안내에 환경 독립적인 점검 순서(`.ts.net`용 Tailnet 프록시 라우팅 우선 확인 → 동일 Tailnet·MagicDNS/HTTPS Certificates → 임시 Funnel 전환)를 추가하고, `POST /agent/v1/exec` 설명에 선택 필드 `timeout_sec`(기본 60초, 최대 300초)과 `direct` 모드 `program`의 경로 구분자(`/`, `\`, `:`) 금지 규칙을 보강했습니다.
   - 4개 언어 `README*.md`의 자주 묻는 질문에 Tailscale Serve 연결 정상 표시 시 무응답 연결 종료 점검 항목을 추가했습니다.

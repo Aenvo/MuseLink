@@ -188,9 +188,17 @@ Yes. You can run MuseLink simultaneously across Windows, Linux, and macOS machin
 
 No. Command execution is supported on Windows, Linux, and macOS, but it is turned off by default everywhere. MuseLink advertises command tools to Muse only after you explicitly enable it under **File Access** and authorize at least one readable and writable project folder (see [Access and connection boundaries](#access-and-connection-boundaries)).
 
+### What if Playwright, Puppeteer, or other multi-process tools fail with "Access denied" in the sandbox?
+
+The write-restricted sandbox is designed for ordinary single-process commands inside the workspace; blocking multi-process runtimes that spawn external drivers or subprocesses (such as Playwright, Puppeteer, or Electron) is expected isolation behavior rather than a bug. Pass `"unsandboxed": true` in `POST /agent/v1/exec` to run outside the sandbox after explicit approval; MuseLink also returns a `sandbox_hint` field when this failure pattern is detected (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
 ### What if MuseLink shows connected under Tailscale Serve, but Muse cannot reach it or gets an empty reply?
 
 Troubleshoot in this order: (1) **Client-side proxy routing (check first)**—if Muse runs inside a sandbox or cloud environment behind an HTTP proxy, requests to `*.ts.net` hosts may need that environment's dedicated Tailnet proxy route or port instead of the default internet egress proxy; using the default egress proxy typically drops connections with no response (such as `RemoteDisconnected` or `Empty reply`), closely mimicking an offline host or stopped app; (2) **Tailnet and certificates**—confirm Muse and your computer are on the same Tailnet with both MagicDNS and HTTPS Certificates enabled in the Tailscale admin console; (3) **Local service status**—verify on the MuseLink **Connection** tab that the tunnel is active and the HTTPS port matches the URL configured in Muse (see [Access and connection boundaries](#access-and-connection-boundaries)).
+
+### What if local self-check fails, or Tailscale goes Out of sync / drops after connecting?
+
+Separate two common causes: (1) **An inconclusive local self-check does not mean peers cannot connect**—probing your own `*.ts.net` hostname from the same computer often fails under local proxy/VPN routing or routers without NAT hairpinning even while Muse can reach it fine; you can continue directly and verify from Muse, and MuseLink will mark the entry as confirmed reachable once live requests arrive. (2) **Local proxy/VPN routing disrupting Tailscale sync**—if Tailscale reports `Out of sync`, cannot reach its coordination server, or times out after working briefly, check your host proxy/VPN environment (including TUN mode, node reachability to the coordination server, and split-tunnel rules). Adding direct bypass rules for `tailscaled`/`tailscale` processes, `100.64.0.0/10`, and `tailscale.com` / `tailscale.io` domains typically restores stability (see [Access and connection boundaries](#access-and-connection-boundaries)).
 
 ### What if macOS says MuseLink is damaged or blocked by Gatekeeper?
 

@@ -199,15 +199,27 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     confirm({
       title: tailnetOnly ? t("测试此 Tailnet 入口？") : t("测试此公网入口？"),
       description: agent
-        ? t("将使用 Muse 专用令牌检查 {0} 的文件权限接口。通过后即可接入 Muse。", address)
+        ? t("将从本机尝试访问 {0} 的健康接口作连接参考。若本机使用代理/VPN 或路由器不支持回流，自检可能无法确认，仍可直接交由 Muse 实测。", address)
         : t("将使用文件令牌检查 {0} 的 File Bridge 健康接口。", address),
       action: tailnetOnly ? t("测试 Tailnet 连接") : t("测试公网健康"),
-      execute: async () => (await bridge.run(
-        tailnetOnly ? t("正在测试 Tailnet 连接") : t("正在测试公网"),
-        "test_public_connection",
-        { agent },
-        tailnetOnly ? t("Tailnet 健康接口已验证") : t("公网健康接口已验证"),
-      )).ok,
+      execute: async () => {
+        const result = await bridge.run<{ verified?: boolean; inconclusive?: boolean; message?: string }>(
+          tailnetOnly ? t("正在测试 Tailnet 连接") : t("正在测试公网"),
+          "test_public_connection",
+          { agent },
+        );
+        if (!result.ok) return false;
+        if (result.data?.inconclusive) {
+          toast.warning(diagnostic(result.data.message || t("本机自检未能确认，请直接由 Muse 实测")));
+        } else {
+          toast.success(
+            result.data?.message
+              ? diagnostic(result.data.message)
+              : (tailnetOnly ? t("Tailnet 健康接口已验证") : t("公网健康接口已验证")),
+          );
+        }
+        return true;
+      },
     });
   };
   const triggerInstallUpdate = () => {
@@ -322,8 +334,12 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
         <div className="app-shell app-page flex flex-col gap-4">
           {error && !confirmation && !(needsAttention && error === s?.status.note) ? <Notice title={t("操作未完成")} error><p>{diagnostic(error)}</p><Button variant="ghost" size="sm" onClick={() => bridge.setError(null)}><X data-icon="inline-start" />{t("收起提示")}</Button></Notice> : null}
           {s?.setup_error && !s.fresh_setup ? <Notice title={t("配置需要修复")} tone="warning">{diagnostic(s.setup_error)}</Notice> : null}
-          {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" && !s.status.api_up ? t("本地端口冲突") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>
-            <p>{s.agent_ready && s.status.agent_public_verified === false && s.status.health === "Up" ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。")) : diagnostic(s.status.note)}</p>
+          {needsAttention && !guiding ? <Notice title={s.status.health === "Conflict" && !s.status.api_up ? t("本地端口冲突") : s.status.tailscale_out_of_sync && s.status.health === "Up" ? t("Tailscale 同步状态异常") : t("连接需要处理")} tone={presentation.tone === "error" ? "error" : "warning"}>
+            <p>{s.status.tailscale_out_of_sync && s.status.health === "Up"
+              ? t("检测到本机 Tailscale 可能无法连接协调服务器，可能导致连接中断。请先查看 Tailscale 同步状态，并检查本机代理/VPN 分流规则。")
+              : s.agent_ready && s.status.agent_public_verified === false && !s.status.agent_probe_inconclusive && !s.status.agent_peer_verified_at && s.status.health === "Up"
+                ? (s.desktop.provider.kind === "tailscale_serve" ? t("Muse 专用令牌的 Tailnet 验证未通过，请重试。") : t("Muse 专用令牌的公网验证未通过，请重试。"))
+                : diagnostic(s.status.note)}</p>
             {s.status.note.includes("HTTPS Certificates") ? (
               <div className="mt-2 flex flex-wrap gap-2">
                 <Button type="button" size="sm" variant="outline" disabled={!!busy} onClick={() => void bridge.run(t("正在打开 Tailscale DNS 设置"), "open_tool_setup", { tool: "tailscale_dns" })}>
@@ -353,7 +369,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     /> : null}
     {s && guideVisible ? <Suspense fallback={null}>
       <SetupGuide key={storageKey} snapshot={s} bridge={bridge} deviceName={deviceName} storageKey={storageKey} page={page} expanded={guiding} suspended={guideSuspended} activation={guideActivation}
-        onExpand={expandGuide} onCollapse={() => setGuideMode("collapsed")} onNavigate={navigate}
+        onExpand={expandGuide} onCollapse={() => setGuideMode("collapsed")} onDismiss={dismissGuide} onNavigate={navigate}
         onHeightChange={setGuideSpace} onProgressChange={handleGuideProgress} confirm={confirm} onTestPublicConnection={() => testPublicConnection(true)} />
     </Suspense> : null}
     {s ? <ChangelogDialog
