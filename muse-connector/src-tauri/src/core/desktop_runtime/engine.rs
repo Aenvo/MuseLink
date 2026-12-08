@@ -11,6 +11,71 @@ use tokio::sync::watch;
 
 use super::{DesktopError, DesktopResult};
 
+pub(super) fn bundled_directory() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|parent| parent.join("desktop-engines")))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn open_verified(path: &Path, digest: &str) -> std::io::Result<std::fs::File> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Error, ErrorKind, Read};
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "invalid desktop engine file",
+        ));
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest) {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "invalid desktop engine digest",
+        ));
+    }
+    Ok(file)
+}
+
+pub(super) fn configure_child(command: &mut Command, home: &Path) {
+    command
+        .current_dir(home)
+        .env_clear()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+}
+
 const BINARY: &str = "agent-desktop-win32-x64.exe";
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
 const MAX_SCREENSHOT_OUTPUT: u64 = 12 * 1024 * 1024;
@@ -33,7 +98,11 @@ impl Engine {
             .and_then(|exe| exe.parent().map(|parent| parent.join(BINARY)));
         let npm =
             dirs::data_dir().map(|dir| dir.join("npm/node_modules/agent-desktop/bin").join(BINARY));
-        beside_app.into_iter().chain(npm)
+        bundled_directory()
+            .map(|path| path.join(BINARY))
+            .into_iter()
+            .chain(beside_app)
+            .chain(npm)
     }
 
     pub(super) fn installed() -> bool {
@@ -43,11 +112,6 @@ impl Engine {
     pub(super) fn open(home: &Path) -> DesktopResult<Self> {
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            use sha2::{Digest, Sha256};
-            use std::io::Read;
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
             let home = home.join("computer-use");
             super::super::access::reject_reparse_ancestors(&home)
                 .map_err(|_| DesktopError::UNAVAILABLE)?;
@@ -61,31 +125,9 @@ impl Engine {
                 let Ok(path) = path.canonicalize() else {
                     continue;
                 };
-                let Ok(mut file) = std::fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ)
-                    .open(&path)
-                else {
+                let Ok(file) = open_verified(&path, HASH) else {
                     continue;
                 };
-                if !file
-                    .metadata()
-                    .is_ok_and(|meta| meta.is_file() && meta.len() <= 64 * 1024 * 1024)
-                {
-                    continue;
-                }
-                let mut hash = Sha256::new();
-                let mut buffer = [0; 64 * 1024];
-                loop {
-                    match file.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(read) => hash.update(&buffer[..read]),
-                        Err(_) => break,
-                    }
-                }
-                if format!("{:x}", hash.finalize()) != HASH {
-                    continue;
-                }
                 let home = tempfile::Builder::new()
                     .prefix("desktop-")
                     .tempdir_in(&home)
@@ -135,34 +177,16 @@ impl Engine {
                 ])
                 .arg(script);
         }
+        configure_child(&mut command, self.home.path());
         command
             .args(args)
-            .current_dir(self.home.path())
-            .env_clear()
             // The engine must create this directory to apply its private DACL.
             .env("AGENT_DESKTOP_HOME", self.home.path().join("engine"))
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        for key in [
-            "SystemRoot",
-            "WINDIR",
-            "USERPROFILE",
-            "TEMP",
-            "TMP",
-            "LOCALAPPDATA",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
-        #[cfg(windows)]
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+            });
 
         let mut child = launch(&mut command)?;
         let output_limit = if args.first() == Some(&"screenshot") {
@@ -315,7 +339,7 @@ impl WindowPin {
         self.window.has_current_title()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
     pub(super) fn hwnd(&self) -> usize {
         self.handle
     }

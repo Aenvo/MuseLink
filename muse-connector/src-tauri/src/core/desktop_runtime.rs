@@ -1,5 +1,7 @@
 //! Approval and execution for a short-lived, single-window Windows session.
 mod actions;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod cua;
 mod engine;
 #[cfg(test)]
 mod input;
@@ -42,6 +44,26 @@ const INPUT_FRAME_TTL: Duration = Duration::from_secs(45);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DesktopError(pub u16, pub &'static str);
 type DesktopResult<T> = Result<T, DesktopError>;
+
+enum SnapshotError {
+    Timeout,
+    Rejected(DesktopError),
+}
+
+impl From<DesktopError> for SnapshotError {
+    fn from(error: DesktopError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
+impl From<SnapshotError> for DesktopError {
+    fn from(error: SnapshotError) -> Self {
+        match error {
+            SnapshotError::Timeout => Self(409, "window_observation_incomplete"),
+            SnapshotError::Rejected(error) => error,
+        }
+    }
+}
 
 impl DesktopError {
     const UNAVAILABLE: Self = Self(503, "computer_use_engine_unavailable");
@@ -1021,7 +1043,9 @@ impl DesktopRuntime {
         cancelled: watch::Receiver<bool>,
         operation: &str,
     ) -> DesktopResult<Value> {
-        let result = self.capture(id, active, cancelled).await;
+        let result = self
+            .capture(id, active, cancelled, operation == "observe")
+            .await;
         if let Ok(session) = self.state.lock().unwrap().owned_mut(id, principal) {
             let (code, status) = match result.as_ref() {
                 Ok(_) => (200, "observed"),
@@ -1037,10 +1061,22 @@ impl DesktopRuntime {
         id: &str,
         active: &Active,
         cancelled: watch::Receiver<bool>,
+        allow_fallback: bool,
     ) -> DesktopResult<Value> {
-        let data = self
+        let snapshot = self
             .snapshot(id, active, &active.target, "window", cancelled.clone())
-            .await?;
+            .await;
+        let data = match snapshot {
+            Ok(data) => data,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Err(SnapshotError::Timeout) if allow_fallback => {
+                return self.capture_read_only(id, active, cancelled).await;
+            }
+            Err(error) => {
+                let _ = allow_fallback;
+                return Err(error.into());
+            }
+        };
         let mut refs = HashMap::new();
         let tree = sanitize_tree(&data["tree"], &active.target, active.mode, &mut refs)?;
         let mut popovers = Vec::new();
@@ -1096,6 +1132,39 @@ impl DesktopRuntime {
         Ok(json!({ "complete": true, "tree": tree, "popovers": popovers }))
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    async fn capture_read_only(
+        &self,
+        id: &str,
+        active: &Active,
+        cancelled: watch::Receiver<bool>,
+    ) -> DesktopResult<Value> {
+        let target = &active.target;
+        let tree = cua::observe(&self.home, target, cancelled, |command| {
+            self.launch(id, Some(target), command)
+        })
+        .await
+        .map_err(|error| match error {
+            DesktopError::WINDOW_CHANGED | DesktopError::NOT_INTERACTIVE => error,
+            _ => SnapshotError::Timeout.into(),
+        })?;
+        let _access = self.access.legacy_requests.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        self.prune(&mut state);
+        self.require_input_desktop(&mut state)?;
+        state.current_mut(id)?;
+        if !target.is_live() || !target.title_matches() {
+            return Err(DesktopError::WINDOW_CHANGED);
+        }
+        Ok(json!({
+            "complete": true,
+            "tree": tree,
+            "popovers": [],
+            "read_only": true,
+            "observation_source": "cua_driver"
+        }))
+    }
+
     async fn snapshot(
         &self,
         id: &str,
@@ -1103,7 +1172,7 @@ impl DesktopRuntime {
         target: &WindowPin,
         surface: &str,
         cancelled: watch::Receiver<bool>,
-    ) -> DesktopResult<Value> {
+    ) -> Result<Value, SnapshotError> {
         let response = active
             .engine
             .run(
@@ -1125,7 +1194,10 @@ impl DesktopRuntime {
             .await?;
         let data = &response["data"];
         if response["error"]["code"] == "PERM_DENIED" {
-            return Err(DesktopError(409, "desktop_access_denied"));
+            return Err(DesktopError(409, "desktop_access_denied").into());
+        }
+        if response["ok"] == false && response["error"]["code"] == "TIMEOUT" && target.is_live() {
+            return Err(SnapshotError::Timeout);
         }
         if response["ok"] != true
             || data["window"]["id"] != target.window.id
@@ -1140,7 +1212,7 @@ impl DesktopRuntime {
                 data["window"]["id"] == target.window.id,
                 target.is_live(),
             );
-            return Err(DesktopError(409, "window_observation_incomplete"));
+            return Err(DesktopError(409, "window_observation_incomplete").into());
         }
         Ok(data.clone())
     }

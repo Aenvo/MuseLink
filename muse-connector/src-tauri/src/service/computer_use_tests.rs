@@ -1103,6 +1103,12 @@ async fn windows_live_approved_export_two_clients() {
 async fn windows_live_electron_stock_observation_and_screenshot() {
     use crate::core::desktop_runtime::{DesktopMode, choose_fixture, wait_fixture};
 
+    let use_cua = std::env::var_os("MUSELINK_CUA_QA_DIR").is_some()
+        || std::env::current_exe().ok().is_some_and(|exe| {
+            exe.with_file_name("desktop-engines")
+                .join("cua-driver.exe")
+                .is_file()
+        });
     let (home, controller) = temporary_controller();
     let clients =
         LoopbackClients::start(&controller, issue(&controller.api, "Electron observation")).await;
@@ -1160,7 +1166,11 @@ app.whenReady().then(async () => {
         &principal,
         "electron-stock",
         started["handle"].as_u64().unwrap(),
-        DesktopMode::View,
+        if use_cua {
+            DesktopMode::Control
+        } else {
+            DesktopMode::View
+        },
         true,
     )
     .await;
@@ -1177,6 +1187,32 @@ app.whenReady().then(async () => {
         status == 200 || (status == 409 && observed["error"] == "window_observation_incomplete"),
         "Electron observation returned {status}: {observed}"
     );
+    if use_cua {
+        assert_eq!(status, 200, "{observed}");
+        assert_eq!(observed["observation_source"], "cua_driver");
+        assert_eq!(observed["read_only"], true);
+        assert!(
+            observed["tree"]["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| { node["name"] == "Submit fixture" })
+        );
+        let tree = observed["tree"].to_string();
+        assert!(!tree.contains("reference"));
+        assert!(!tree.contains("operations"));
+        let refused = response(
+            clients
+                .agent(POST, &format!("{base}/actions"))
+                .json(&json!({"request_id":"read-only-fallback", "reference":"forged", "operation":"click"})),
+            409,
+        )
+        .await;
+        assert_eq!(refused["error"], "reference_stale_or_action_unavailable");
+        eprintln!(
+            "Cua fallback returned read-only targets and rejected an action without a reference"
+        );
+    }
     eprintln!(
         "Electron stock observation: status={status}, error={}, elapsed_ms={}",
         observed["error"],

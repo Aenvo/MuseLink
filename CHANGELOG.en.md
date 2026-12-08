@@ -22,6 +22,7 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **Local Windows packaging**. Portable and NSIS packages for local testing can be built without an update signature.
 - **Desktop approval dialog**. Long window titles wrap, the approval controls stay visible, and the selected window can be confirmed throughout the approval countdown.
 - **Approval dialog priority**. A local connection switch takes precedence. Any pending desktop approval reappears when the switch prompt closes.
+- **Built-in Windows desktop drivers**. The installer and portable package include the drivers. A timed-out control-tree request can return read-only labels from the approved window.
 
 ## [v0.6.0] - 2026-12-08
 

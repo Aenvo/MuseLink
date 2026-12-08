@@ -149,7 +149,7 @@
 
 ## 权限与连接边界
 
-- **桌面协助（Windows x64，待发布）**。默认关闭，独立于文件和命令权限。需要单独安装固定版本的 [agent-desktop 1.4.0](https://github.com/vercel-labs/agent-desktop/releases/tag/v1.4.0) Windows x64 原生程序。MuseLink 检查默认全局 npm 安装目录或同一目录下的 `agent-desktop-win32-x64.exe`，并核验 SHA-256。
+- **桌面协助（Windows x64，待发布）**。桌面协助默认关闭，独立于文件和命令权限。Windows x64 安装版和便携版内置 agent-desktop 1.4.0 与 Cua Driver 0.73.6，驱动启动前核验 SHA-256。常规控件操作和截图由 agent-desktop 提供。控件树超时时，Cua 可为已批准的窗口补充只读控件标签。
   - 检测到 Windows 锁屏或切换到安全桌面时，MuseLink 会结束桌面协助。恢复后需要在本机重新批准。
   - 在远程审批台紧急停用某枚 Muse 令牌，会清除该令牌的待批请求、结束活动桌面会话，并使旧控件和截图引用失效。已送达或可能已送达的动作保留原有回执和审计语义。
 

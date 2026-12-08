@@ -1,0 +1,238 @@
+//! Read-only Windows fallback for a window MuseLink already pinned.
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+
+use super::engine::{WindowPin, bundled_directory, configure_child, open_verified};
+use super::{DesktopError, DesktopResult};
+
+const DRIVER_SHA256: &str = "886d28f1373088a754604027d48106c5200532fc5346c66bba85f48e3451f45a";
+const WORKER_SHA256: &str = "d8ea0ae1a057f04f3be5855fe915885e184171d4d38048b53a133122157fee3a";
+const MAX_OUTPUT: u64 = 512 * 1024;
+const COMPLETE: DesktopError = DesktopError(409, "window_observation_incomplete");
+
+pub(super) async fn observe(
+    home: &Path,
+    pin: &WindowPin,
+    mut cancelled: watch::Receiver<bool>,
+    launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
+) -> DesktopResult<Value> {
+    #[cfg(test)]
+    let fixture_path = std::env::var_os("MUSELINK_CUA_QA_DIR").map(std::path::PathBuf::from);
+    #[cfg(not(test))]
+    let fixture_path: Option<std::path::PathBuf> = None;
+    let directory = fixture_path
+        .or_else(bundled_directory)
+        .ok_or(DesktopError::UNAVAILABLE)?;
+    let driver = directory.join("cua-driver.exe");
+    let worker = directory.join("cua-driver-uia.exe");
+    let (driver, _files) = tokio::task::spawn_blocking(move || {
+        super::super::access::reject_reparse_ancestors(&driver)
+            .map_err(|_| DesktopError::UNAVAILABLE)?;
+        super::super::access::reject_reparse_ancestors(&worker)
+            .map_err(|_| DesktopError::UNAVAILABLE)?;
+        let files = [
+            open_verified(&driver, DRIVER_SHA256).map_err(|_| DesktopError::UNAVAILABLE)?,
+            open_verified(&worker, WORKER_SHA256).map_err(|_| DesktopError::UNAVAILABLE)?,
+        ];
+        Ok::<_, DesktopError>((driver, files))
+    })
+    .await
+    .map_err(|_| DesktopError::UNAVAILABLE)??;
+
+    let home = home.join("computer-use");
+    super::super::access::reject_reparse_ancestors(&home).map_err(|_| DesktopError::UNAVAILABLE)?;
+    let temporary = tempfile::Builder::new()
+        .prefix("cua-")
+        .tempdir_in(home)
+        .map_err(|_| DesktopError::UNAVAILABLE)?;
+    let pid = pin.window.pid;
+    let hwnd = pin.hwnd();
+    let policy = temporary.path().join("policy.yaml");
+    // JSON is valid YAML. Constrain the only allowed tool to this PID and HWND.
+    let permission = json!({
+        "allow": { "rules": [{
+            "tool": "get_window_state",
+            "constraints": {
+                "pid": { "min": pid, "max": pid },
+                "window_id": { "min": hwnd, "max": hwnd }
+            }
+        }] }
+    });
+    std::fs::write(&policy, permission.to_string()).map_err(|_| DesktopError::UNAVAILABLE)?;
+
+    let mut command = Command::new(driver);
+    configure_child(&mut command, temporary.path());
+    command
+        .args(["mcp", "--direct", "--text-only"])
+        .env("CUA_DRIVER_RS_HOME", temporary.path().join("state"))
+        .env("CUA_DRIVER_POLICY_FILE", policy)
+        .env("CUA_TELEMETRY_ENABLED", "0")
+        .stdin(Stdio::piped());
+    let mut child = launch(&mut command)?;
+    let mut input = child.stdin.take().ok_or(DesktopError::INTERRUPTED)?;
+    let output = child.stdout.take().ok_or(DesktopError::INTERRUPTED)?;
+    let mut output = BufReader::new(output).take(MAX_OUTPUT);
+    let exchange =
+        async {
+            send(&mut input, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": { "name": "MuseLink", "version": env!("CARGO_PKG_VERSION") } },
+        })).await?;
+            let initialized = receive(&mut output, 1).await?;
+            if !initialized["protocolVersion"].is_string() {
+                return Err(DesktopError::INTERRUPTED);
+            }
+            send(
+                &mut input,
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            )
+            .await?;
+            send(
+                &mut input,
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": { "name": "get_window_state", "arguments": {
+                        "pid": pid, "window_id": hwnd, "include_screenshot": false,
+                        "tree_format": "elements", "max_elements": 250, "timeout_ms": 4000
+                    } }
+                }),
+            )
+            .await?;
+            receive(&mut output, 2).await
+        };
+
+    let result = tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|stop| *stop) => Err(DesktopError::INTERRUPTED),
+        result = tokio::time::timeout(Duration::from_secs(6), exchange) => {
+            result.unwrap_or(Err(DesktopError::INTERRUPTED))
+        }
+    };
+    drop(input);
+    let _ = child.kill().await;
+    if !pin.is_live() || !pin.title_matches() {
+        return Err(DesktopError::WINDOW_CHANGED);
+    }
+    project(result?, pid, hwnd, &pin.window.title)
+}
+
+async fn send(to: &mut (impl AsyncWriteExt + Unpin), message: Value) -> DesktopResult<()> {
+    to.write_all(message.to_string().as_bytes())
+        .await
+        .map_err(|_| DesktopError::INTERRUPTED)?;
+    to.write_all(b"\n")
+        .await
+        .map_err(|_| DesktopError::INTERRUPTED)
+}
+
+async fn receive(from: &mut (impl AsyncBufReadExt + Unpin), id: u64) -> DesktopResult<Value> {
+    loop {
+        let mut line = Vec::new();
+        if from
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| DesktopError::INTERRUPTED)?
+            == 0
+            || line.last() != Some(&b'\n')
+        {
+            return Err(DesktopError::INTERRUPTED);
+        }
+        let mut message: Value =
+            serde_json::from_slice(&line).map_err(|_| DesktopError::INTERRUPTED)?;
+        if message["jsonrpc"] != "2.0" {
+            return Err(DesktopError::INTERRUPTED);
+        }
+        if message["id"].as_u64() == Some(id) {
+            let result = message["result"].take();
+            return if result.is_object() {
+                Ok(result)
+            } else {
+                Err(DesktopError::INTERRUPTED)
+            };
+        }
+    }
+}
+
+fn project(result: Value, pid: u32, hwnd: usize, title: &str) -> DesktopResult<Value> {
+    let data = &result["structuredContent"];
+    if result["isError"] == true
+        || data["pid"] != pid
+        || data["window_id"] != hwnd
+        || data["window_title"] != title
+        || data["elements_complete"] != true
+        || data["truncated"] != false
+    {
+        return Err(COMPLETE);
+    }
+    let elements = data["elements"].as_array().ok_or(COMPLETE)?;
+    let observations = data["observations"].as_array().ok_or(COMPLETE)?;
+    let rows = elements.iter().chain(observations);
+    let mut windows = rows.clone().filter(|row| row["role"] == "Window");
+    let root = windows.next().ok_or(COMPLETE)?;
+    if root["depth"] != 0 || root["label"] != title || windows.next().is_some() {
+        return Err(COMPLETE);
+    }
+
+    // No Cua token, value, bounds, image, driver instructions or references
+    // cross the API. Exclude fields and their labels even with password flags.
+    let children = rows
+        .filter(|row| row["is_password"] != true)
+        .filter_map(|row| {
+            let role = match row["role"].as_str()? {
+                "Button" => "button",
+                "CheckBox" => "checkbox",
+                "ComboBox" => "combobox",
+                "ListItem" => "listitem",
+                "TabItem" => "tab",
+                "Text" => "text",
+                _ => return None,
+            };
+            let name: String = row["label"].as_str()?.chars().take(512).collect();
+            (!name.trim().is_empty()).then(|| json!({ "role": role, "name": name }))
+        })
+        .collect::<Vec<_>>();
+    if children.is_empty() {
+        return Err(COMPLETE);
+    }
+    Ok(json!({ "role": "window", "name": title, "children": children }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic() -> Value {
+        json!({ "structuredContent": {
+            "pid": 7, "window_id": 42, "window_title": "Fixture",
+            "elements_complete": true, "truncated": false,
+            "elements": [
+                { "role": "Button", "label": "Export", "element_token": "s00000001:1" },
+                { "role": "Edit", "label": "Password", "value": "synthetic", "is_password": true }
+            ],
+            "observations": [{ "role": "Window", "depth": 0, "label": "Fixture" }]
+        } })
+    }
+
+    #[test]
+    fn projects_only_readable_labels_from_one_proven_root() {
+        let mut result = synthetic();
+        assert_eq!(
+            project(result.clone(), 7, 42, "Fixture").unwrap()["children"],
+            json!([{ "role": "button", "name": "Export" }])
+        );
+        assert_eq!(project(result.clone(), 7, 43, "Fixture"), Err(COMPLETE));
+
+        result["structuredContent"]["observations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "role": "Window", "depth": 0, "label": "Fixture" }));
+        assert_eq!(project(result, 7, 42, "Fixture"), Err(COMPLETE));
+    }
+}

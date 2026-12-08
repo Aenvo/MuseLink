@@ -37,10 +37,10 @@ if (-not $DownloadDirectory) {
 $downloadPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DownloadDirectory)
 $null = [IO.Directory]::CreateDirectory($downloadPath)
 
-function Get-VerifiedArchive([string]$Name, [string]$Sha256) {
+function Get-VerifiedDownload([string]$Name, [string]$Sha256, [string]$Url = "https://www.voidtools.com/$Name") {
     $file = Join-Path $downloadPath $Name
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-        Invoke-WebRequest -Uri "https://www.voidtools.com/$Name" -OutFile $file
+        Invoke-WebRequest -Uri $Url -OutFile $file
     }
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Sha256) {
         throw "SHA256 verification failed for $Name."
@@ -51,8 +51,8 @@ function Get-VerifiedArchive([string]$Name, [string]$Sha256) {
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('muse-portable-stage-' + [Guid]::NewGuid().ToString('N'))
 $nsisTarget = $null
 try {
-    $engine = Get-VerifiedArchive 'Everything-1.4.1.1032.x64.zip' '698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c'
-    $client = Get-VerifiedArchive 'ES-1.1.1.40.x64.zip' 'A4E0F429C03F7B768CF777AD25A55C10C1B82FF06D5CAE4AC52925B7B19B16EC'
+    $engine = Get-VerifiedDownload 'Everything-1.4.1.1032.x64.zip' '698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c'
+    $client = Get-VerifiedDownload 'ES-1.1.1.40.x64.zip' 'A4E0F429C03F7B768CF777AD25A55C10C1B82FF06D5CAE4AC52925B7B19B16EC'
     $vendor = Join-Path $stage 'everything'
     $null = [IO.Directory]::CreateDirectory($vendor)
     Expand-Archive -LiteralPath $engine -DestinationPath $vendor
@@ -65,6 +65,25 @@ try {
     }
     Invoke-WebRequest -Uri 'https://www.voidtools.com/License.txt' -OutFile (Join-Path $vendor 'Everything-License.txt')
     Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/voidtools/ES/main/LICENSE' -OutFile (Join-Path $vendor 'ES-License.txt')
+    $desktopEngines = Join-Path $stage 'desktop-engines'
+    $null = [IO.Directory]::CreateDirectory($desktopEngines)
+    $agentDesktopSource = 'https://github.com/vercel-labs/agent-desktop/releases/download/v1.4.0'
+    $agentDesktopName = 'agent-desktop-v1.4.0-x86_64-pc-windows-msvc.tar.gz'
+    $agentDesktop = Get-VerifiedDownload $agentDesktopName 'D06458D3780FF3E39816940D863E3E81CB3B5150CE35D9DA482B36F0F832DCAD' "$agentDesktopSource/$agentDesktopName"
+    tar.exe -xf $agentDesktop -C $desktopEngines agent-desktop.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract agent-desktop.' }
+    Move-Item -LiteralPath (Join-Path $desktopEngines 'agent-desktop.exe') -Destination (Join-Path $desktopEngines 'agent-desktop-win32-x64.exe')
+
+    $cuaSource = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.6'
+    $cuaName = 'cua-driver-rs-0.73.6-windows-x86_64-binary.zip'
+    $cua = Get-VerifiedDownload $cuaName '35E4C00552B92A247143D79BAC7E4FD6E7FD3004CB5CFC9F40D65D8DA2D4E0EB' "$cuaSource/$cuaName"
+    tar.exe -xf $cua -C $desktopEngines cua-driver.exe cua-driver-uia.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract Cua Driver.' }
+
+    $agentLicense = Get-VerifiedDownload 'agent-desktop-LICENSE.txt' 'CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30' 'https://raw.githubusercontent.com/vercel-labs/agent-desktop/v1.4.0/LICENSE'
+    $cuaLicense = Get-VerifiedDownload 'cua-driver-LICENSE.txt' 'C0779290C1D4783169AA3DBFB55FEB505E563EF8A004BBF55298CEFFCFBDA8D9' 'https://raw.githubusercontent.com/trycua/cua/cua-driver-rs-v0.73.6/LICENSE.md'
+    Copy-Item -LiteralPath $agentLicense,$cuaLicense -Destination $desktopEngines
+
     Copy-Item -LiteralPath $connector.FullName -Destination (Join-Path $stage 'muse-connector.exe')
 
     if ($NsisDestination) {
@@ -72,10 +91,13 @@ try {
         $targetRelative = 'target/muse-nsis-' + [Guid]::NewGuid().ToString('N')
         $nsisTarget = Join-Path $tauri $targetRelative
         $null = [IO.Directory]::CreateDirectory($nsisTarget)
-        Copy-Item -LiteralPath $vendor -Destination $nsisTarget -Recurse
         $resources = @{}
-        Get-ChildItem -LiteralPath $vendor -File | ForEach-Object {
-            $resources["$targetRelative/everything/$($_.Name)"] = "everything/$($_.Name)"
+        foreach ($directory in @($vendor, $desktopEngines)) {
+            $name = Split-Path -Leaf $directory
+            Copy-Item -LiteralPath $directory -Destination $nsisTarget -Recurse
+            Get-ChildItem -LiteralPath $directory -File | ForEach-Object {
+                $resources["$targetRelative/$name/$($_.Name)"] = "$name/$($_.Name)"
+            }
         }
         Copy-Item -LiteralPath $license -Destination $nsisTarget
         $resources["$targetRelative/LICENSE"] = 'LICENSE'
@@ -119,7 +141,7 @@ try {
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $destinationPath))
     $null = [IO.Directory]::CreateDirectory($destinationPath)
     Copy-Item -LiteralPath (Join-Path $stage 'muse-connector.exe') -Destination $destinationPath
-    Copy-Item -LiteralPath $vendor -Destination $destinationPath -Recurse
+    Copy-Item -LiteralPath $vendor,$desktopEngines -Destination $destinationPath -Recurse
     Copy-Item -LiteralPath $license -Destination $destinationPath
     Copy-Item -LiteralPath $notices -Destination $destinationPath
     Get-Item -LiteralPath $destinationPath

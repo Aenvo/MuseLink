@@ -32,6 +32,6 @@ SOFTWARE.
 
 Official Windows release builds (portable ZIP and NSIS installer) bundle unmodified, Authenticode-signed `Everything.exe` and `es.exe` binaries from [voidtools](https://www.voidtools.com/) under the `everything/` directory alongside their respective license files (`Everything-License.txt` and `ES-License.txt`). Those binaries are not committed to this Git repository and remain governed by their respective upstream licenses.
 
-## agent-desktop (separate Windows x64 dependency)
+## Desktop assistance engines (bundled in Windows x64 packages)
 
-Windows desktop assistance uses [agent-desktop 1.4.0](https://github.com/vercel-labs/agent-desktop/tree/v1.4.0), distributed separately under the [Apache License 2.0](https://github.com/vercel-labs/agent-desktop/blob/v1.4.0/LICENSE).
+Windows x64 release packages include [agent-desktop 1.4.0](https://github.com/vercel-labs/agent-desktop/tree/v1.4.0) under the [Apache License 2.0](https://github.com/vercel-labs/agent-desktop/blob/v1.4.0/LICENSE) and the standalone [Cua Driver 0.73.6](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.73.6) executable and UIA worker under the [MIT license](https://github.com/trycua/cua/blob/cua-driver-rs-v0.73.6/LICENSE.md). The unmodified binaries and upstream licenses are shipped in the desktop-engines directory.
