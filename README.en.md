@@ -85,7 +85,7 @@ No client app is needed on your phone or second computer—open the target host'
   </tr>
 </table>
 
-All screenshots above are captured from MuseLink `v0.5.0` using synthetic demo device names, folders, URLs, tokens, and activity stats—no real environment data is included.
+All screenshots above are captured from MuseLink `v0.6.0` using synthetic demo device names, folders, URLs, tokens, and activity stats—no real environment data is included.
 
 ## Features
 
