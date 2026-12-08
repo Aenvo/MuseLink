@@ -8,13 +8,14 @@ Security updates are provided for the latest released version.
 
 | 版本 / Version | 是否支持 / Supported |
 | --- | --- |
-| `0.5.x`（最新 / Latest） | ✅ |
-| `< 0.5.0` | ❌ |
+| `0.6.x`（最新 / Latest） | ✅ |
+| `< 0.6.0` | ❌ |
 
 ## 安全架构摘要 / Security Architecture Summary
 
 - **按暴露面可选零公网暴露 / Exposure-aware endpoints**: 支持仅 Tailnet 内网可达的 Tailscale Serve，以及需令牌鉴权的 Tailscale Funnel / Cloudflare 命名隧道。
 - **文件句柄与敏感路径防护 / OS-handle & sensitive-path protection**: 读写均经打开后的 OS 内核句柄复核，默认屏蔽私钥、凭证目录、浏览器凭据库及 `remote-approval.json`。
+- **三平台原生写受限命令沙箱 / Cross-platform write-restricted command sandboxes**: 命令执行默认关闭；开启后在 Windows（`WRITE_RESTRICTED` 受限令牌 + 工作区派生 SID + `.git` 守卫句柄）、Linux（优先 `bubblewrap`，不可用时回退内核原生 Landlock LSM ≥ 5.13）与 macOS（内置 Seatbelt / `sandbox-exec`）写受限沙箱中运行，锁定 `.git/hooks` 并剥离敏感环境变量；任一平台沙箱不可用时严格 fail-closed 拒绝执行，绝不静默降级无沙箱。
 - **带外隔离远程审批 / Out-of-band remote approval (`/approval`)**: 默认关闭（404）；拒绝 `Authorization` 头，使 Muse `mfa_` 令牌与审批台 `HttpOnly; SameSite=Strict` 会话 Cookie（`mas_`）严格双向隔离；配对码仅存内存 3 分钟单次有效，所有写请求校验 `X-MuseLink-CSRF` + 同源头，支持 100,000 次迭代加盐独立 PIN 锁与 L1 令牌紧急停用，严禁远程扩大本机授权目录。
 - **零持久化限时免审批 / Memory-only timed auto-approve**: 按单令牌隔离、最长 24 小时封顶、仅存内存，重启/暂停/停用立即清空，全程审计。
 
