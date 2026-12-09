@@ -1403,6 +1403,10 @@ impl DesktopRuntime {
         cancelled: watch::Receiver<bool>,
         timeout_ms: &str,
     ) -> Result<Value, SnapshotError> {
+        // Chromium workbenches can put editor fields beyond the CLI's default
+        // depth even when it reports a complete read. Keep a bounded deeper
+        // projection for these windows; native windows retain the default.
+        let max_depth = if target.is_chromium() { "25" } else { "10" };
         let response = active
             .engine
             .run(
@@ -1416,6 +1420,8 @@ impl DesktopRuntime {
                     surface,
                     "--timeout-ms",
                     timeout_ms,
+                    "--max-depth",
+                    max_depth,
                 ],
                 None,
                 cancelled,
@@ -1741,7 +1747,13 @@ fn sanitize_tree(
         if available("Click") {
             operations.push(Operation::Click);
         }
-        if role == "textfield" && !has_state("readonly") && available("SetValue") {
+        // Code editors can expose a textarea Value pattern whose replacement
+        // becomes insertion or never reaches the editor model. A field-value
+        // receipt cannot prove editor replacement; keep these controls readable.
+        let code_editor = node["role_description"]
+            .as_str()
+            .is_some_and(|description| description.eq_ignore_ascii_case("editor"));
+        if role == "textfield" && !has_state("readonly") && !code_editor && available("SetValue") {
             operations.push(Operation::SetValue);
         }
         if role == "checkbox" && available("Toggle") {

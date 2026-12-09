@@ -139,6 +139,8 @@ File indexing starts in the background after you first save permissions (Windows
 
 ### Desktop assistance (Windows x64, unreleased)
 
+Reading Cursor editor text requires its screen reader optimized mode. Some code editors currently support text observation only. Use the operations returned by each observation; a field-value readback does not prove that a file was saved.
+
 Enable **Request desktop assistance** for a token in Connection and copy the updated connector instructions. When Muse requests a session, choose one window and approve view-only or control access locally. Sessions last 10 minutes and can be ended from the main window or tray. Each computer accepts one pending or active session at a time. Audit records include the token, app, operation and result. Control content and entered text are excluded.
 
 Enable **Allow Muse to view window screenshots** in the approval dialog to share on-demand PNG captures of the selected window for that session. The option is off by default. Muse can request a screenshot when the control tree provides too little context to identify a target or verify an action. Screenshots can contain sensitive information visible in the window. Screenshot access ends with the session. The audit log records the request and outcome without storing the image.

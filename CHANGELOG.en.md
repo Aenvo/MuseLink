@@ -16,6 +16,9 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
   - The first version uses agent-desktop 1.4.0 and supports semantic click, set value, checkbox actions, verified owned popovers and readback, with session revocation, action deduplication and redacted audit records.
 
 ### Fixes & Improvements
+- **Read nested content in complex Chromium windows**. Increase the bounded read depth to include deeper controls such as editors.
+  - Controls identified by the driver as code editors do not offer semantic value replacement, which may insert text or update only the exposed field value. Standard text inputs keep their existing operations.
+  - Native windows keep their existing depth. Window identity checks, read deadlines, read-only fallback and per-action approval remain unchanged. Editor text still depends on the application's accessibility output.
 - **More reliable desktop read recovery and process cleanup**. Retry incomplete initial reads conservatively and reap drivers and descendants after observation timeout or revocation.
   - The first Chromium read retries the primary at most once; partial trees never authorize fallback or actions. A complete, identity-proven Chromium shell may be reread once in the same fallback process and deadline; accepted fallback requires readable web content. Observations share a 12-second total read budget. Drivers join a JobObject while suspended. A write approval is consumed before resume, and an uncertain resume retains uncertain delivery.
 - **Faster first Electron observation**. Reduce the initial wait for approved window content while retaining read-only fallback and per-read window checks.

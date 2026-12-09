@@ -1,6 +1,24 @@
 use super::*;
 use crate::core::agent_tokens::AgentTokenScopes;
 
+#[test]
+fn code_editor_text_is_readable_without_advertising_value_replacement() {
+    let target = WindowPin::fixture();
+    let mut references = HashMap::new();
+    let field = json!({"role":"textfield","name":"Synthetic input","value":"Original text","ref_id":"@sample:e1","available_actions":["SetValue"]});
+    let normal = sanitize_tree(&field, &target, DesktopMode::Control, &mut references).unwrap();
+    assert_eq!(normal["operations"], json!(["set_value"]));
+    assert!(normal["reference"].is_string());
+    for description in ["editor", "EDITOR"] {
+        let mut editor = field.clone();
+        editor["role_description"] = json!(description);
+        let safe = sanitize_tree(&editor, &target, DesktopMode::Control, &mut references).unwrap();
+        assert_eq!(safe["value"], "Original text");
+        assert!(safe["operations"].is_null() && safe["reference"].is_null());
+    }
+    assert_eq!(references.len(), 1);
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "fault_tests.rs"]
 mod faults;

@@ -185,6 +185,15 @@ async fn windows_external_electron_view_only() {
         .parse()
         .unwrap();
     let marker = std::env::var("MUSELINK_EXTERNAL_ELECTRON_MARKER").unwrap();
+    let end_marker = std::env::var("MUSELINK_EXTERNAL_ELECTRON_END_MARKER").ok();
+    let require_markers =
+        std::env::var("MUSELINK_EXTERNAL_ELECTRON_REQUIRE_MARKERS").as_deref() == Ok("1");
+    let calls: usize = std::env::var("MUSELINK_EXTERNAL_ELECTRON_CALLS")
+        .unwrap_or_else(|_| "1".into())
+        .parse()
+        .unwrap();
+    assert!((1..=5).contains(&calls));
+    let screenshot = std::env::var_os("MUSELINK_EXTERNAL_ELECTRON_SCREENSHOT");
     let (_home, controller) = temporary_controller();
     let clients = LoopbackClients::start(
         &controller,
@@ -203,32 +212,114 @@ async fn windows_external_electron_view_only() {
         "external-isolated",
         hwnd,
         DesktopMode::View,
-        false,
+        screenshot.is_some(),
     )
     .await;
     let base = format!("{SESSIONS}/{id}");
-    let start = Instant::now();
-    let reply = clients
-        .agent(GET, &format!("{base}/observe"))
-        .send()
-        .await
-        .unwrap();
-    let status = reply.status().as_u16();
-    let observed = reply.json::<Value>().await.unwrap();
-    let text = observed["tree"].to_string();
-    eprintln!(
-        "DESKTOP_EXTERNAL {}",
-        json!({"status":status,"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,
+    for call in 1..=calls {
+        let start = Instant::now();
+        let reply = clients
+            .agent(GET, &format!("{base}/observe"))
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status().as_u16();
+        let observed = reply.json::<Value>().await.unwrap();
+        let text = observed["tree"].to_string();
+        let end_seen = end_marker.as_ref().map(|marker| text.contains(marker));
+        eprintln!(
+            "DESKTOP_EXTERNAL {}",
+            json!({"call":call,"status":status,"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,
         "content_marker_seen":text.contains(&marker),"read_only":observed["read_only"],"complete":observed["complete"],
-        "action_references_present":text.contains("reference")||text.contains("operations"),"error":observed["error"]})
-    );
-    assert!([200, 409, 504].contains(&status));
-    assert!(!text.contains("reference") && !text.contains("operations"));
+        "end_marker_seen":end_seen,"action_references_present":text.contains("reference")||text.contains("operations"),"error":observed["error"]})
+        );
+        assert!([200, 409, 504].contains(&status));
+        assert!(!text.contains("reference") && !text.contains("operations"));
+        if require_markers {
+            assert_eq!(status, 200);
+            assert_eq!(observed["complete"], true);
+            assert!(text.contains(&marker) && end_seen != Some(false));
+        }
+    }
+    if let Some(path) = screenshot {
+        let reply = clients
+            .agent(GET, &format!("{base}/screenshot"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+        let png = reply.bytes().await.unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        std::fs::write(path, png).unwrap();
+    }
     response(
         clients.agent(POST, &format!("{base}/end")).json(&json!({})),
         200,
     )
     .await;
+    clients.cleanup(&controller).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated code editor displaying an explicitly disposable synthetic file"]
+async fn windows_external_electron_editor_capabilities() {
+    let hwnd = std::env::var("MUSELINK_EXTERNAL_ELECTRON_WINDOW")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let field = std::env::var("MUSELINK_EXTERNAL_EDITOR_FIELD").unwrap();
+    let marker = std::env::var("MUSELINK_EXTERNAL_ELECTRON_MARKER").unwrap();
+    let (_home, controller) = temporary_controller();
+    let clients = LoopbackClients::start(
+        &controller,
+        issue(&controller.api, "Isolated editor capabilities"),
+    )
+    .await;
+    let owner = controller
+        .api
+        .access()
+        .unwrap()
+        .authenticate_agent_readonly(Some(&format!("Bearer {}", clients.token.secret)))
+        .unwrap();
+    let id = choose_fixture(
+        &controller.computer_use,
+        &owner,
+        "external-editor-capabilities",
+        hwnd,
+        DesktopMode::Control,
+        false,
+    )
+    .await;
+    let base = format!("{SESSIONS}/{id}");
+    let observed = response(clients.agent(GET, &format!("{base}/observe")), 200).await;
+    fn editor<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
+        if node["role"] == "textfield" && node["name"] == name {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()?
+            .iter()
+            .find_map(|child| editor(child, name))
+    }
+    let before = editor(&observed["tree"], &field).expect("editor text missing");
+    assert!(before["value"].as_str().unwrap().contains(&marker));
+    assert!(before["reference"].is_null() && before["operations"].is_null());
+    response(clients.agent(POST, &format!("{base}/actions")).json(&json!({"request_id":"unavailable-editor-write","reference":"forged-editor","operation":"set_value","value":"MUSELINK_MUST_NOT_BE_DISPATCHED"})),409).await;
+    let after = response(clients.agent(GET, &format!("{base}/observe")), 200).await;
+    assert_eq!(
+        editor(&after["tree"], &field).unwrap()["value"],
+        before["value"]
+    );
+    eprintln!(
+        "DESKTOP_EXTERNAL_EDITOR_CAPABILITIES {}",
+        json!({"body_marker_seen":true,"set_value_advertised":false,"forged_write_status":409,"value_unchanged":true})
+    );
+    response(
+        clients.agent(POST, &format!("{base}/end")).json(&json!({})),
+        200,
+    )
+    .await;
+    response(clients.agent(GET, &format!("{base}/observe")), 409).await;
     clients.cleanup(&controller).await;
 }
 
