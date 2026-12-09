@@ -271,12 +271,13 @@ export default function AgentConnection({
     };
   }, [editor?.mode, editor?.token?.id]);
 
-  const instructionsForToken = (token: AgentTokenView) => {
-    if (!origin || !deviceName.canCopy || !token.enabled || !token.has_effective_grant) return null;
+  const instructionsForToken = (token: AgentTokenView, overrideOrigin?: string | null) => {
+    const effectiveOrigin = overrideOrigin !== undefined ? overrideOrigin : origin;
+    if (!effectiveOrigin || !deviceName.canCopy || !token.enabled || !token.has_effective_grant) return null;
     const trial = agentTrial(t, policy, null, token);
     return connectorBrief(
       language,
-      origin,
+      effectiveOrigin,
       trial.instruction,
       deviceName.saved,
       tokenCapabilities(token, desktopInstalled),
@@ -286,16 +287,17 @@ export default function AgentConnection({
     );
   };
 
-  const disabledInstructionsReason = (token: AgentTokenView): string | null => {
+  const disabledInstructionsReason = (token: AgentTokenView, overrideOrigin?: string | null): string | null => {
+    const effectiveOrigin = overrideOrigin !== undefined ? overrideOrigin : origin;
     if (!token.enabled) return t("该令牌已停用，启用后可复制接入说明");
     if (!token.has_effective_grant) return t("当前令牌没有可用权限，请检查文件权限或编辑此令牌");
-    if (!origin) return t("请先在右上角开启连接");
+    if (!effectiveOrigin) return t("请先在右上角开启连接");
     if (!deviceName.canCopy) return t(deviceName.dirty ? "请先保存或取消设备名称的更改" : "请先保存设备名称");
     return null;
   };
 
-  const copyInstructions = async (token: AgentTokenView) => {
-    const instructions = instructionsForToken(token);
+  const copyInstructions = async (token: AgentTokenView, overrideOrigin?: string | null) => {
+    const instructions = instructionsForToken(token, overrideOrigin);
     if (!instructions || busy) return;
     let copied = false;
     try {
@@ -781,9 +783,29 @@ export default function AgentConnection({
                         <div className="flex min-w-0 flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
-                            <span className={token.muse_name ? "text-sm font-medium text-foreground" : "text-sm text-muted-foreground"}>
-                              {token.muse_name ?? t("等待 Muse 接入同步")}
+                            <span className={token.muse_name || token.last_used_at ? "text-sm font-medium text-foreground" : "text-sm text-muted-foreground"}>
+                              {token.muse_name
+                                ? token.muse_name
+                                : token.last_used_at
+                                  ? t("已接入 · 未同步名称")
+                                  : t("未命名 Muse")}
                             </span>
+                            {!token.muse_name && token.last_used_at ? (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    tabIndex={0}
+                                    className="inline-flex cursor-help items-center text-muted-foreground hover:text-foreground"
+                                    aria-label={t("名称同步说明")}
+                                  >
+                                    <Info className="size-3.5" />
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent className="max-w-64">
+                                  {t("该令牌已正常接入使用；如需显示 Muse 名称，由 Muse 调用名称同步后会自动更新，不影响正常使用。")}
+                                </TooltipContent>
+                              </Tooltip>
+                            ) : null}
                             {token.note ? (
                               <Badge variant="secondary">{token.note}</Badge>
                             ) : null}
@@ -919,7 +941,7 @@ export default function AgentConnection({
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="shrink-0 text-caption text-muted-foreground">{t("Muse 名称")}</span>
                     <span className="truncate text-sm font-medium text-foreground">
-                      {editor.token.muse_name ?? t("等待 Muse 接入同步")}
+                      {editor.token.muse_name ?? (editor.token.last_used_at ? t("未同步（已接入）") : t("等待 Muse 首次接入同步"))}
                     </span>
                   </div>
                   <Tooltip>
@@ -1087,13 +1109,32 @@ export default function AgentConnection({
           </DialogHeader>
 
           {revealed ? (() => {
-            const revealedInstructions = instructionsForToken(revealed.token);
+            const revealedOrigin = hasPermission ? publicAddress(snapshot) : null;
+            const revealedInstructions = instructionsForToken(revealed.token, revealedOrigin);
+            const revealedDisabledTip = !revealedInstructions ? disabledInstructionsReason(revealed.token, revealedOrigin) : null;
             const revealedCopied =
               !!revealedInstructions &&
               clipboard?.tokenId === revealed.token.id &&
               clipboard.instructions === revealedInstructions &&
               clipboard.copied;
             const revealedTokenCopied = copiedTokenId === revealed.token.id;
+            const revealedCopyInstrButton = (
+              <Button
+                type="button"
+                size="sm"
+                variant={revealedInstructions ? "default" : "outline"}
+                className="px-2.5"
+                disabled={busy || !revealedInstructions}
+                onClick={() => void copyInstructions(revealed.token, revealedOrigin)}
+              >
+                <CopyLabel
+                  copied={revealedCopied}
+                  icon={<Clipboard className="size-4 shrink-0" />}
+                  label={t("复制接入说明")}
+                  copiedLabel={t("说明已复制")}
+                />
+              </Button>
+            );
             return (
               <div className="flex flex-col gap-3">
                 <div className="flex items-center gap-2 rounded-md border bg-muted/40 p-3">
@@ -1112,22 +1153,16 @@ export default function AgentConnection({
                 </div>
 
                 <div className="flex flex-wrap gap-2">
-                  {revealedInstructions ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="px-2.5"
-                      disabled={busy}
-                      onClick={() => void copyInstructions(revealed.token)}
-                    >
-                      <CopyLabel
-                        copied={revealedCopied}
-                        icon={<Clipboard className="size-4 shrink-0" />}
-                        label={t("复制接入说明")}
-                        copiedLabel={t("说明已复制")}
-                      />
-                    </Button>
-                  ) : null}
+                  {revealedDisabledTip ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex">{revealedCopyInstrButton}</span>
+                      </TooltipTrigger>
+                      <TooltipContent>{revealedDisabledTip}</TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    revealedCopyInstrButton
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -1144,6 +1179,12 @@ export default function AgentConnection({
                     />
                   </Button>
                 </div>
+
+                {revealedDisabledTip ? (
+                  <p className="text-caption text-muted-foreground" role="status">
+                    {t("当前暂不可复制接入说明：{0}；就绪后可在下方令牌列表随时复制。", revealedDisabledTip)}
+                  </p>
+                ) : null}
 
                 {revealCopyError ? (
                   <p className="text-caption text-status-error" role="alert">

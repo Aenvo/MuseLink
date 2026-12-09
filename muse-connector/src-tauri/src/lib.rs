@@ -634,17 +634,32 @@ async fn pick_directory(
                         "선택한 폴더 경로를 변환하지 못했습니다",
                     )
                 })?;
+                let selected = core::access::normalize_network_root(&selected);
                 // Preserve existing spelling when re-selecting the same directory object;
                 // leave inaccessible/reparse selections intact so policy validation reports the exact reason.
-                let path = match core::handle::directory_id(&selected) {
-                    Ok(id) => existing
+                let path = if core::access::is_network_path(&selected) {
+                    let needle = selected.to_string_lossy().to_lowercase();
+                    existing
                         .unwrap_or_default()
                         .into_iter()
                         .find(|path| {
-                            core::handle::directory_id(path).is_ok_and(|other| other == id)
+                            core::access::is_network_path(path)
+                                && path.to_string_lossy().to_lowercase() == needle
                         })
-                        .unwrap_or(selected),
-                    Err(_) => selected,
+                        .unwrap_or(selected)
+                } else {
+                    match core::handle::directory_id(&selected) {
+                        Ok(id) => existing
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|path| {
+                                !core::access::is_network_path(path)
+                                    && core::handle::directory_id(path)
+                                        .is_ok_and(|other| other == id)
+                            })
+                            .unwrap_or(selected),
+                        Err(_) => selected,
+                    }
                 };
                 Ok(path.to_string_lossy().into_owned())
             })
@@ -657,6 +672,114 @@ async fn pick_directory(
             "The folder picker did not complete",
             "フォルダー選択が完了しませんでした",
             "폴더 선택이 완료되지 않았습니다",
+        )
+    })?
+}
+#[tauri::command]
+async fn resolve_network_folder(
+    path: String,
+    existing: Option<Vec<std::path::PathBuf>>,
+    state: tauri::State<'_, Services>,
+) -> Result<String, String> {
+    let profile = state.profile.clone();
+    let language = state.desktop_state().language;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(windows))]
+        {
+            let _ = (path, existing, profile);
+            return Err(language
+                .text(
+                    "网络共享文件夹目前仅支持 Windows",
+                    "Network shared folders are currently supported on Windows only",
+                    "ネットワーク共有フォルダーは現在 Windows のみ対応しています",
+                    "네트워크 공유 폴더는 현재 Windows에서만 지원됩니다",
+                )
+                .to_owned());
+        }
+        #[cfg(windows)]
+        {
+            if profile.is_development() {
+                return Err(language
+                    .text(
+                        "开发模式只允许开放独立开发数据目录内的测试文件夹",
+                        "Development mode may only share test folders inside the separate development data directory",
+                        "開発モードでは、個別の開発データディレクトリ内のテストフォルダーのみ共有できます",
+                        "개발 모드에서는 별도의 개발 데이터 디렉터리 안에 있는 테스트 폴더만 공유할 수 있습니다",
+                    )
+                    .to_owned());
+            }
+            let trimmed = path.trim().trim_matches('"').trim();
+            if trimmed.is_empty() {
+                return Err(language
+                    .text(
+                        "请输入网络共享路径（例如 \\\\server\\share\\folder）",
+                        "Enter a network share path (for example \\\\server\\share\\folder)",
+                        "ネットワーク共有パスを入力してください（例: \\\\server\\share\\folder）",
+                        "네트워크 공유 경로를 입력하세요(예: \\\\server\\share\\folder)",
+                    )
+                    .to_owned());
+            }
+            let candidate = std::path::PathBuf::from(trimmed);
+            let normalized = core::access::normalize_network_root(&candidate);
+            if !core::access::is_network_path(&normalized) {
+                return Err(language
+                    .text(
+                        "请输入有效的 UNC 网络路径（如 \\\\server\\share\\folder）或已映射的网络盘符路径",
+                        "Enter a valid UNC network path (such as \\\\server\\share\\folder) or a mapped network drive path",
+                        "有効な UNC ネットワークパス（例: \\\\server\\share\\folder）または割り当て済みネットワークドライブのパスを入力してください",
+                        "유효한 UNC 네트워크 경로(예: \\\\server\\share\\folder) 또는 연결된 네트워크 드라이브 경로를 입력하세요",
+                    )
+                    .to_owned());
+            }
+            if !normalized.is_dir() {
+                return Err(language
+                    .text(
+                        "无法访问网络文件夹，请确认共享在线且当前账户有权访问",
+                        "Could not access the network folder; check that the share is online and accessible to this account",
+                        "ネットワークフォルダーにアクセスできませんでした。共有がオンラインで現在のアカウントからアクセス可能か確認してください",
+                        "네트워크 폴더에 접근할 수 없습니다. 공유가 온라인 상태이고 현재 계정에 접근 권한이 있는지 확인하세요",
+                    )
+                    .to_owned());
+            }
+            core::access::reject_network_root_reparse(&normalized).map_err(|_| {
+                language
+                    .text(
+                        "该网络目录包含受限链接，无法授权",
+                        "This network folder contains a restricted link and cannot be authorized",
+                        "このネットワークフォルダーには制限付きリンクが含まれているため認可できません",
+                        "이 네트워크 폴더에는 제한된 링크가 포함되어 있어 권한을 부여할 수 없습니다",
+                    )
+                    .to_owned()
+            })?;
+            core::handle::open_directory(&normalized).map_err(|_| {
+                language
+                    .text(
+                        "无法访问网络文件夹，请确认共享在线且当前账户有权访问",
+                        "Could not access the network folder; check that the share is online and accessible to this account",
+                        "ネットワークフォルダーにアクセスできませんでした。共有がオンラインで現在のアカウントからアクセス可能か確認してください",
+                        "네트워크 폴더에 접근할 수 없습니다. 공유가 온라인 상태이고 현재 계정에 접근 권한이 있는지 확인하세요",
+                    )
+                    .to_owned()
+            })?;
+            let needle = normalized.to_string_lossy().to_lowercase();
+            let resolved = existing
+                .unwrap_or_default()
+                .into_iter()
+                .find(|item| {
+                    core::access::is_network_path(item)
+                        && item.to_string_lossy().to_lowercase() == needle
+                })
+                .unwrap_or(normalized);
+            Ok(resolved.to_string_lossy().into_owned())
+        }
+    })
+    .await
+    .map_err(|_| {
+        profile::msg(
+            "网络路径校验未能完成",
+            "Network folder validation did not complete",
+            "ネットワークパスの検証が完了しませんでした",
+            "네트워크 경로 확인이 완료되지 않았습니다",
         )
     })?
 }
@@ -1139,6 +1262,7 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
         "tailscale_funnel" => "https://tailscale.com/docs/features/tailscale-funnel#enable-funnel",
         "tailscale_serve" => "https://tailscale.com/docs/features/tailscale-serve",
         "tailscale_dns" => "https://login.tailscale.com/admin/dns",
+        "tailscale_acls" => "https://login.tailscale.com/admin/acls",
         "cloudflared" => {
             "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
         }
@@ -1183,6 +1307,26 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
             "Could not open the help page",
             "ヘルプページを開けませんでした",
             "도움말 페이지를 열지 못했습니다",
+        )
+    })
+}
+#[tauri::command]
+fn open_tailscale_auth_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !tunnel::is_valid_tailscale_auth_url(trimmed) {
+        return Err(profile::msg(
+            "不支持打开该授权链接",
+            "Opening this authorization link is not supported",
+            "この認可リンクを開くことはできません",
+            "이 승인 링크는 열 수 없습니다",
+        ));
+    }
+    app.opener().open_url(trimmed, None::<&str>).map_err(|_| {
+        profile::msg(
+            "无法打开 Tailscale 授权页面",
+            "Could not open the Tailscale authorization page",
+            "Tailscale の認可ページを開けませんでした",
+            "Tailscale 승인 페이지를 열지 못했습니다",
         )
     })
 }
@@ -1385,7 +1529,10 @@ async fn test_public_connection(
             "연결 테스트는 TLS를 거치는 구성된 진입점만 사용할 수 있습니다",
         ));
     }
-    let client = public_http_client()?;
+    let is_ts_net = parsed
+        .host_str()
+        .is_some_and(|h| h.to_ascii_lowercase().ends_with(".ts.net"));
+    let client = public_http_client(is_ts_net)?;
     let agent_context = if agent.unwrap_or(false) {
         Some(state.agent_probe_context().await?)
     } else {
@@ -1415,29 +1562,43 @@ async fn test_public_connection(
             "공용 주소가 올바르지 않습니다",
         )
     })?;
-    let result: Result<(), (String, String)> = async {
+    let result: Result<(), (String, String, bool)> = async {
         let mut response = client
             .get(endpoint)
             .bearer_auth(&credential)
             .send()
             .await
             .map_err(|err| {
-                let msg = pick2(
-                    "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书",
-                    "The tailnet request failed; check the Tailscale sign-in, DNS, and certificate",
-                    "Tailnet へのリクエストに失敗しました。Tailscale のサインイン、DNS、証明書を確認してください",
-                    "Tailnet 요청에 실패했습니다. Tailscale 로그인, DNS, 인증서를 확인하세요",
-                    "公网请求失败，请检查网络、DNS 和证书",
-                    "The public request failed; check the network, DNS, and certificate",
-                    "パブリックへのリクエストに失敗しました。ネットワーク、DNS、証明書を確認してください",
-                    "공용 요청에 실패했습니다. 네트워크, DNS, 인증서를 확인하세요",
-                );
+                let msg = if agent_context.is_some() {
+                    pick2(
+                        "本机自检未能确认 Tailnet 入口（常见于本机代理/VPN 分流或回环限制，不代表对端不可达），请直接由 Muse 实测",
+                        "Local self-check could not confirm the tailnet entry (often due to local proxy/VPN routing or loopback limits, not peer unreachability); verify directly from Muse",
+                        "ローカル自己チェックで Tailnet エントリを確認できませんでした（ローカルのプロキシ／VPN ルーティングやループバック制限によることが多く、外部から到達不能とは限りません）。Muse から直接接続して確認してください",
+                        "로컬 자가 진단으로 Tailnet 진입점을 확인하지 못했습니다(로컬 프록시/VPN 라우팅이나 루프백 제한 때문인 경우가 많으며 원격 접속 불가를 의미하지 않습니다). Muse에서 직접 연결해 확인하세요",
+                        "本机自检未能确认公网入口（常见于本机代理/VPN 或路由器不支持回流，不代表对端不可达），请直接由 Muse 实测",
+                        "Local self-check could not confirm the public entry (often due to local proxy/VPN or lack of NAT hairpinning, not peer unreachability); verify directly from Muse",
+                        "ローカル自己チェックで公開エントリを確認できませんでした（ローカルのプロキシ／VPN やルーターのヘアピン非対応によることが多く、外部から到達不能とは限りません）。Muse から直接接続して確認してください",
+                        "로컬 자가 진단으로 공용 진입점을 확인하지 못했습니다(로컬 프록시/VPN 또는 라우터 NAT 헤어핀 미지원 때문인 경우가 많으며 원격 접속 불가를 의미하지 않습니다). Muse에서 직접 연결해 확인하세요",
+                    )
+                } else {
+                    pick2(
+                        "Tailnet 请求失败，请检查 Tailscale 登录、DNS 和证书",
+                        "The tailnet request failed; check the Tailscale sign-in, DNS, and certificate",
+                        "Tailnet へのリクエストに失敗しました。Tailscale のサインイン、DNS、証明書を確認してください",
+                        "Tailnet 요청에 실패했습니다. Tailscale 로그인, DNS, 인증서를 확인하세요",
+                        "公网请求失败，请检查网络、DNS 和证书",
+                        "The public request failed; check the network, DNS, and certificate",
+                        "パブリックへのリクエストに失敗しました。ネットワーク、DNS、証明書を確認してください",
+                        "공용 요청에 실패했습니다. 네트워크, DNS, 인증서를 확인하세요",
+                    )
+                };
                 (
                     msg,
                     format!(
                         "stage=connect {}",
                         summarize_public_probe_reqwest_error(&err)
                     ),
+                    true,
                 )
             })?;
         if response.status() != reqwest::StatusCode::OK {
@@ -1454,6 +1615,7 @@ async fn test_public_connection(
             return Err((
                 msg,
                 format!("stage=status http={}", response.status().as_u16()),
+                false,
             ));
         }
         let mut bytes = Vec::new();
@@ -1475,6 +1637,7 @@ async fn test_public_connection(
                     bytes.len(),
                     summarize_public_probe_reqwest_error(&err)
                 ),
+                true,
             )
         })? {
             if bytes.len() + chunk.len() > 65536 {
@@ -1488,7 +1651,7 @@ async fn test_public_connection(
                     "パブリック応答がヘルスエンドポイントの制限を超えました",
                     "공용 응답이 상태 엔드포인트 제한을 초과했습니다",
                 );
-                return Err((msg, "stage=read payload_too_large>65536B".into()));
+                return Err((msg, "stage=read payload_too_large>65536B".into(), false));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -1506,6 +1669,7 @@ async fn test_public_connection(
             (
                 msg,
                 format!("stage=json invalid_json bytes={}", bytes.len()),
+                false,
             )
         })?;
         let matches_protocol = if agent_context.is_some() {
@@ -1527,6 +1691,7 @@ async fn test_public_connection(
             return Err((
                 msg,
                 format!("stage=protocol unexpected_payload bytes={}", bytes.len()),
+                false,
             ));
         }
         Ok(())
@@ -1534,22 +1699,30 @@ async fn test_public_connection(
     .await;
     if let Some((_probe_secret, probe_guard, token_version, policy)) = agent_context {
         drop(probe_guard);
+        let inconclusive = result.as_ref().err().is_some_and(|(_, _, inc)| *inc);
         state
             .mark_agent_public_result(
                 &status,
                 token_version.as_deref(),
                 &policy,
                 result.is_ok(),
-                result.as_ref().err().map(|(_, detail)| detail.as_str()),
+                inconclusive,
+                result.as_ref().err().map(|(_, detail, _)| detail.as_str()),
             )
             .await?;
-        return result
-            .map(|()| {
-                json!({
-                    "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 専用トークンの Tailnet 検証に合格しました", "Muse 전용 토큰이 Tailnet 검증을 통과했습니다", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification", "Muse 専用トークンのパブリック検証に合格しました", "Muse 전용 토큰이 공용 검증을 통과했습니다")
-                })
-            })
-            .map_err(|(msg, _)| msg.to_owned());
+        return match result {
+            Ok(()) => Ok(json!({
+                "verified": true,
+                "inconclusive": false,
+                "message": pick2("Muse 专用令牌的 Tailnet 验证通过", "The Muse token passed tailnet verification", "Muse 専用トークンの Tailnet 検証に合格しました", "Muse 전용 토큰이 Tailnet 검증을 통과했습니다", "Muse 专用令牌的公网验证通过", "The Muse token passed public verification", "Muse 専用トークンのパブリック検証に合格しました", "Muse 전용 토큰이 공용 검증을 통과했습니다")
+            })),
+            Err((msg, _, true)) => Ok(json!({
+                "verified": false,
+                "inconclusive": true,
+                "message": msg
+            })),
+            Err((msg, _, false)) => Err(msg),
+        };
     }
     match result {
         Ok(()) => {
@@ -1569,10 +1742,12 @@ async fn test_public_connection(
                 ),
             );
             Ok(json!({
+                "verified": true,
+                "inconclusive": false,
                 "message": pick2("Tailnet 健康接口验证通过，尚未代替 Muse 读写验收", "The tailnet health endpoint passed verification; this does not replace Muse read/write acceptance", "Tailnet ヘルスエンドポイントの検証に合格しましたが、Muse の読み書き受け入れに代わるものではありません", "Tailnet 상태 엔드포인트 검증을 통과했지만, Muse 읽기/쓰기 승인을 대체하지는 않습니다", "公网健康接口验证通过，尚未代替 Muse 读写验收", "The public health endpoint passed verification; this does not replace Muse read/write acceptance", "パブリックヘルスエンドポイントの検証に合格しましたが、Muse の読み書き受け入れに代わるものではありません", "공용 상태 엔드포인트 검증을 통과했지만, Muse 읽기/쓰기 승인을 대체하지는 않습니다")
             }))
         }
-        Err((msg, detail)) => {
+        Err((msg, detail, _)) => {
             state.logs.runtime_event(
                 core::audit::RuntimeLogCategory::Health,
                 "warning",
@@ -1585,7 +1760,7 @@ async fn test_public_connection(
                 ),
             );
             state.mark_public_result(&status, false, &msg)?;
-            Err(msg.into())
+            Err(msg)
         }
     }
 }
@@ -1622,29 +1797,32 @@ fn summarize_public_probe_reqwest_error(err: &reqwest::Error) -> String {
     }
     parts.join(" ")
 }
-fn public_http_client() -> Result<reqwest::Client, String> {
+fn public_http_client(no_proxy: bool) -> Result<reqwest::Client, String> {
     // reqwest's rustls-no-provider requires an explicit process provider even
     // when ring was already enabled transitively by the updater dependency.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| {
-            profile::msg(
-                "无法初始化 TLS 客户端",
-                "Could not initialize the TLS client",
-                "TLS クライアントを初期化できませんでした",
-                "TLS 클라이언트를 초기화하지 못했습니다",
-            )
-        })
+        .timeout(Duration::from_secs(15));
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|_| {
+        profile::msg(
+            "无法初始化 TLS 客户端",
+            "Could not initialize the TLS client",
+            "TLS クライアントを初期化できませんでした",
+            "TLS 클라이언트를 초기화하지 못했습니다",
+        )
+    })
 }
 #[cfg(test)]
 mod updater_tests {
     use super::*;
     #[test]
     fn public_tls_client_constructs_without_first_checking_updates() {
-        assert!(public_http_client().is_ok());
+        assert!(public_http_client(false).is_ok());
+        assert!(public_http_client(true).is_ok());
         assert!(rustls::crypto::CryptoProvider::get_default().is_some());
     }
 
@@ -2100,6 +2278,7 @@ pub fn run() {
             set_language,
             set_autostart,
             pick_directory,
+            resolve_network_folder,
             open_local_folder,
             open_index_folder,
             open_logs_folder,
@@ -2110,6 +2289,7 @@ pub fn run() {
             restore_legacy,
             check_tailscale_preflight,
             open_tool_setup,
+            open_tailscale_auth_url,
             cloudflare_action,
             test_public_connection,
             updater::get_update_state,

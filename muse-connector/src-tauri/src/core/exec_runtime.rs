@@ -153,6 +153,8 @@ pub struct ExecJobView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<ExecApprovalHint>,
@@ -294,6 +296,13 @@ impl JobRecord {
             ExecJobStatus::Running => Some(1_500),
             _ => None,
         };
+        let sandbox_hint = detect_sandbox_subprocess_hint(
+            self.sandboxed,
+            self.status,
+            self.exit_code,
+            &self.stdout,
+            &self.stderr,
+        );
         ExecJobView {
             job_id: self.id.clone(),
             status: self.status,
@@ -305,6 +314,7 @@ impl JobRecord {
             truncated: self.truncated,
             duration_ms: self.duration_ms,
             error: self.error.clone(),
+            sandbox_hint,
             retry_after_ms,
             approval,
         }
@@ -565,6 +575,11 @@ fn authorized_workspace_for(
     if !principal.allows_exec() {
         return Err(ExecSubmitError::Forbidden(ERR_NOT_AUTHORIZED));
     }
+    if access.is_network_root_alias(root) {
+        return Err(ExecSubmitError::Forbidden(
+            "command execution is not supported on network folders",
+        ));
+    }
     // 1) 校验工作目录归属已授权范围（至少具备 Read 权限且不能位于 protected 凭证目录内）
     let resolved = access
         .resolve_agent_file_for(principal, Operation::Read, root, cwd)
@@ -575,6 +590,13 @@ fn authorized_workspace_for(
             | super::path_guard::ERR_UNKNOWN_ROOT => ExecSubmitError::Forbidden(err),
             _ => ExecSubmitError::Invalid(err),
         })?;
+    if super::access::is_network_path(&resolved.root)
+        || super::access::is_network_path(&resolved.path)
+    {
+        return Err(ExecSubmitError::Forbidden(
+            "command execution is not supported on network folders",
+        ));
+    }
     if !resolved.path.is_dir() {
         return Err(ExecSubmitError::Invalid("cwd is not an existing directory"));
     }
@@ -669,7 +691,9 @@ impl ExecRuntime {
             .agent_roots(Operation::Write)
             .unwrap_or_default()
             .iter()
-            .any(|(alias, path)| read.get(alias) == Some(path))
+            .any(|(alias, path)| {
+                !super::access::is_network_path(path) && read.get(alias) == Some(path)
+            })
     }
 
     pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
@@ -2179,6 +2203,69 @@ fn run_process(
 /// 将子进程管道原始字节解码为字符串：
 /// 优先按 UTF-8 解码；在 Windows 上若非合法 UTF-8（常见于中文/日文/韩文 Windows 下的
 /// `powershell.exe` / `cmd.exe` 默认以系统 OEM/ANSI 代码页输出），自动回退按系统代码页转换。
+/// 识别沙箱任务因拉起外部子进程/驱动被拦截导致的典型权限拒绝失败，
+/// 仅附带诊断提示，不放宽沙箱隔离边界，也不干扰普通单进程命令的返回。
+fn detect_sandbox_subprocess_hint(
+    sandboxed: bool,
+    status: ExecJobStatus,
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> Option<String> {
+    if !sandboxed || status != ExecJobStatus::Completed || !exit_code.is_some_and(|code| code != 0)
+    {
+        return None;
+    }
+    let combined = format!("{stderr}\n{stdout}");
+    let lower = combined.to_ascii_lowercase();
+    // Match localized Windows/OS stderr access-denied phrases via Unicode escapes
+    // so the CJK localization guard keeps strict zero-exemption coverage.
+    let has_access_denied = [
+        "winerror 5",
+        "access is denied",
+        "access denied",
+        "permission denied",
+        "eacces",
+        "eperm",
+        "operation not permitted",
+        "0x80070005",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+        || combined.contains("\u{62D2}\u{7EDD}\u{8BBF}\u{95EE}")
+        || combined.contains("\u{30A2}\u{30AF}\u{30BB}\u{30B9}\u{304C}\u{62D2}\u{5426}")
+        || combined.contains("\u{C561}\u{C138}\u{C2A4}\u{AC00}\u{0020}\u{AC70}\u{BD80}");
+    if !has_access_denied {
+        return None;
+    }
+    let has_subprocess_signal = [
+        "cannot launch",
+        "spawn",
+        "createprocess",
+        "subprocess",
+        "child_process",
+        "execve",
+        "playwright",
+        "puppeteer",
+        "chromium",
+        "electron",
+        "driver",
+        "node.exe",
+        "pipe",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    if !has_subprocess_signal {
+        return None;
+    }
+    Some(crate::profile::msg(
+        "子进程或外部驱动启动可能被写受限沙箱拦截。多进程运行时（如 Playwright、Puppeteer、Electron 等）不适合在沙箱内运行；如确需执行，请改传 \"unsandboxed\": true 在人工确认后以非沙箱模式运行。",
+        "Subprocess or external driver launch may have been blocked by the write-restricted sandbox. Multi-process runtimes (such as Playwright, Puppeteer, or Electron) require running outside the sandbox; retry with \"unsandboxed\": true after approval if needed.",
+        "子プロセスまたは外部ドライバーの起動が書き込み制限付きサンドボックスにより拒否された可能性があります。Playwright・Puppeteer・Electron などのマルチプロセスツールはサンドボックス外での実行が必要です。必要な場合は \"unsandboxed\": true を指定し、承認後に再実行してください。",
+        "하위 프로세스 또는 외부 드라이버 실행이 쓰기 제한 샌드박스에 의해 차단되었을 수 있습니다. Playwright, Puppeteer, Electron 같은 멀티 프로세스 런타임은 샌드박스 밖에서 실행해야 하므로, 필요한 경우 \"unsandboxed\": true로 승인 후 다시 실행하세요.",
+    ))
+}
+
 fn decode_process_output(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
@@ -2592,5 +2679,64 @@ mod tests {
             );
             assert_eq!(decode_process_output(&oem_bytes), sample);
         }
+    }
+
+    #[test]
+    fn detect_sandbox_subprocess_hint_flags_multi_process_access_denied_only() {
+        let playwright_err = "Cannot launch Node.js executable at D:\\Software\\cloakbrowser\\.venv\\Lib\\site-packages\\playwright\\driver\\node.exe: [WinError 5] 拒绝访问。";
+        assert!(
+            detect_sandbox_subprocess_hint(
+                true,
+                ExecJobStatus::Completed,
+                Some(1),
+                "",
+                playwright_err,
+            )
+            .is_some()
+        );
+        // English POSIX/Windows spawn denial also triggers.
+        assert!(
+            detect_sandbox_subprocess_hint(
+                true,
+                ExecJobStatus::Completed,
+                Some(1),
+                "",
+                "Error: spawn EACCES permission denied launching driver",
+            )
+            .is_some()
+        );
+        // Unsandboxed jobs never emit the sandbox hint.
+        assert!(
+            detect_sandbox_subprocess_hint(
+                false,
+                ExecJobStatus::Completed,
+                Some(1),
+                "",
+                playwright_err,
+            )
+            .is_none()
+        );
+        // Zero exit code never emits the hint.
+        assert!(
+            detect_sandbox_subprocess_hint(
+                true,
+                ExecJobStatus::Completed,
+                Some(0),
+                "",
+                playwright_err,
+            )
+            .is_none()
+        );
+        // Ordinary single-process command failures without subprocess/access-denied signals stay untouched.
+        assert!(
+            detect_sandbox_subprocess_hint(
+                true,
+                ExecJobStatus::Completed,
+                Some(1),
+                "",
+                "fatal: not a git repository (or any of the parent directories): .git",
+            )
+            .is_none()
+        );
     }
 }

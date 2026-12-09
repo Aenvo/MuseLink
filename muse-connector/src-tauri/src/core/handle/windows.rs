@@ -101,6 +101,7 @@ fn open_absolute(path: &Path, access: u32, share: u32) -> Result<File, Error> {
 
 pub(super) fn open_root(target: &Resolved, access: u32) -> Result<File, Error> {
     let access = access | FILE_READ_ATTRIBUTES;
+    let is_network = crate::core::access::is_network_path(&target.requested_root);
     let file = if target.reject_reparse {
         let volume: PathBuf = target.requested_root.components().take(2).collect();
         if !volume.is_absolute() {
@@ -115,15 +116,26 @@ pub(super) fn open_root(target: &Resolved, access: u32) -> Result<File, Error> {
         if relative.as_os_str().is_empty() {
             open_absolute(&volume, access, SHARE_DIRECTORY)?
         } else {
-            let device = open_absolute(&volume, 0, SHARE_FILE)?;
-            open_relative(
-                &device,
-                relative.as_os_str(),
-                access,
-                FILE_OPEN,
-                FILE_DIRECTORY_FILE,
-                SHARE_DIRECTORY,
-            )?
+            match open_absolute(&volume, 0, SHARE_FILE) {
+                Ok(device) => open_relative(
+                    &device,
+                    relative.as_os_str(),
+                    access,
+                    FILE_OPEN,
+                    FILE_DIRECTORY_FILE,
+                    SHARE_DIRECTORY,
+                )?,
+                // Corporate Windows SMB shares frequently restrict permissions on the
+                // top-level share root while granting full access to a deeper subfolder.
+                // Fall back to opening the authorized root directly and still enforce
+                // reparse + GetFinalPathNameByHandleW checks below.
+                Err(Error::Io(ref err))
+                    if is_network && err.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    open_absolute(&target.requested_root, access, SHARE_DIRECTORY)?
+                }
+                Err(err) => return Err(err),
+            }
         }
     } else {
         open_absolute(&target.root, access, SHARE_DIRECTORY)?
@@ -147,7 +159,11 @@ pub(super) fn open_root(target: &Resolved, access: u32) -> Result<File, Error> {
         }
         if length < name.len() {
             let actual = OsString::from_wide(&name[..length]);
-            return if Path::new(&actual) == target.root {
+            let actual_path = Path::new(&actual);
+            let matches = actual_path == target.root
+                || (is_network
+                    && crate::core::access::same_windows_path(actual_path, &target.root));
+            return if matches {
                 Ok(file)
             } else {
                 Err(Error::Changed)

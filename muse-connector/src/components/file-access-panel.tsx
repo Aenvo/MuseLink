@@ -1,13 +1,17 @@
+import { toast } from "sonner";
 import { useLanguage, type Translate } from "@/lib/i18n";
 import { useId, useRef, useState } from "react";
-import { Check, ChevronDown, ExternalLink, FolderOpen, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, FolderOpen, Network, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { DropdownMenu } from "radix-ui";
+import type { Confirmation } from "@/components/feedback";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardTitle } from "@/components/ui/card";
 import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { setupRootTarget } from "@/lib/setup-progress";
-import { accessOperations, accessPolicyKey, editFileAccessPolicy, folderGrantEnabled } from "@/lib/agent-setup";
+import { accessOperations, accessPolicyKey, editFileAccessPolicy, folderGrantEnabled, hasFileGrant } from "@/lib/agent-setup";
 import type { BridgeModel, FileAccessMode, FileAccessPolicy, Snapshot } from "@/lib/use-bridge";
 
 const modes = [
@@ -38,7 +42,20 @@ function diskLabel(t: Translate, alias: string) {
   return alias;
 }
 
-function DiskPicker({ selected, onChange, disabled }: { selected: string[] | null; onChange: (value: string[] | null) => void; disabled: boolean }) {
+function sameDiskSelection(left: string[] | null, right: string[] | null) {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  const a = [...left].sort();
+  const b = [...right].sort();
+  return a.every((value, index) => value === b[index]);
+}
+
+function DiskPicker({ selected, onChange, onClose, disabled }: {
+  selected: string[] | null;
+  onChange: (value: string[] | null) => void;
+  onClose?: () => void;
+  disabled: boolean;
+}) {
   const { t } = useLanguage();
   const [available, setAvailable] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -48,7 +65,10 @@ function DiskPicker({ selected, onChange, disabled }: { selected: string[] | nul
   const itemClass = "relative flex cursor-default items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none focus:bg-accent focus:text-accent-foreground";
   const indicator = <DropdownMenu.ItemIndicator className="absolute left-2 flex size-4 items-center justify-center"><Check className="size-4" /></DropdownMenu.ItemIndicator>;
   const open = async (opened: boolean) => {
-    if (!opened) return;
+    if (!opened) {
+      onClose?.();
+      return;
+    }
     const current = ++request.current;
     setLoading(true);
     setError(false);
@@ -90,49 +110,117 @@ function DiskPicker({ selected, onChange, disabled }: { selected: string[] | nul
   </DropdownMenu.Root>;
 }
 
-export default function FileAccessPanel({ bridge, snapshot, guided = false, onSaved }: {
+export default function FileAccessPanel({ bridge, snapshot, guided = false, onSaved, confirm }: {
   bridge: BridgeModel;
   snapshot: Snapshot;
   guided?: boolean;
   onSaved: () => void;
+  confirm: (value: Confirmation) => void;
 }) {
   const saved = snapshot.file_access;
   const initialRoots = saved?.roots ?? snapshot.config.roots;
   const savedKey = saved ? accessPolicyKey(saved) : JSON.stringify(Object.entries(initialRoots).sort());
-  return <AccessEditor key={savedKey} bridge={bridge} saved={saved} initialRoots={initialRoots} platform={snapshot.platform} guided={guided} onSaved={onSaved} />;
+  return <AccessEditor key={savedKey} bridge={bridge} saved={saved} initialRoots={initialRoots} platform={snapshot.platform} development={snapshot.profile === "development"} guided={guided} onSaved={onSaved} confirm={confirm} />;
 }
 
-function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }: {
+function AccessEditor({ bridge, saved, initialRoots, platform, development, guided, onSaved, confirm }: {
   bridge: BridgeModel;
   saved: FileAccessPolicy | null;
   initialRoots: FileAccessPolicy["roots"];
   platform?: string;
+  development: boolean;
   guided: boolean;
   onSaved: () => void;
+  confirm: (value: Confirmation) => void;
 }) {
   const { t, diagnostic } = useLanguage();
   const prefix = useId();
   const [mode, setMode] = useState<FileAccessMode>(saved?.mode ?? "folders");
   const [roots, setRoots] = useState(initialRoots);
   const [disks, setDisks] = useState<string[] | null>(saved?.disks ?? null);
+  const disksRef = useRef<string[] | null>(saved?.disks ?? null);
   const [enableAllOperations, setEnableAllOperations] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [addingNetwork, setAddingNetwork] = useState(false);
+  const [networkInput, setNetworkInput] = useState("");
+  const autoSave = !guided && hasFileGrant(saved);
   const folders = Object.entries(roots);
+  const hasNetworkFolders = folders.some(([, path]) => path.startsWith("\\\\"));
+  const canAddNetworkFolder = platform === "windows" && !development;
   const modeChanged = saved !== null && saved.mode !== mode;
-  const diskConfirmationRequired = modeChanged && mode === "full" && !enableAllOperations;
+  const diskConfirmationRequired = !autoSave && modeChanged && mode === "full" && !enableAllOperations;
   const policy = editFileAccessPolicy(enableAllOperations ? null : saved, mode, roots, disks);
   const showFolders = mode === "folders" || (!diskConfirmationRequired && accessOperations.some(operation => policy[operation] === "folders"));
   const showDisks = diskConfirmationRequired || accessOperations.some(operation => policy[operation] === "all_local");
   const missingFolder = showFolders && !folders.length;
   const missingDisk = showDisks && disks?.length === 0;
-  const canEnableAll = saved !== null && (modeChanged || !completeScope(saved));
+  const canEnableAll = saved !== null && (autoSave ? !completeScope(saved) : modeChanged || !completeScope(saved));
   const changed = !saved || accessPolicyKey(policy) !== accessPolicyKey(saved);
   const busy = !!bridge.busy;
   const canSave = !busy && !missingFolder && !missingDisk && !diskConfirmationRequired && changed;
 
-  const removeFolder = (name: string) => {
-    setRoots(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== name)));
+  const updateDisks = (next: string[] | null) => {
+    disksRef.current = next;
+    setDisks(next);
+  };
+
+  const restoreSaved = () => {
+    if (!saved) return;
+    setMode(saved.mode);
+    setRoots(saved.roots);
+    updateDisks(saved.disks ?? null);
+    setEnableAllOperations(false);
     setError(null);
+  };
+
+  const commitPolicy = async ({
+    nextMode,
+    nextRoots,
+    nextDisks,
+    enableAll,
+    successMessage,
+    reportError = false,
+  }: {
+    nextMode: FileAccessMode;
+    nextRoots: FileAccessPolicy["roots"];
+    nextDisks: string[] | null;
+    enableAll: boolean;
+    successMessage: string;
+    reportError?: boolean;
+  }) => {
+    const nextPolicy = editFileAccessPolicy(enableAll ? null : saved, nextMode, nextRoots, nextDisks);
+    if (saved && accessPolicyKey(nextPolicy) === accessPolicyKey(saved)) {
+      return { ok: true as const };
+    }
+    setError(null);
+    const edit = { expected_mode: saved?.mode ?? null, enable_all_operations: enableAll };
+    const result = await bridge.run(
+      t("正在保存文件授权"),
+      "save_file_access",
+      { policy: nextPolicy, edit },
+      successMessage,
+      reportError,
+    );
+    if (!result.ok && !reportError) setError(result.error);
+    return result;
+  };
+
+  const removeFolder = async (name: string) => {
+    const previousRoots = roots;
+    const nextRoots = Object.fromEntries(Object.entries(roots).filter(([key]) => key !== name));
+    setRoots(nextRoots);
+    setError(null);
+    if (!autoSave || !Object.keys(nextRoots).length) return;
+    const result = await commitPolicy({
+      nextMode: mode,
+      nextRoots,
+      nextDisks: disksRef.current,
+      enableAll: false,
+      successMessage: bridge.snapshot?.exec_enabled
+        ? t("已移除文件夹并保存；失去授权的命令已停止")
+        : t("已移除文件夹并保存"),
+    });
+    if (!result.ok) setRoots(previousRoots);
   };
 
   const selectFolder = async () => {
@@ -150,12 +238,149 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
     }
     const path = result.data;
     if (!path) return;
-    setRoots(current => Object.values(current).some(existing => existing === path)
-      ? current : { ...current, [folderAlias(path, current)]: path });
+    if (Object.values(roots).some(existing => existing.toLowerCase() === path.toLowerCase())) {
+      if (autoSave) toast.info(t("该文件夹已在授权列表中"));
+      return;
+    }
+    const previousRoots = roots;
+    const nextRoots = { ...roots, [folderAlias(path, roots)]: path };
+    setRoots(nextRoots);
+    if (!autoSave) return;
+    const switchingFromFull = saved !== null && saved.mode !== mode;
+    const savedResult = await commitPolicy({
+      nextMode: mode,
+      nextRoots,
+      nextDisks: disksRef.current,
+      enableAll: switchingFromFull && completeScope(saved),
+      successMessage: switchingFromFull
+        ? (bridge.snapshot?.exec_enabled ? t("已切换为指定文件夹并保存；失去授权的命令已停止") : t("已切换为指定文件夹并保存"))
+        : t("已添加文件夹并保存"),
+    });
+    if (!savedResult.ok) setRoots(previousRoots);
+  };
+
+  const addNetworkFolder = async () => {
+    const raw = networkInput.trim();
+    if (!raw || busy) return;
+    setError(null);
+    const result = await bridge.run<string>(
+      t("正在验证网络路径"),
+      "resolve_network_folder",
+      { path: raw, existing: [...Object.values(roots), ...Object.values(saved?.roots ?? {})] },
+      undefined,
+      false,
+    );
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    const resolved = result.data;
+    if (Object.values(roots).some(existing => existing.toLowerCase() === resolved.toLowerCase())) {
+      if (autoSave) toast.info(t("该文件夹已在授权列表中"));
+      setNetworkInput("");
+      setAddingNetwork(false);
+      return;
+    }
+    const previousRoots = roots;
+    const nextRoots = { ...roots, [folderAlias(resolved, roots)]: resolved };
+    setRoots(nextRoots);
+    if (!autoSave) {
+      setNetworkInput("");
+      setAddingNetwork(false);
+      return;
+    }
+    const switchingFromFull = saved !== null && saved.mode !== mode;
+    const savedResult = await commitPolicy({
+      nextMode: mode,
+      nextRoots,
+      nextDisks: disksRef.current,
+      enableAll: switchingFromFull && completeScope(saved),
+      successMessage: switchingFromFull
+        ? (bridge.snapshot?.exec_enabled ? t("已切换为指定文件夹并保存；失去授权的命令已停止") : t("已切换为指定文件夹并保存"))
+        : t("已添加网络路径并保存"),
+    });
+    if (savedResult.ok) {
+      setNetworkInput("");
+      setAddingNetwork(false);
+    } else {
+      setRoots(previousRoots);
+    }
+  };
+
+  const handleModeChange = async (nextMode: FileAccessMode) => {
+    if (nextMode === mode) return;
+    setError(null);
+    if (!autoSave) {
+      setMode(nextMode);
+      setEnableAllOperations(false);
+      return;
+    }
+    if (saved && nextMode === saved.mode) {
+      restoreSaved();
+      return;
+    }
+    if (nextMode === "full") {
+      confirm({
+        title: t("切换到整机磁盘授权？"),
+        description: t("开启后，Muse 可搜索、读取和写入所选本机磁盘中当前系统账户可访问的文件。确认后将立即生效。"),
+        action: t("确认切换"),
+        execute: async () => (await commitPolicy({
+          nextMode: "full",
+          nextRoots: roots,
+          nextDisks: disksRef.current,
+          enableAll: true,
+          successMessage: t("已切换为整机磁盘授权并保存"),
+          reportError: true,
+        })).ok,
+      });
+      return;
+    }
+    const previousMode = mode;
+    setMode("folders");
+    if (!Object.keys(roots).length) return;
+    const result = await commitPolicy({
+      nextMode: "folders",
+      nextRoots: roots,
+      nextDisks: disksRef.current,
+      enableAll: saved !== null && completeScope(saved),
+      successMessage: bridge.snapshot?.exec_enabled
+        ? t("已切换为指定文件夹并保存；失去授权的命令已停止")
+        : t("已切换为指定文件夹并保存"),
+    });
+    if (!result.ok) setMode(previousMode);
+  };
+
+  const handleDiskPickerClose = async () => {
+    if (!autoSave || !saved) return;
+    const currentDisks = disksRef.current;
+    const savedDisks = saved.disks ?? null;
+    if (sameDiskSelection(currentDisks, savedDisks)) return;
+    if (currentDisks !== null && currentDisks.length === 0) return;
+    const result = await commitPolicy({
+      nextMode: mode,
+      nextRoots: roots,
+      nextDisks: currentDisks,
+      enableAll: false,
+      successMessage: bridge.snapshot?.exec_enabled
+        ? t("磁盘范围已更新并保存；失去授权的命令已停止")
+        : t("磁盘范围已更新并保存"),
+    });
+    if (!result.ok) updateDisks(savedDisks);
+  };
+
+  const enableAllInPlace = async () => {
+    if (!autoSave || busy || missingFolder || missingDisk) return;
+    await commitPolicy({
+      nextMode: mode,
+      nextRoots: roots,
+      nextDisks: disksRef.current,
+      enableAll: true,
+      successMessage: t("已对当前范围启用搜索、读取和写入"),
+    });
   };
 
   const save = async () => {
-    if (!canSave) return;
+    if (autoSave || !canSave) return;
     setError(null);
     const edit = { expected_mode: saved?.mode ?? null, enable_all_operations: enableAllOperations };
     const result = await bridge.run(t("正在保存文件授权"), "save_file_access", { policy, edit }, t("文件授权已保存"), false);
@@ -166,15 +391,17 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
   return (
     <form id="setup-file-access" tabIndex={-1} className="flex min-w-0 flex-col gap-5 focus-visible:outline focus-visible:outline-ring" onSubmit={event => {
       event.preventDefault();
-      void save();
+      if (!autoSave) void save();
     }}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <CardTitle>{t("文件管理")}</CardTitle>
-        <Button type="submit" size="sm" disabled={!canSave}>
-          {guided ? t("确认并继续") : t("保存授权")}
-        </Button>
+        {!autoSave ? (
+          <Button type="submit" size="sm" disabled={!canSave}>
+            {guided ? t("确认并继续") : t("保存授权")}
+          </Button>
+        ) : null}
       </div>
-      {saved && changed && bridge.snapshot?.exec_enabled && (
+      {!autoSave && saved && changed && bridge.snapshot?.exec_enabled && (
         <p className="text-sm text-muted-foreground">{t("保存后，失去授权的命令将停止，其他项目继续运行。")}</p>
       )}
       <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
@@ -189,13 +416,9 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
                   value={key}
                   checked={mode === key}
                   className="shrink-0 accent-primary focus-visible:outline focus-visible:outline-ring"
-                  onChange={() => {
-                    setMode(key);
-                    setEnableAllOperations(false);
-                    setError(null);
-                  }}
+                  onChange={() => void handleModeChange(key)}
                 />
-                <span>{key === "full" && canEnableAll && !enableAllOperations ? t("管理本机磁盘") : t(label)}</span>
+                <span>{key === "full" && !autoSave && canEnableAll && !enableAllOperations ? t("管理本机磁盘") : t(label)}</span>
               </label>
             ))}
           </div>
@@ -204,7 +427,7 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
           <p className="text-caption text-muted-foreground">
             {diskConfirmationRequired
               ? t("切换到磁盘模式前，请确认对所选范围启用全部操作。")
-              : modeChanged && !enableAllOperations
+              : modeChanged && !enableAllOperations && !autoSave
                 ? t("各文件夹只保留当前授权范围内的搜索、读取和写入权限。")
                 : canEnableAll && !enableAllOperations
                   ? t("调整范围时会保留当前的搜索、读取和写入权限。")
@@ -212,7 +435,14 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
                     ? t("Muse 可搜索、读取和写入所选磁盘中当前系统账户可访问的文件。")
                     : t("Muse 可搜索、读取和写入所选文件夹及其子文件夹。")}
           </p>
-          {showDisks ? <DiskPicker selected={disks} disabled={busy} onChange={selection => { setDisks(selection); setError(null); }} /> : null}
+          {showDisks ? (
+            <DiskPicker
+              selected={disks}
+              disabled={busy}
+              onChange={selection => { updateDisks(selection); setError(null); }}
+              onClose={() => void handleDiskPickerClose()}
+            />
+          ) : null}
           {showDisks && platform === "macos" ? (
             <div className="flex flex-col gap-2">
               <p className="text-caption text-muted-foreground">
@@ -237,10 +467,42 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
           ) : null}
           {showFolders ? (
             <div className="flex min-w-0 flex-col gap-2">
-              <Button id={guided ? undefined : "add-directory"} type="button" variant="outline" size="sm" className="self-start" disabled={busy} onClick={() => void selectFolder()}>
-                <FolderOpen data-icon="inline-start" />
-                {t("选择文件夹")}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button id={guided ? undefined : "add-directory"} type="button" variant="outline" size="sm" disabled={busy} onClick={() => void selectFolder()}>
+                  <FolderOpen data-icon="inline-start" />
+                  {t("选择文件夹")}
+                </Button>
+                {canAddNetworkFolder ? (
+                  <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { setAddingNetwork(value => !value); setError(null); }}>
+                    <Network data-icon="inline-start" />
+                    {t("添加网络路径")}
+                  </Button>
+                ) : null}
+              </div>
+              {canAddNetworkFolder && addingNetwork ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2">
+                  <Input
+                    value={networkInput}
+                    placeholder="\\server\share\folder"
+                    aria-label={t("网络共享路径")}
+                    autoComplete="off"
+                    className="min-w-48 flex-1 font-mono text-caption"
+                    onChange={event => setNetworkInput(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void addNetworkFolder();
+                      }
+                    }}
+                  />
+                  <Button type="button" size="sm" disabled={busy || !networkInput.trim()} onClick={() => void addNetworkFolder()}>
+                    {t("添加")}
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setAddingNetwork(false); setNetworkInput(""); setError(null); }}>
+                    {t("取消")}
+                  </Button>
+                </div>
+              ) : null}
               {folders.map(([name, path]) => (
                 <div
                   key={name}
@@ -249,26 +511,73 @@ function AccessEditor({ bridge, saved, initialRoots, platform, guided, onSaved }
                   className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 focus-visible:outline focus-visible:outline-ring"
                 >
                   <span className="min-w-0 flex-1 break-all text-caption">{path}</span>
-                  <Button variant="ghost" type="button" size="icon-sm" aria-label={t("移除目录 {0}", name)} disabled={busy} onClick={() => removeFolder(name)}>
+                  {path.startsWith("\\\\") ? (
+                    <Badge variant="outline" className="shrink-0">{t("网络目录")}</Badge>
+                  ) : null}
+                  <Button variant="ghost" type="button" size="icon-sm" aria-label={t("移除目录 {0}", name)} disabled={busy} onClick={() => void removeFolder(name)}>
                     <Trash2 />
                   </Button>
                 </div>
               ))}
+              {hasNetworkFolders ? (
+                <p className="text-caption text-muted-foreground">
+                  {t("网络目录仅支持文件读写与按需搜索，不支持命令执行；共享离线时不影响本机目录。")}
+                </p>
+              ) : null}
             </div>
           ) : null}
           {canEnableAll ? (
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1 shrink-0 accent-primary focus-visible:outline focus-visible:outline-ring"
-                checked={enableAllOperations}
-                onChange={event => { setEnableAllOperations(event.target.checked); setError(null); }}
-              />
-              {t("对所选范围启用搜索、读取和写入")}
-            </label>
+            autoSave ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="self-start"
+                disabled={busy || missingFolder || missingDisk}
+                onClick={() => void enableAllInPlace()}
+              >
+                {t("对当前范围启用搜索、读取和写入")}
+              </Button>
+            ) : (
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-1 shrink-0 accent-primary focus-visible:outline focus-visible:outline-ring"
+                  checked={enableAllOperations}
+                  onChange={event => { setEnableAllOperations(event.target.checked); setError(null); }}
+                />
+                {t("对所选范围启用搜索、读取和写入")}
+              </label>
+            )
           ) : null}
-          {missingFolder ? <p className="text-caption text-muted-foreground">{t("请选择至少一个文件夹。")}</p> : null}
-          {missingDisk ? <p className="text-caption text-muted-foreground">{t("请至少选择一个磁盘。")}</p> : null}
+          {missingFolder ? (
+            autoSave ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-caption text-muted-foreground">
+                  {modeChanged
+                    ? t("请至少添加一个文件夹以完成切换，添加后将自动保存。")
+                    : t("请至少保留一个文件夹；添加新文件夹后将自动保存。")}
+                </p>
+                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={restoreSaved}>
+                  {t("恢复已保存设置")}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-caption text-muted-foreground">{t("请选择至少一个文件夹。")}</p>
+            )
+          ) : null}
+          {missingDisk ? (
+            autoSave ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-caption text-muted-foreground">{t("请至少选择一个磁盘，关闭列表后将自动保存。")}</p>
+                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={restoreSaved}>
+                  {t("恢复已保存设置")}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-caption text-muted-foreground">{t("请至少选择一个磁盘。")}</p>
+            )
+          ) : null}
           {error ? <FieldError>{diagnostic(error)}</FieldError> : null}
         </div>
       </fieldset>

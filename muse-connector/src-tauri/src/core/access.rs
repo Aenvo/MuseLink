@@ -111,6 +111,37 @@ impl AccessPolicy {
         protected: &[PathBuf],
         development_home: Option<&Path>,
     ) -> Result<(), String> {
+        self.validate_inner(protected, development_home, false, None)
+    }
+
+    /// Startup load validation: skips synchronous network probes for UNC roots
+    /// so an offline SMB share never stalls launch or blocks local drives.
+    pub fn validate_loaded(
+        &self,
+        protected: &[PathBuf],
+        development_home: Option<&Path>,
+    ) -> Result<(), String> {
+        self.validate_inner(protected, development_home, true, None)
+    }
+
+    /// Save validation that preserves already-saved network roots even if their
+    /// share is currently offline while still validating newly added network roots.
+    pub fn validate_with_saved(
+        &self,
+        protected: &[PathBuf],
+        development_home: Option<&Path>,
+        saved_roots: Option<&BTreeMap<String, PathBuf>>,
+    ) -> Result<(), String> {
+        self.validate_inner(protected, development_home, false, saved_roots)
+    }
+
+    fn validate_inner(
+        &self,
+        protected: &[PathBuf],
+        development_home: Option<&Path>,
+        allow_offline_network: bool,
+        saved_roots: Option<&BTreeMap<String, PathBuf>>,
+    ) -> Result<(), String> {
         let grants = [self.search, self.read, self.write];
         if self.mode == ScopeMode::Folders && grants.contains(&GrantScope::AllLocal) {
             return Err(crate::profile::msg(
@@ -188,7 +219,7 @@ impl AccessPolicy {
                     "폴더 별칭이 올바르지 않습니다",
                 ));
             }
-            if !is_directory_path(path) || !path.is_dir() {
+            if !is_directory_path(path) {
                 return Err(crate::profile::msg(
                     "根目录必须是已存在的绝对目录",
                     "A root must be an existing absolute directory",
@@ -196,7 +227,51 @@ impl AccessPolicy {
                     "루트는 존재하는 절대 경로 디렉터리여야 합니다",
                 ));
             }
-            reject_reparse_ancestors(path)?;
+            let is_network = is_network_path(path);
+            if is_network && development_home.is_some() {
+                return Err(crate::profile::msg(
+                    "开发模式只允许开放独立开发数据目录内的测试文件夹",
+                    "Development mode may only share test folders inside the separate development data directory",
+                    "開発モードでは、個別の開発データディレクトリ内のテストフォルダーのみ共有できます",
+                    "개발 모드에서는 별도의 개발 데이터 디렉터리 안에 있는 테스트 폴더만 공유할 수 있습니다",
+                ));
+            }
+            if protected_path(path, protected) {
+                return Err(ERR_PROTECTED.to_string());
+            }
+            let preserved_network = is_network
+                && saved_roots.is_some_and(|saved| {
+                    saved.values().any(|prev| {
+                        is_network_path(prev) && within(path, prev) && within(prev, path)
+                    })
+                });
+            if is_network && (allow_offline_network || preserved_network) {
+                // Keep offline/unreachable SMB roots non-blocking at startup and when
+                // editing unrelated local folders; live requests still validate handles.
+                continue;
+            }
+            if !path.is_dir() {
+                return Err(if is_network {
+                    crate::profile::msg(
+                        "无法访问网络文件夹，请确认共享在线且当前账户有权访问",
+                        "Could not access the network folder; check that the share is online and accessible to this account",
+                        "ネットワークフォルダーにアクセスできませんでした。共有がオンラインで現在のアカウントからアクセス可能か確認してください",
+                        "네트워크 폴더에 접근할 수 없습니다. 공유가 온라인 상태이고 현재 계정에 접근 권한이 있는지 확인하세요",
+                    )
+                } else {
+                    crate::profile::msg(
+                        "根目录必须是已存在的绝对目录",
+                        "A root must be an existing absolute directory",
+                        "ルートは存在する絶対パスのディレクトリでなければなりません",
+                        "루트는 존재하는 절대 경로 디렉터리여야 합니다",
+                    )
+                });
+            }
+            if is_network {
+                reject_network_root_reparse(path)?;
+            } else {
+                reject_reparse_ancestors(path)?;
+            }
             let real = std::fs::canonicalize(path).map_err(|_| {
                 crate::profile::msg(
                     "无法访问目录",
@@ -213,7 +288,7 @@ impl AccessPolicy {
                     "드라이브 루트에는 '로컬 디스크 관리'를 통한 권한 부여가 필요합니다",
                 ));
             }
-            if protected_path(path, protected) || protected_path(&real, protected) {
+            if protected_path(&real, protected) {
                 return Err(ERR_PROTECTED.to_string());
             }
             if development_home
@@ -319,7 +394,11 @@ fn check_target(
     if protected_path(&lexical, protected) || protected_path(&resolved.path, protected) {
         return Err(ERR_PROTECTED);
     }
-    reject_reparse_ancestors(&lexical)?;
+    if is_network_path(root) {
+        reject_network_target_reparse(root, &lexical)?;
+    } else {
+        reject_reparse_ancestors(&lexical)?;
+    }
     resolved.reject_reparse = true;
     Ok(resolved)
 }
@@ -338,7 +417,12 @@ pub(crate) fn canonicalize_direct(path: &Path) -> Option<PathBuf> {
         return Some(canonical);
     }
     #[cfg(windows)]
-    if reject_reparse_ancestors(path).is_ok()
+    if (if is_network_path(path) {
+        reject_network_root_reparse(path)
+    } else {
+        reject_reparse_ancestors(path)
+    })
+    .is_ok()
         && long_path_spelling(path).is_some_and(|spelling| same(&spelling))
     {
         return Some(canonical);
@@ -391,6 +475,56 @@ fn long_path_spelling(path: &Path) -> Option<PathBuf> {
         }
         output.resize(len + 1, 0);
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn is_network_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(value))
+            if matches!(value.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_network_path(_path: &Path) -> bool {
+    false
+}
+
+/// Convert a Windows mapped network drive (e.g. `Z:\sub`) or verbatim UNC path
+/// (`\\?\UNC\host\share\sub`) into a clean canonical UNC path (`\\host\share\sub`).
+/// Local paths and non-Windows paths are returned unchanged.
+#[cfg(windows)]
+pub(crate) fn normalize_network_root(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", rest.trim_end_matches('\\')));
+    }
+    if is_network_path(path) {
+        let trimmed = raw.trim_end_matches(['\\', '/']);
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+        return path.to_path_buf();
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let canon_str = canon.to_string_lossy();
+        if let Some(rest) = canon_str.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", rest.trim_end_matches('\\')));
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn normalize_network_root(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+#[cfg(windows)]
+pub(crate) fn same_windows_path(lhs: &Path, rhs: &Path) -> bool {
+    within(lhs, rhs) && within(rhs, lhs)
 }
 
 #[cfg(not(windows))]
@@ -491,6 +625,56 @@ pub(crate) fn reject_reparse_ancestors(path: &Path) -> Result<(), &'static str> 
         }
     }
     Ok(())
+}
+
+/// For UNC roots, the user may have access to `\\host\share\sub` while the parent
+/// share root `\\host\share` denies metadata queries (common on corporate Windows
+/// shares). Check the root itself strictly, and tolerate PermissionDenied only on
+/// strict ancestors above the authorized root.
+pub(crate) fn reject_network_root_reparse(root: &Path) -> Result<(), &'static str> {
+    match root.symlink_metadata() {
+        Ok(metadata) if is_reparse(&metadata) => return Err(ERR_REPARSE),
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(path_guard::ERR_ROOT_UNAVAILABLE);
+        }
+        Err(_) => return Err(path_guard::ERR_ROOT_UNAVAILABLE),
+    }
+    for ancestor in root
+        .ancestors()
+        .skip(1)
+        .take_while(|path| path.is_absolute())
+    {
+        match ancestor.symlink_metadata() {
+            Ok(metadata) if is_reparse(&metadata) => return Err(ERR_REPARSE),
+            Ok(_) => (),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(_) => return Err(path_guard::ERR_ROOT_UNAVAILABLE),
+        }
+    }
+    Ok(())
+}
+
+/// Check every component from `target` up to `root` strictly (never bypassing reparse
+/// checks inside the authorized subtree), while using `reject_network_root_reparse`
+/// for `root` and any ancestors above it.
+fn reject_network_target_reparse(root: &Path, target: &Path) -> Result<(), &'static str> {
+    for ancestor in target.ancestors().take_while(|path| path.is_absolute()) {
+        if within(root, ancestor) && within(ancestor, root) {
+            return reject_network_root_reparse(root);
+        }
+        match ancestor.symlink_metadata() {
+            Ok(metadata) if is_reparse(&metadata) => return Err(ERR_REPARSE),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err(path_guard::ERR_INVALID),
+        }
+    }
+    reject_network_root_reparse(root)
 }
 
 pub fn is_reparse(metadata: &std::fs::Metadata) -> bool {
@@ -863,5 +1047,61 @@ mod tests {
             Err(path_guard::ERR_ESCAPE)
         );
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_network_paths_normalize_and_allow_offline_load_without_blocking_local_roots() {
+        let unc = Path::new(r"\\Obmen\Новый обмен\ЗАЯВКИ В ПРОИЗВОДСТВО");
+        let verbatim_unc = Path::new(r"\\?\UNC\Obmen\Новый обмен\ЗАЯВКИ В ПРОИЗВОДСТВО\");
+        let uppercase_unc = Path::new(r"\\?\UNC\OBMEN\Новый обмен\ЗАЯВКИ В ПРОИЗВОДСТВО");
+        assert!(is_network_path(unc));
+        assert!(is_network_path(verbatim_unc));
+        assert!(!is_network_path(Path::new(r"C:\Projects")));
+        assert_eq!(normalize_network_root(verbatim_unc), unc);
+        assert!(same_windows_path(unc, uppercase_unc));
+
+        let home = std::env::temp_dir().join(format!(
+            "muse-unc-policy-{}",
+            super::super::token::generate()
+        ));
+        let local_a = home.join("local-a");
+        let local_b = home.join("local-b");
+        std::fs::create_dir_all(&local_a).unwrap();
+        std::fs::create_dir_all(&local_b).unwrap();
+
+        let offline_unc = PathBuf::from(r"\\192.0.2.1\offline-share\ЗАЯВКИ В ПРОИЗВОДСТВО");
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: BTreeMap::from([
+                ("local-a".into(), local_a.clone()),
+                ("orders".into(), offline_unc.clone()),
+            ]),
+            folder_grants: None,
+            disks: None,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+        };
+        // Startup load must skip synchronous SMB probing for UNC roots.
+        let started = std::time::Instant::now();
+        assert!(policy.validate_loaded(&[], None).is_ok());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        // Development mode still forbids UNC roots even during load.
+        assert!(policy.validate_loaded(&[], Some(&home)).is_err());
+
+        // Adding another local folder while keeping an already-saved offline UNC root succeeds.
+        let mut edited = policy.clone();
+        edited.roots.insert("local-b".into(), local_b);
+        let started_edit = std::time::Instant::now();
+        assert!(
+            edited
+                .validate_with_saved(&[], None, Some(&policy.roots))
+                .is_ok()
+        );
+        assert!(started_edit.elapsed() < std::time::Duration::from_secs(1));
+
+        let _ = std::fs::remove_dir_all(home);
     }
 }

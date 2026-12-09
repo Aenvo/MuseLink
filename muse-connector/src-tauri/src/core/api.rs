@@ -416,10 +416,23 @@ impl ApiState {
     }
     fn check_auth(&self, header: Option<&str>) -> bool {
         if self.agent {
-            self.inner
+            let Some((_, first_use)) = self
+                .inner
                 .access
                 .get()
-                .is_some_and(|access| access.authenticate_agent(header).is_some())
+                .and_then(|access| access.authenticate_agent_with_first_use(header))
+            else {
+                return false;
+            };
+            if let Some(controller) = self
+                .inner
+                .device_names
+                .get()
+                .and_then(|weak| weak.upgrade())
+            {
+                controller.notify_agent_authenticated(first_use);
+            }
+            true
         } else {
             token::check_auth_header(header, &self.token())
         }
@@ -2888,6 +2901,18 @@ fn resolve_file_request(
                 ERR_NOT_AUTHORIZED | ERR_PROTECTED | ERR_REPARSE | path_guard::ERR_UNKNOWN_ROOT,
             ) => {
                 return Err(access_denied(state, parts));
+            }
+            Err(path_guard::ERR_ROOT_UNAVAILABLE) => {
+                return Err(respond(
+                    state,
+                    parts,
+                    503,
+                    json!({"error": path_guard::ERR_ROOT_UNAVAILABLE}),
+                    true,
+                    Some(root),
+                    Some(relative),
+                    None,
+                ));
             }
             result => result,
         }

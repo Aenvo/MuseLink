@@ -156,7 +156,7 @@
   - 检测到 Windows 锁屏或切换到安全桌面时，MuseLink 会结束桌面协助。恢复后需要在本机重新批准。
   - 在远程审批台紧急停用某枚 Muse 令牌，会清除该令牌的待批请求、结束活动桌面会话，并使旧控件和截图引用失效。已送达或可能已送达的动作保留原有回执和审计语义。
 
-- **文件与敏感路径保护**：Muse 的操作受已保存的授权范围和当前系统账户权限约束。目录选择按文件系统目录对象去重，大小写敏感卷上同名异大小写的目录可分别授权。默认排除凭证私钥目录、含令牌配置与浏览器凭证库（如 `~/.muse-bridge`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube`、`~/.azure`、gcloud、`~/.npmrc`、`~/.pypirc`、macOS `~/Library/Keychains` 及 Chrome / Edge / Firefox 凭证容器），并对系统目录、启动项、Shell Profile、`.gitconfig` 与程序自身目录（含 macOS `.app` 包）启用默认写保护；文件读取与原子写入通过已校验的内核句柄完成。
+- **文件与敏感路径保护**：Muse 的操作受已保存的授权范围和当前系统账户权限约束。目录选择按文件系统目录对象去重，大小写敏感卷上同名异大小写的目录可分别授权。默认排除凭证私钥目录、含令牌配置与浏览器凭证库（如 `~/.muse-bridge`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube`、`~/.azure`、gcloud、`~/.npmrc`、`~/.pypirc`、macOS `~/Library/Keychains` 及 Chrome / Edge / Firefox 凭证容器），并对系统目录、启动项、Shell Profile、`.gitconfig` 与程序自身目录（含 macOS `.app` 包）启用默认写保护；文件读取与原子写入通过已校验的内核句柄完成。Windows 文件夹模式另支持授权局域网 SMB/UNC 网络共享目录（映射盘符自动归一化为规范 UNC 路径，仅开放文件读写与按需搜索，禁止命令执行，不纳入 Everything 持续监控，单根离线时仅该网络目录返回 503 而不阻塞启动或影响本机磁盘；注意 SMB 客户端无法检测共享服务器端的符号链接或阻止共享主机侧并发修改）。
 - **每工作区独立写受限沙箱**：命令执行支持 Windows、Linux 与 macOS 且默认关闭，需在「文件权限」开启并至少授权一个可读写的项目范围后才会向 Muse 公布命令工具（开启后请重新复制接入说明发给 Muse）。Windows 采用 `CreateRestrictedToken(WRITE_RESTRICTED)` + 每工作区 SHA-256 派生 SID + `JobObject` 硬限制，锁定工作区内 `.git/hooks` 与 `.git/config` 不可写并在运行期间以不可继承守卫句柄阻止重命名/删除 `.git` 及 hooks（注意受限令牌仍含 `Everyone`/`RESTRICTED` SID，对二者可写的位置同样可写）；Linux 优先采用 `bubblewrap`（只读根文件系统、仅工作区与隔离临时目录可写、`--unshare-pid --die-with-parent`、锁死 `.git/hooks` 只读并遮蔽 `~/.muse-bridge` / `~/.ssh` 等敏感目录），在未装 `bwrap` 或非特权 userns 受限时自动回退至内核原生 Landlock LSM（Kernel ≥ 5.13）；macOS 基于系统内置 `/usr/bin/sandbox-exec`（Seatbelt）动态生成写受限配置（默认拒绝全盘写入、仅放行当前工作区与单任务临时目录、锁死 `.git/hooks` 不可写并禁止重命名/删除 `.git` 目录、拦截 `LaunchAgents`/`LaunchDaemons` 写入，并遮蔽 `~/.muse-bridge`、`~/.ssh`、`~/Library/Keychains` 等敏感目录）；Linux 与 macOS 均配合独立进程组（`setsid`/`killpg`）清理整棵子进程树；所有平台均禁止直接对盘符或 `/` 根目录执行、剥离内部与凭证类环境变量、沙箱不可用时严格失败收口（绝不静默降级无沙箱）。
 - **三档风险分流、跨设备远程审批与限时免审批**：
   - **自动放行**：项目内常见只读与标准开发构建/测试命令（如 `git status`/`diff`/`log`、`cargo test`/`check`、`pnpm build`、`pytest` 等），快速命令在短等待内直接返回 HTTP 200 与完整输出；纯只读直调命令不触碰工作区写权限。
@@ -206,9 +206,17 @@ Muse 运行在云端，本身碰不到你本地的文件和开发环境。MuseLi
 
 不是。Windows、Linux 与 macOS 三端均支持受控命令执行，但默认全部关闭；只有当你在本机「文件权限」主动开启并至少授权一个可读写的项目目录后，MuseLink 才会向 Muse 公布命令能力（详见 [权限与连接边界](#权限与连接边界)）。
 
+### 在沙箱里运行 Playwright / Puppeteer 等多进程工具报「拒绝访问」怎么办？
+
+写受限沙箱默认面向常规单进程及工作区内命令；需要拉起外部驱动或子进程的多进程运行时（如 Playwright、Puppeteer、Electron 等）被沙箱拦截属于预期安全边界，不应放宽沙箱隔离。请在 `POST /agent/v1/exec` 中显式传入 `"unsandboxed": true` 并经本机或远程审批确认后以非沙箱模式运行；MuseLink 也会在检测到此类拦截时通过 `sandbox_hint` 字段主动提示切换（详见 [权限与连接边界](#权限与连接边界)）。
+
 ### 使用 Tailscale Serve 时，本机显示正常连接但 Muse 连不上或报空回复断开怎么办？
 
 请按以下顺序排查：① **Muse 侧代理路由（最优先）**——若 Muse 运行在带 HTTP 代理的沙箱或云端环境中，访问 `*.ts.net` 地址可能需要走该环境为 Tailnet 预留的专用代理路由或端口，而不是默认外网出口；走错默认出口时常见现象是连接被远端无响应断开（如 `RemoteDisconnected` / `Empty reply`），表现极像电脑离线或应用未运行，应先核对代理路由再判断设备状态；② **Tailnet 与证书配置**——确认 Muse 与本机已加入同一 Tailnet，且 Tailscale 管理台已开启 MagicDNS 与 HTTPS Certificates；③ **本机服务状态**——在 MuseLink「连接」页核对服务处于「已连接」状态、HTTPS 端口与 Muse 中配置的地址一致（详见 [权限与连接边界](#权限与连接边界)）。
+
+### 本机入口自检失败，或 Tailscale 提示 Out of sync / 接入后突然掉线怎么办？
+
+先区分两类常见原因：① **本机自检未能确认不等于对端不可达**——本机访问自己的 `*.ts.net` 地址常受本机代理/VPN 路由或家用路由器不支持 NAT 回流影响，即使本机自检未能确认，Muse 从外部或同 Tailnet 仍可能正常连入；可直接跳过自检交由 Muse 实测，收到真实 Muse 调用后状态会自动转为「已确认可达」。② **本机代理/VPN 影响了 Tailscale 同步**——若 Tailscale 出现 `Out of sync`、无法连接协调服务器或连接一段时间后超时掉线，请检查本机的代理/VPN 环境（包括但不限于 TUN 模式、所用节点对协调服务器的连通性与分流规则）；必要时为 Tailscale 配置直连放行（优先放行 `tailscaled` / `tailscale` / `tailscale-ipn` 进程、排除或直连 `100.64.0.0/10` 网段、直连 `tailscale.com` 与 `tailscale.io` 域名，详见 [权限与连接边界](#权限与连接边界)）。
 
 ### macOS 提示「已损坏」或被 Gatekeeper 拦截怎么办？
 
