@@ -2603,6 +2603,18 @@ fn resolve_file_request(
             ) => {
                 return Err(access_denied(state, parts));
             }
+            Err(path_guard::ERR_ROOT_UNAVAILABLE) => {
+                return Err(respond(
+                    state,
+                    parts,
+                    503,
+                    json!({"error": path_guard::ERR_ROOT_UNAVAILABLE}),
+                    true,
+                    Some(root),
+                    Some(relative),
+                    None,
+                ));
+            }
             result => result,
         }
     } else {

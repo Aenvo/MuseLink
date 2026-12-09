@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::access::{canonicalize_direct, is_reparse, protected_path, reject_reparse_ancestors};
+use super::access::{
+    canonicalize_direct, is_network_path, is_reparse, protected_path, reject_network_root_reparse,
+    reject_reparse_ancestors,
+};
 
 const INDEX_VERSION: u32 = 1;
 const DEFAULT_RESULTS: usize = 30;
@@ -249,7 +252,12 @@ impl Scan {
                 self.active_root = root;
                 let path = &scope.roots[root].1;
                 if scope.allowed(path) {
-                    if reject_reparse_ancestors(path).is_ok() {
+                    let reparse_ok = if is_network_path(path) {
+                        reject_network_root_reparse(path).is_ok()
+                    } else {
+                        reject_reparse_ancestors(path).is_ok()
+                    };
+                    if reparse_ok {
                         self.open_directory(path);
                     } else {
                         self.incomplete_roots.insert(root);
@@ -286,10 +294,23 @@ impl Scan {
             } else {
                 continue;
             };
+            let root_path = &scope.roots[self.active_root].1;
             let relative = path
-                .strip_prefix(&scope.roots[self.active_root].1)
+                .strip_prefix(root_path)
                 .ok()
-                .and_then(relative_name);
+                .and_then(relative_name)
+                .or_else(|| {
+                    (is_network_path(root_path)
+                        && protected_path(&path, std::slice::from_ref(root_path)))
+                    .then(|| {
+                        let tail: PathBuf = path
+                            .components()
+                            .skip(root_path.components().count())
+                            .collect();
+                        relative_name(&tail)
+                    })
+                    .flatten()
+                });
             let Some(relative) = relative else {
                 self.incomplete_roots.insert(self.active_root);
                 continue;
@@ -500,6 +521,10 @@ struct DirectoryWatch(std::mem::ManuallyDrop<std::os::windows::io::OwnedHandle>)
 #[cfg(windows)]
 impl DirectoryWatch {
     fn new(path: &Path) -> Option<Self> {
+        // Never hold persistent SMB change-notification handles on network shares.
+        if is_network_path(path) {
+            return None;
+        }
         use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
         use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::*};
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();

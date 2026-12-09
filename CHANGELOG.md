@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增功能
+- **Windows 支持授权 SMB/UNC 网络共享文件夹（MVP）**（[#46](https://github.com/Aenvo/MuseLink/issues/46)）：在 Windows 文件夹模式下现可直接输入 UNC 路径或选择已映射的网络盘符（自动归一化为规范 UNC 路径），开放文件读取、写入、列目录与按需搜索；单根离线时不会阻塞应用启动或影响本机磁盘，并严格禁止对网络目录执行命令及后台 Everything 监控。
+  - 在 `core/access.rs`、`core/path_guard.rs`、`core/access_runtime.rs` 与 `core/api.rs` 实现 UNC 识别与映射盘归一化（`is_network_path` / `normalize_network_root`）、启动加载与保留编辑时的单根离线容错，并在运行时访问离线网络目录时返回 HTTP `503`（`network folder is currently offline or unreachable`）而非误报 400。
+  - 在 `core/handle/windows.rs` 适配企业 SMB 共享顶层无访问权时的安全打开降级与 UNC 大小写规范比对，对网络根采用规范路径去重规避 SMB `DirectoryId=(0,0)` 冲突；在 `core/exec_runtime.rs` 与 `access_runtime.rs` 显式禁止网络目录执行命令（403）；在 `core/everything.rs` 与 `core/search.rs` 将网络目录排除出后台预热、Everything 持续监控与持久 `FindFirstChangeNotificationW` 监听，改用有界按需扫描，同时保留纯本地搜索走 Everything 加速。
+  - 在 `lib.rs` 新增 `resolve_network_folder` 命令并在 `file-access-panel.tsx` 的 Windows 文件夹模式下提供「添加网络路径」入口与网络目录徽标提示，同步更新四语文案与 `README*.md` 权限边界说明。
+
 ### 问题修复与体验优化
 - **优化 Tailscale Funnel 授权链接提取与超时诊断，并在引导步骤 2/4 补充 ACL 与切换通道入口**（[#47](https://github.com/Aenvo/MuseLink/issues/47)）：流式捕获 `tailscale funnel` 输出，遇到一次性浏览器授权链接时立即提示并支持一键打开，不再死等 90 秒超时后丢弃输出；无输出超时时明确引导核查 Funnel ACL 与本机代理/VPN 直连规则，并支持从引导页直接跳转切换连接方式。
   - 将 `src-tauri/src/tunnel.rs` 的 CLI 执行改为异步流式管道读取（`run_cli_with_options` + `drain_cli_pipe`），对 `funnel` 写命令实时识别 `https://login.tailscale.com/f/...` 一次性授权链接并提前终止等待返回四语提示；超时时保留脱敏尾部输出，空输出超时时提示检查管理台 Access controls 及代理直连规则。

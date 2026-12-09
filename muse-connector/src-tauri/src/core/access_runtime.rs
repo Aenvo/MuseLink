@@ -264,11 +264,16 @@ impl AccessRuntime {
         let (policy, preserve_legacy_read_only, error) = match Self::load_settings(&settings_path) {
             Ok(mut settings) => {
                 for root in settings.policy.roots.values_mut() {
-                    *root = super::config::normalize_host_home_prefix(root.clone());
+                    let normalized = super::config::normalize_host_home_prefix(root.clone());
+                    *root = if super::access::is_network_path(&normalized) {
+                        super::access::normalize_network_root(&normalized)
+                    } else {
+                        normalized
+                    };
                 }
                 match settings
                     .policy
-                    .validate(&protected, development_home.as_deref())
+                    .validate_loaded(&protected, development_home.as_deref())
                 {
                     Ok(()) => (
                         Some(settings.policy),
@@ -439,9 +444,9 @@ impl AccessRuntime {
             && global_exec_enabled
             && record.enabled
             && principal.allows_exec()
-            && write_roots
-                .iter()
-                .any(|(alias, path)| read_roots.get(alias) == Some(path));
+            && write_roots.iter().any(|(alias, path)| {
+                !super::access::is_network_path(path) && read_roots.get(alias) == Some(path)
+            });
         let mut union = BTreeSet::new();
         for alias in search_roots
             .keys()
@@ -1011,7 +1016,19 @@ impl AccessRuntime {
         self.agent_roots_for(principal, Operation::Write)
             .unwrap_or_default()
             .iter()
-            .any(|(alias, path)| read.get(alias) == Some(path))
+            .any(|(alias, path)| {
+                !super::access::is_network_path(path) && read.get(alias) == Some(path)
+            })
+    }
+
+    pub(crate) fn is_network_root_alias(&self, alias: &str) -> bool {
+        let (root_alias, _) = agent_tokens::split_root_scope(alias);
+        let active = self.active.read().unwrap();
+        active
+            .policy
+            .as_ref()
+            .and_then(|p| p.roots.get(root_alias))
+            .is_some_and(|path| super::access::is_network_path(path))
     }
 
     pub(crate) fn resolve_agent_target(
@@ -1131,7 +1148,13 @@ impl AccessRuntime {
         self.all_global_authorized_roots()
             .into_iter()
             .map(|(alias, path)| {
-                let has_children = self.dir_has_visible_subdirs(&path);
+                // Avoid synchronous SMB directory probing when rendering the root picker;
+                // subfolders are fetched lazily on expand.
+                let has_children = if super::access::is_network_path(&path) {
+                    true
+                } else {
+                    self.dir_has_visible_subdirs(&path)
+                };
                 let display = clean_display_path(&path);
                 AuthorizedFolderNode {
                     name: alias.clone(),
@@ -1327,9 +1350,16 @@ impl AccessRuntime {
     }
 
     pub(crate) fn agent_listing_entry_allowed(&self, path: &Path) -> bool {
-        !protected_path(path, &self.protected)
-            && super::access::canonicalize_direct(path)
-                .is_some_and(|canonical| !protected_path(&canonical, &self.protected))
+        if protected_path(path, &self.protected) {
+            return false;
+        }
+        if super::access::is_network_path(path) {
+            // Avoid synchronous SMB round-trips during root/token view enumeration;
+            // live file requests still perform full handle and reparse validation.
+            return true;
+        }
+        super::access::canonicalize_direct(path)
+            .is_some_and(|canonical| !protected_path(&canonical, &self.protected))
     }
 
     #[cfg(test)]
@@ -1366,6 +1396,9 @@ impl AccessRuntime {
                 continue;
             };
             for (root, base) in roots {
+                if super::access::is_network_path(&base) {
+                    continue;
+                }
                 let Ok(base) = std::fs::canonicalize(&base) else {
                     continue;
                 };
@@ -1397,10 +1430,55 @@ impl AccessRuntime {
         None
     }
 
+    #[cfg(test)]
     pub(crate) fn validate(&self, policy: &AccessPolicy) -> Result<(), String> {
-        policy.validate(&self.protected, self.development_home.as_deref())?;
+        self.validate_with_saved(policy, None)
+    }
+
+    pub(crate) fn validate_with_saved(
+        &self,
+        policy: &AccessPolicy,
+        saved: Option<&AccessPolicy>,
+    ) -> Result<(), String> {
+        let saved_roots = saved.map(|p| &p.roots);
+        policy.validate_with_saved(
+            &self.protected,
+            self.development_home.as_deref(),
+            saved_roots,
+        )?;
         let mut seen_ids = std::collections::BTreeSet::new();
+        let mut seen_network_paths = std::collections::BTreeSet::new();
         for path in policy.roots.values() {
+            if super::access::is_network_path(path) {
+                let preserved = saved_roots.is_some_and(|prev| {
+                    prev.values().any(|existing| {
+                        super::access::is_network_path(existing) && same_path(path, existing)
+                    })
+                });
+                let key = if preserved {
+                    clean_display_path(path).to_lowercase()
+                } else {
+                    super::handle::open_directory(path).map_err(|_| {
+                        crate::profile::msg(
+                            "无法访问网络文件夹，请确认共享在线且当前账户有权访问",
+                            "Could not access the network folder; check that the share is online and accessible to this account",
+                            "ネットワークフォルダーにアクセスできませんでした。共有がオンラインで現在のアカウントからアクセス可能か確認してください",
+                            "네트워크 폴더에 접근할 수 없습니다. 공유가 온라인 상태이고 현재 계정에 접근 권한이 있는지 확인하세요",
+                        )
+                    })?;
+                    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                    clean_display_path(&canon).to_lowercase()
+                };
+                if !seen_network_paths.insert(key) {
+                    return Err(crate::profile::msg(
+                        "目录已添加",
+                        "The folder was already added",
+                        "このフォルダーはすでに追加されています",
+                        "이 폴더는 이미 추가되어 있습니다",
+                    ));
+                }
+                continue;
+            }
             let id = super::handle::directory_id(path).map_err(|_| {
                 crate::profile::msg(
                     "根目录必须是已存在的绝对目录",
@@ -1526,12 +1604,17 @@ impl AccessRuntime {
             }
             let Some(policy) = self.policy() else { return };
             let local = self.operation_roots(&policy, Operation::Search);
-            let Some(roots) = policy
+            let Some(mut roots) = policy
                 .roots_for(Operation::Search, &local)
                 .filter(|roots| !roots.is_empty())
             else {
                 return;
             };
+            // Never prewarm/crawl SMB network shares in the background.
+            roots.retain(|_, path| !super::access::is_network_path(path));
+            if roots.is_empty() {
+                return;
+            }
             lifecycle.prewarm_cancel.store(true, Ordering::Release);
             lifecycle.prewarm_cancel = Arc::new(AtomicBool::new(false));
             (roots, lifecycle.prewarm_cancel.clone())
@@ -1895,20 +1978,30 @@ impl AccessRuntime {
                 .roots_for(operation, &local_roots)
                 .into_iter()
                 .flatten()
-                .filter_map(|(_, root)| canonicalize_direct(&root))
+                .filter_map(|(_, root)| {
+                    if super::access::is_network_path(&root) {
+                        Some(canonicalize_direct(&root).unwrap_or(root))
+                    } else {
+                        canonicalize_direct(&root)
+                    }
+                })
                 .collect::<Vec<_>>()
         });
         let grants = policy
             .roots
             .iter()
             .map(|(alias, path)| {
-                let path = canonicalize_direct(path).ok_or(crate::profile::msg_for(
-                    lang,
-                    "无法访问目录",
-                    "Could not access the directory",
-                    "ディレクトリにアクセスできませんでした",
-                    "디렉터리에 접근할 수 없습니다",
-                ))?;
+                let path = if super::access::is_network_path(path) {
+                    canonicalize_direct(path).unwrap_or_else(|| path.clone())
+                } else {
+                    canonicalize_direct(path).ok_or(crate::profile::msg_for(
+                        lang,
+                        "无法访问目录",
+                        "Could not access the directory",
+                        "ディレクトリにアクセスできませんでした",
+                        "디렉터리에 접근할 수 없습니다",
+                    ))?
+                };
                 let [search, read, write] = std::array::from_fn(|index| {
                     let operation = operations[index];
                     policy.grant(operation) == GrantScope::Folders
@@ -2147,17 +2240,24 @@ impl AccessRuntime {
         let excluded = self.search_exclusions_for(roots);
         #[cfg(windows)]
         if let Some(engine) = &self.everything
-            && let Some(response) = index.search_everything(
+            && !roots.values().any(|p| super::access::is_network_path(p))
+        {
+            let local_authorized: Vec<PathBuf> = _authorized_roots
+                .iter()
+                .filter(|p| !super::access::is_network_path(p))
+                .cloned()
+                .collect();
+            if let Some(response) = index.search_everything(
                 engine,
                 roots,
-                _authorized_roots,
+                &local_authorized,
                 &excluded,
                 request,
                 cancel,
                 allows,
-            )?
-        {
-            return Ok(response);
+            )? {
+                return Ok(response);
+            }
         }
         #[cfg(target_os = "macos")]
         if let Some(engine) = &self.spotlight
@@ -3418,6 +3518,153 @@ mod tests {
                 )
                 .is_err()
         );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_network_root_does_not_block_startup_local_roots_or_allow_exec() {
+        let base = std::env::temp_dir().join(format!("muse-unc-rt-{}", token::generate()));
+        let home = base.join("profile");
+        let local_dir = base.join("local-work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::write(local_dir.join("hello.txt"), b"ok").unwrap();
+
+        let offline_unc = PathBuf::from(r"\\192.0.2.1\offline-share\ЗАЯВКИ В ПРОИЗВОДСТВО");
+        let settings = AccessSettings {
+            version: VERSION,
+            policy: AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: BTreeMap::from([
+                    ("local".into(), local_dir.clone()),
+                    ("orders".into(), offline_unc),
+                ]),
+                folder_grants: None,
+                disks: None,
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+            },
+            preserve_legacy_read_only: false,
+        };
+        std::fs::write(
+            home.join("file-access.json"),
+            serde_json::to_vec_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: home.clone(),
+        };
+        let started = Instant::now();
+        let (runtime, open_error) = AccessRuntime::open(&profile);
+        assert!(
+            open_error.is_none(),
+            "unexpected open error: {open_error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "startup must not block on offline SMB root"
+        );
+
+        // Local root remains fully usable while network root is isolated.
+        assert!(
+            runtime
+                .resolve_agent_file(Operation::Read, "local", "hello.txt")
+                .is_ok()
+        );
+        assert!(runtime.is_network_root_alias("orders"));
+        assert!(!runtime.is_network_root_alias("local"));
+
+        // Enumerating authorized roots for UI/token picker must stay non-blocking.
+        let list_started = Instant::now();
+        let listed = runtime.list_authorized_roots();
+        assert!(list_started.elapsed() < Duration::from_secs(1));
+        assert!(listed.iter().any(|n| n.alias == "orders"));
+        assert!(listed.iter().any(|n| n.alias == "local"));
+
+        // A token scoped only to the network root cannot execute commands.
+        let network_only = runtime
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "smb-only".into(),
+                    scopes: super::agent_tokens::AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: true,
+                        exec: true,
+                    },
+                    roots: Some(BTreeSet::from(["orders".into()])),
+                },
+                true,
+                |_| {},
+            )
+            .unwrap();
+        assert!(!network_only.token.effective_exec);
+        let net_principal = runtime
+            .authenticate_agent(Some(&format!("Bearer {}", network_only.secret)))
+            .unwrap();
+        assert!(!runtime.principal_can_exec(&net_principal));
+
+        // Submitting an exec job with a network-only token is disabled immediately.
+        let exec = crate::core::exec_runtime::ExecRuntime::new(&home, true, runtime.clone());
+        let exec_started = Instant::now();
+        let make_exec_req = || crate::core::exec_policy::ExecRequest {
+            root: "orders".into(),
+            cwd: None,
+            mode: crate::core::exec_policy::ExecMode::Direct,
+            program: Some("git".into()),
+            args: vec!["status".into()],
+            command: None,
+            timeout_sec: None,
+            wait_ms: Some(0),
+            unsandboxed: false,
+            reason: None,
+        };
+        let guard = runtime.legacy_requests.read().unwrap();
+        let net_only_submit = exec.submit(&net_principal, make_exec_req(), guard, "127.0.0.1");
+        assert!(exec_started.elapsed() < Duration::from_secs(1));
+        assert!(matches!(
+            net_only_submit,
+            Err(crate::core::exec_runtime::ExecSubmitError::Disabled)
+        ));
+
+        // A token that includes a local root still gets exec on local roots,
+        // while targeting the network root is explicitly rejected with Forbidden.
+        let mixed = runtime
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "mixed".into(),
+                    scopes: super::agent_tokens::AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: true,
+                        exec: true,
+                    },
+                    roots: None,
+                },
+                true,
+                |_| {},
+            )
+            .unwrap();
+        assert!(mixed.token.effective_exec);
+        let mixed_principal = runtime
+            .authenticate_agent(Some(&format!("Bearer {}", mixed.secret)))
+            .unwrap();
+        let mixed_started = Instant::now();
+        let guard = runtime.legacy_requests.read().unwrap();
+        let mixed_submit = exec.submit(&mixed_principal, make_exec_req(), guard, "127.0.0.1");
+        assert!(mixed_started.elapsed() < Duration::from_secs(1));
+        assert!(matches!(
+            mixed_submit,
+            Err(crate::core::exec_runtime::ExecSubmitError::Forbidden(
+                "command execution is not supported on network folders"
+            ))
+        ));
 
         let _ = std::fs::remove_dir_all(base);
     }

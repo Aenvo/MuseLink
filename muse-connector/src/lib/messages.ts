@@ -1295,6 +1295,12 @@ export const english = {
   "Tailnet 尚未启用 Serve，请先在浏览器打开链接完成授权后重试：{0}": "Serve is not enabled on this tailnet; open this link in your browser to authorize it, then retry: {0}",
   "{0}。请确认 Tailscale 管理台 Access controls 已开启 Funnel，并检查本机代理/VPN 是否已将 Tailscale 进程与域名设为直连": "{0}. Check that Funnel is allowed in Tailscale Admin Console Access controls and that local proxy/VPN rules bypass Tailscale processes and domains",
   "{0}（输出：{1}）": "{0} (output: {1})",
+  "正在验证网络路径": "Validating network folder",
+  "添加网络路径": "Add network path",
+  "网络共享路径": "Network share path",
+  "添加": "Add",
+  "网络目录": "Network",
+  "网络目录仅支持文件读写与按需搜索，不支持命令执行；共享离线时不影响本机目录。": "Network folders support file read/write and on-demand search only (no command execution). If a share goes offline, local drives stay unaffected.",
 } as const;
 
 export const japanese: Record<keyof typeof english, string> = {
@@ -2594,6 +2600,12 @@ export const japanese: Record<keyof typeof english, string> = {
   "Tailnet 尚未启用 Serve，请先在浏览器打开链接完成授权后重试：{0}": "この Tailnet では Serve が有効になっていません。ブラウザで次のリンクを開いて認可してから再試行してください: {0}",
   "{0}。请确认 Tailscale 管理台 Access controls 已开启 Funnel，并检查本机代理/VPN 是否已将 Tailscale 进程与域名设为直连": "{0}。Tailscale 管理コンソールの Access controls で Funnel が許可されていること、およびローカルのプロキシ／VPN で Tailscale のプロセスとドメインが直結設定になっているか確認してください",
   "{0}（输出：{1}）": "{0}（出力: {1}）",
+  "正在验证网络路径": "ネットワークパスを確認中",
+  "添加网络路径": "ネットワークパスを追加",
+  "网络共享路径": "ネットワーク共有パス",
+  "添加": "追加",
+  "网络目录": "ネットワーク",
+  "网络目录仅支持文件读写与按需搜索，不支持命令执行；共享离线时不影响本机目录。": "ネットワークフォルダーはファイルの読み書きとオンデマンド検索のみ対応します（コマンド実行不可）。共有がオフラインでもローカルドライブには影響しません。",
 };
 
 export const korean: Record<keyof typeof english, string> = {
@@ -3893,4 +3905,10 @@ export const korean: Record<keyof typeof english, string> = {
   "Tailnet 尚未启用 Serve，请先在浏览器打开链接完成授权后重试：{0}": "이 Tailnet에서 Serve가 활성화되지 않았습니다. 브라우저에서 다음 링크를 열어 승인한 뒤 다시 시도하세요: {0}",
   "{0}。请确认 Tailscale 管理台 Access controls 已开启 Funnel，并检查本机代理/VPN 是否已将 Tailscale 进程与域名设为直连": "{0}. Tailscale 관리 콘솔의 Access controls에서 Funnel이 허용되어 있는지, 로컬 프록시/VPN에서 Tailscale 프로세스와 도메인이 직접 연결로 설정되어 있는지 확인하세요",
   "{0}（输出：{1}）": "{0}(출력: {1})",
+  "正在验证网络路径": "네트워크 경로 확인 중",
+  "添加网络路径": "네트워크 경로 추가",
+  "网络共享路径": "네트워크 공유 경로",
+  "添加": "추가",
+  "网络目录": "네트워크",
+  "网络目录仅支持文件读写与按需搜索，不支持命令执行；共享离线时不影响本机目录。": "네트워크 폴더는 파일 읽기/쓰기와 온디맨드 검색만 지원하며 명령 실행은 불가합니다. 공유가 오프라인이어도 로컬 드라이브에는 영향을 주지 않습니다.",
 };

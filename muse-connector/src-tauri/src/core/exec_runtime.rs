@@ -575,6 +575,11 @@ fn authorized_workspace_for(
     if !principal.allows_exec() {
         return Err(ExecSubmitError::Forbidden(ERR_NOT_AUTHORIZED));
     }
+    if access.is_network_root_alias(root) {
+        return Err(ExecSubmitError::Forbidden(
+            "command execution is not supported on network folders",
+        ));
+    }
     // 1) 校验工作目录归属已授权范围（至少具备 Read 权限且不能位于 protected 凭证目录内）
     let resolved = access
         .resolve_agent_file_for(principal, Operation::Read, root, cwd)
@@ -585,6 +590,13 @@ fn authorized_workspace_for(
             | super::path_guard::ERR_UNKNOWN_ROOT => ExecSubmitError::Forbidden(err),
             _ => ExecSubmitError::Invalid(err),
         })?;
+    if super::access::is_network_path(&resolved.root)
+        || super::access::is_network_path(&resolved.path)
+    {
+        return Err(ExecSubmitError::Forbidden(
+            "command execution is not supported on network folders",
+        ));
+    }
     if !resolved.path.is_dir() {
         return Err(ExecSubmitError::Invalid("cwd is not an existing directory"));
     }
@@ -679,7 +691,9 @@ impl ExecRuntime {
             .agent_roots(Operation::Write)
             .unwrap_or_default()
             .iter()
-            .any(|(alias, path)| read.get(alias) == Some(path))
+            .any(|(alias, path)| {
+                !super::access::is_network_path(path) && read.get(alias) == Some(path)
+            })
     }
 
     pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
