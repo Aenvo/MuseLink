@@ -495,6 +495,9 @@ impl DesktopRuntime {
                                 Ok(child)
                             }
                             Err(error) => {
+                                if error == DesktopError::INTERRUPTED {
+                                    started = true;
+                                }
                                 refusal = Some(error.1);
                                 Err(error)
                             }
@@ -600,7 +603,7 @@ impl DesktopRuntime {
         approval_id: &str,
         target: &WindowPin,
         command: &mut Command,
-    ) -> DesktopResult<Child> {
+    ) -> DesktopResult<engine::DriverChild> {
         let _access = self.access.legacy_requests.read().unwrap();
         let mut state = self.state.lock().unwrap();
         self.prune(&mut state);
@@ -614,11 +617,15 @@ impl DesktopRuntime {
         if !matches!(entry.phase, Phase::Running { started: false }) {
             return Err(DesktopError::INACTIVE);
         }
-        let child = command.spawn().map_err(|_| DesktopError::UNAVAILABLE)?;
-        entry.phase = Phase::Running { started: true };
-        session.refs.clear();
-        self.action_audit(session, approval_id, "dispatch", "started", "muse", 202);
-        Ok(child)
+        engine::spawn_owned_with(command, || {
+            session
+                .actions
+                .get(approval_id)
+                .expect("validated reservation")
+                .phase = Phase::Running { started: true };
+            session.refs.clear();
+            self.action_audit(session, approval_id, "dispatch", "started", "muse", 202);
+        })
     }
 
     pub(super) fn close_action(&self, session: &mut Session, reason: &'static str, actor: &str) {

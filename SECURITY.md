@@ -21,6 +21,9 @@ Security updates are provided for the latest released version.
 
 - **Windows x64 单窗口桌面协助（待发布） / Windows x64 single-window desktop assistance (unreleased)**。会话需由本机选窗批准。语义写操作逐条确认，每次批准仅能派发一次。收回令牌时，待批动作和活动会话随即失效。控件树超时或 Chromium 内容尚未就绪时，备用驱动仅返回获批窗口的只读标签，并受本机窗口身份校验约束。 The local user approves the target window. Each semantic write needs a separate approval that permits one dispatch. Revoking the token invalidates pending desktop actions and ends its session. On a control-tree timeout or an explicit Chromium not-ready result, the fallback driver returns read-only labels after the local window identity check.
 
+  - 首次 Chromium 短探测不完整且没有明确超时或未就绪原因时，只允许一次主引擎重读；不完整树不用于授权备用读取或动作。Chromium 备用结果须包含驱动标记的可读正文范围证据。单次 observe 的读取链共享 12 秒预算。驱动进程挂起创建，加入不可逃逸的 KILL_ON_JOB_CLOSE JobObject 后才恢复；退出、超时或取消均回收后代。该 JobObject 管理生命周期，不授予或隔离额外文件权限。动作在恢复前消费批准；恢复结果不明时只核验结果，不重新派发。
+  - An incomplete initial Chromium probe without an explicit timeout or not-ready cause permits one primary re-read, never fallback or action authorization from partial data. Chromium fallback requires driver-marked readable web-content evidence. Each observe shares a 12-second read budget. Drivers are created suspended and resumed only after joining a non-breakaway KILL_ON_JOB_CLOSE JobObject; exit, timeout, and cancellation reap descendants. This job manages process lifetime, not file permissions. A write consumes its approval before resume; uncertain resume permits verification only, not redispatch.
+
 ## 报告安全漏洞 / Reporting a Vulnerability
 
 **请勿通过公开 GitHub Issue 披露安全漏洞**，尤其是涉及权限边界绕过、路径逃逸、写受限沙箱绕过、远程审批会话/CSRF 绕过、令牌泄露或本地提权的问题。

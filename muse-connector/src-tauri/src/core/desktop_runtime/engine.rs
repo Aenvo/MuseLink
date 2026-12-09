@@ -6,10 +6,37 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
+#[cfg(not(windows))]
+use tokio::process::Child;
+use tokio::process::Command;
 use tokio::sync::watch;
 
 use super::{DesktopError, DesktopResult};
+
+#[cfg(windows)]
+#[path = "driver_process.rs"]
+mod driver_process;
+#[cfg(windows)]
+pub(super) use driver_process::{DriverChild, spawn_owned, spawn_owned_with};
+#[cfg(not(windows))]
+pub(super) type DriverChild = Child;
+#[cfg(not(windows))]
+pub(super) fn spawn_owned(command: &mut Command) -> DesktopResult<DriverChild> {
+    command.spawn().map_err(|_| DesktopError::UNAVAILABLE)
+}
+#[cfg(not(windows))]
+pub(super) fn spawn_owned_with(
+    command: &mut Command,
+    before_resume: impl FnOnce(),
+) -> DesktopResult<DriverChild> {
+    let child = spawn_owned(command)?;
+    before_resume();
+    Ok(child)
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "engine_process_tests.rs"]
+pub(super) mod process_tests;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "engine_hash.rs"]
@@ -160,8 +187,18 @@ impl Engine {
         args: &[&str],
         input: Option<&str>,
         mut cancelled: watch::Receiver<bool>,
-        launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
+        launch: impl FnOnce(&mut Command) -> DesktopResult<DriverChild>,
     ) -> DesktopResult<Value> {
+        #[cfg(test)]
+        if std::env::var_os("MUSELINK_DESKTOP_PERF").is_some() {
+            eprintln!(
+                "DESKTOP_COMMAND {}",
+                serde_json::json!({
+                    "command": args.first(),
+                    "budget_ms": args.windows(2).find(|pair|pair[0]=="--timeout-ms").map(|pair|pair[1])
+                })
+            );
+        }
         #[cfg(test)]
         let _timing = super::timing::Span::new(match args.first().copied() {
             Some("snapshot") => "engine.snapshot",
@@ -223,7 +260,13 @@ impl Engine {
                     .await?;
                 Ok::<_, std::io::Error>(bytes)
             };
-            let (_, bytes, _) = tokio::try_join!(write, read, child.wait())?;
+            let completed = async {
+                let result = child.wait().await;
+                #[cfg(windows)]
+                child.terminate_tree();
+                result
+            };
+            let (_, bytes, _) = tokio::try_join!(write, read, completed)?;
             Ok::<_, std::io::Error>(bytes)
         };
         let bytes = tokio::select! {
@@ -232,6 +275,8 @@ impl Engine {
             result = tokio::time::timeout(ENGINE_TIMEOUT, wait) => result.ok().and_then(Result::ok),
         };
         let Some(bytes) = bytes else {
+            #[cfg(windows)]
+            child.terminate_tree();
             let _ = child.kill().await;
             return Err(DesktopError::INTERRUPTED);
         };
@@ -361,6 +406,10 @@ impl WindowPin {
     }
 
     pub(super) fn is_chromium(&self) -> bool {
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        if self.marker.is_empty() {
+            return self.window.app_name == "chromium-fixture";
+        }
         // A routing hint only; launch and returned data still prove the pinned
         // window instance independently. Never infer authorization from class.
         platform::is_chromium(self.handle)

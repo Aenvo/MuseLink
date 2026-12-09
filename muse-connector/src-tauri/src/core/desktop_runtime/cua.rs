@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use super::engine::DriverChild;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::watch;
 
 use super::engine::{WindowPin, bundled_directory, configure_child, open_verified};
@@ -15,6 +16,8 @@ const DRIVER_SHA256: &str = "886d28f1373088a754604027d48106c5200532fc5346c66bba8
 const WORKER_SHA256: &str = "d8ea0ae1a057f04f3be5855fe915885e184171d4d38048b53a133122157fee3a";
 const MAX_OUTPUT: u64 = 512 * 1024;
 const COMPLETE: DesktopError = DesktopError(409, "window_observation_incomplete");
+// Internal only: a proven complete native shell whose renderer is not ready.
+const WEB_NOT_READY: DesktopError = DesktopError(409, "window_content_not_ready");
 
 // Overlap file-only preparation with the first Chromium probe. A healthy or
 // rejected primary never waits for an unused fallback. Only NotReady waits
@@ -58,6 +61,21 @@ pub(super) struct Verified {
 }
 
 impl Verified {
+    #[cfg(test)]
+    pub(super) fn fault_fixture(driver: PathBuf) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        let files = std::array::from_fn(|_| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+                .open(&driver)
+                .unwrap()
+        });
+        Self {
+            paths: [driver.clone(), driver],
+            files,
+        }
+    }
     pub(super) async fn open() -> DesktopResult<Self> {
         tokio::task::spawn_blocking(|| {
             #[cfg(test)]
@@ -133,7 +151,7 @@ pub(super) async fn observe(
     home: &Path,
     pin: &WindowPin,
     mut cancelled: watch::Receiver<bool>,
-    launch: impl FnOnce(&mut Command) -> DesktopResult<Child>,
+    launch: impl FnOnce(&mut Command) -> DesktopResult<DriverChild>,
 ) -> DesktopResult<Value> {
     #[cfg(test)]
     let _timing = super::timing::Span::new("cua.total");
@@ -176,6 +194,7 @@ pub(super) async fn observe(
     let mut input = child.stdin.take().ok_or(DesktopError::INTERRUPTED)?;
     let output = child.stdout.take().ok_or(DesktopError::INTERRUPTED)?;
     let mut output = BufReader::new(output).take(MAX_OUTPUT);
+    let retry_cancelled = cancelled.clone();
     let exchange =
         async {
             #[cfg(test)]
@@ -198,18 +217,37 @@ pub(super) async fn observe(
             drop(initialization);
             #[cfg(test)]
             let _timing = super::timing::Span::new("cua.read_window");
-            send(
-                &mut input,
-                json!({
-                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": { "name": "get_window_state", "arguments": {
-                        "pid": pid, "window_id": hwnd, "include_screenshot": false,
-                        "tree_format": "elements", "max_elements": 250, "timeout_ms": 4000
-                    } }
-                }),
-            )
-            .await?;
-            receive(&mut output, 2).await
+            send(&mut input, window_request(2, pid, hwnd)).await?;
+            let first = project(
+                receive(&mut output, 2).await?,
+                pid,
+                hwnd,
+                &pin.window.title,
+                pin.is_chromium(),
+            );
+            // One more read in the same owned process may observe a renderer
+            // activated by UIA. Never retry incomplete or unproven identities,
+            // and never extend the 6s exchange or total observation deadline.
+            if matches!(&first, Err(error) if *error == WEB_NOT_READY) {
+                if *retry_cancelled.borrow() {
+                    return Err(DesktopError::INTERRUPTED);
+                }
+                if !pin.is_live() || !pin.title_matches() {
+                    return Err(DesktopError::WINDOW_CHANGED);
+                }
+                #[cfg(test)]
+                let _retry = super::timing::Span::new("cua.read_window_retry");
+                send(&mut input, window_request(3, pid, hwnd)).await?;
+                project(
+                    receive(&mut output, 3).await?,
+                    pid,
+                    hwnd,
+                    &pin.window.title,
+                    true,
+                )
+            } else {
+                first
+            }
         };
 
     let result = tokio::select! {
@@ -220,11 +258,28 @@ pub(super) async fn observe(
         }
     };
     drop(input);
+    child.terminate_tree();
     let _ = child.kill().await;
     if !pin.is_live() || !pin.title_matches() {
         return Err(DesktopError::WINDOW_CHANGED);
     }
-    project(result?, pid, hwnd, &pin.window.title)
+    result.map_err(|error| {
+        if error == WEB_NOT_READY {
+            COMPLETE
+        } else {
+            error
+        }
+    })
+}
+
+fn window_request(id: u64, pid: u32, hwnd: usize) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": "get_window_state", "arguments": {
+            "pid": pid, "window_id": hwnd, "include_screenshot": false,
+            "tree_format": "elements", "max_elements": 250, "timeout_ms": 4000
+        } }
+    })
 }
 
 async fn send(to: &mut (impl AsyncWriteExt + Unpin), message: Value) -> DesktopResult<()> {
@@ -264,7 +319,25 @@ async fn receive(from: &mut (impl AsyncBufReadExt + Unpin), id: u64) -> DesktopR
     }
 }
 
-fn project(result: Value, pid: u32, hwnd: usize, title: &str) -> DesktopResult<Value> {
+fn readable_role(row: &Value) -> Option<&'static str> {
+    match row["role"].as_str()? {
+        "Button" => Some("button"),
+        "CheckBox" => Some("checkbox"),
+        "ComboBox" => Some("combobox"),
+        "ListItem" => Some("listitem"),
+        "TabItem" => Some("tab"),
+        "Text" => Some("text"),
+        _ => None,
+    }
+}
+
+fn project(
+    result: Value,
+    pid: u32,
+    hwnd: usize,
+    title: &str,
+    chromium: bool,
+) -> DesktopResult<Value> {
     let data = &result["structuredContent"];
     if result["isError"] == true
         || data["pid"] != pid
@@ -284,20 +357,31 @@ fn project(result: Value, pid: u32, hwnd: usize, title: &str) -> DesktopResult<V
         return Err(COMPLETE);
     }
 
+    // A complete native shell is not evidence that Chromium's renderer tree
+    // exists. The pinned driver explicitly marks rows beneath web content.
+    let web_content = rows.clone().any(|row| {
+        row["in_web_content"] == true
+            && row["is_password"] != true
+            && readable_role(row).is_some()
+            && row["label"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+    });
+    #[cfg(test)]
+    eprintln!(
+        "DESKTOP_CUA_SHAPE {}",
+        json!({"chromium":chromium,"readable_web_content":web_content,"rows":rows.clone().count()})
+    );
+    if chromium && !web_content {
+        return Err(WEB_NOT_READY);
+    }
+
     // No Cua token, value, bounds, image, driver instructions or references
     // cross the API. Exclude fields and their labels even with password flags.
     let children = rows
         .filter(|row| row["is_password"] != true)
         .filter_map(|row| {
-            let role = match row["role"].as_str()? {
-                "Button" => "button",
-                "CheckBox" => "checkbox",
-                "ComboBox" => "combobox",
-                "ListItem" => "listitem",
-                "TabItem" => "tab",
-                "Text" => "text",
-                _ => return None,
-            };
+            let role = readable_role(row)?;
             let name: String = row["label"].as_str()?.chars().take(512).collect();
             (!name.trim().is_empty()).then(|| json!({ "role": role, "name": name }))
         })
@@ -457,18 +541,44 @@ mod tests {
     }
 
     #[test]
+    fn chromium_fallback_requires_readable_web_content_not_only_native_chrome() {
+        let mut result = synthetic();
+        assert_eq!(
+            project(result.clone(), 7, 42, "Fixture", true),
+            Err(WEB_NOT_READY)
+        );
+        result["structuredContent"]["elements"][0]["in_web_content"] = json!(true);
+        assert!(project(result.clone(), 7, 42, "Fixture", true).is_ok());
+        result["structuredContent"]["elements"][0]["is_password"] = json!(true);
+        assert_eq!(
+            project(result.clone(), 7, 42, "Fixture", true),
+            Err(WEB_NOT_READY)
+        );
+        result["structuredContent"]["elements_complete"] = json!(false);
+        assert_eq!(
+            project(result.clone(), 7, 42, "Fixture", true),
+            Err(COMPLETE)
+        );
+        result["structuredContent"]["elements_complete"] = json!(true);
+        assert_eq!(project(result, 7, 43, "Fixture", true), Err(COMPLETE));
+    }
+
+    #[test]
     fn projects_only_readable_labels_from_one_proven_root() {
         let mut result = synthetic();
         assert_eq!(
-            project(result.clone(), 7, 42, "Fixture").unwrap()["children"],
+            project(result.clone(), 7, 42, "Fixture", false).unwrap()["children"],
             json!([{ "role": "button", "name": "Export" }])
         );
-        assert_eq!(project(result.clone(), 7, 43, "Fixture"), Err(COMPLETE));
+        assert_eq!(
+            project(result.clone(), 7, 43, "Fixture", false),
+            Err(COMPLETE)
+        );
 
         result["structuredContent"]["observations"]
             .as_array_mut()
             .unwrap()
             .push(json!({ "role": "Window", "depth": 0, "label": "Fixture" }));
-        assert_eq!(project(result, 7, 42, "Fixture"), Err(COMPLETE));
+        assert_eq!(project(result, 7, 42, "Fixture", false), Err(COMPLETE));
     }
 }

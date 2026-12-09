@@ -80,6 +80,11 @@ public sealed class MuseLinkPhaseOneFixture
         var signals = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         signals.Tick += (sender, args) =>
         {
+            if (File.Exists(statePath + ".hang") && !File.Exists(statePath + ".hung"))
+            {
+                File.WriteAllText(statePath + ".hung", "hung");
+                System.Threading.Thread.Sleep(20000);
+            }
             if (File.Exists(statePath + ".disable-export"))
             {
                 if (target.Export.IsEnabled)

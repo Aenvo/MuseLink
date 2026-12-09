@@ -147,18 +147,25 @@ async fn desktop_action_wait_compared_with_three_second_polling() {
 #[tokio::test]
 #[ignore = "requires interactive Windows, pinned drivers and a disposable Electron executable"]
 async fn windows_performance_electron() {
-    electron_performance(3, 4, false).await;
+    assert!(electron_performance(3, 4, false).await);
 }
 
 #[tokio::test]
 #[ignore = "requires interactive Windows, pinned drivers and a disposable Electron executable"]
 async fn windows_performance_electron_cold() {
+    let mut successes = 0;
     for run in 1..=5 {
         eprintln!("DESKTOP_COLD_CONTEXT run={run}");
         // New runtime, credentials, HTTP clients, Electron process/profile and
         // driver verification cache for every sample. No extra tree warmup.
-        electron_performance(1, 1, false).await;
+        successes += usize::from(electron_performance(1, 1, false).await);
     }
+    // A conservative refusal is a measured outcome, not a reason to discard
+    // the remaining cold attempts. Accepted samples still check body quality.
+    eprintln!(
+        "DESKTOP_RUN_SUMMARY {}",
+        json!({"attempts":5,"successes":successes,"kind":"electron_cold"})
+    );
 }
 
 #[tokio::test]
@@ -166,12 +173,95 @@ async fn windows_performance_electron_cold() {
 async fn windows_performance_electron_quality_cold() {
     for run in 1..=5 {
         eprintln!("DESKTOP_COLD_CONTEXT quality run={run}");
-        electron_performance(1, 1, true).await;
+        assert!(electron_performance(1, 1, true).await);
     }
 }
 
-async fn electron_performance(rounds: usize, calls: usize, quality: bool) {
+#[tokio::test]
+#[ignore = "requires an explicitly isolated application window and synthetic marker"]
+async fn windows_external_electron_view_only() {
+    let hwnd = std::env::var("MUSELINK_EXTERNAL_ELECTRON_WINDOW")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let marker = std::env::var("MUSELINK_EXTERNAL_ELECTRON_MARKER").unwrap();
+    let (_home, controller) = temporary_controller();
+    let clients = LoopbackClients::start(
+        &controller,
+        issue(&controller.api, "Isolated external application"),
+    )
+    .await;
+    let owner = controller
+        .api
+        .access()
+        .unwrap()
+        .authenticate_agent_readonly(Some(&format!("Bearer {}", clients.token.secret)))
+        .unwrap();
+    let id = choose_fixture(
+        &controller.computer_use,
+        &owner,
+        "external-isolated",
+        hwnd,
+        DesktopMode::View,
+        false,
+    )
+    .await;
+    let base = format!("{SESSIONS}/{id}");
+    let start = Instant::now();
+    let reply = clients
+        .agent(GET, &format!("{base}/observe"))
+        .send()
+        .await
+        .unwrap();
+    let status = reply.status().as_u16();
+    let observed = reply.json::<Value>().await.unwrap();
+    let text = observed["tree"].to_string();
+    eprintln!(
+        "DESKTOP_EXTERNAL {}",
+        json!({"status":status,"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,
+        "content_marker_seen":text.contains(&marker),"read_only":observed["read_only"],"complete":observed["complete"],
+        "action_references_present":text.contains("reference")||text.contains("operations"),"error":observed["error"]})
+    );
+    assert!([200, 409, 504].contains(&status));
+    assert!(!text.contains("reference") && !text.contains("operations"));
+    response(
+        clients.agent(POST, &format!("{base}/end")).json(&json!({})),
+        200,
+    )
+    .await;
+    clients.cleanup(&controller).await;
+}
+
+async fn electron_performance(rounds: usize, calls: usize, quality: bool) -> bool {
+    electron_variant(rounds, calls, if quality { "rich" } else { "stock" }, 750).await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated native Electron windows"]
+async fn windows_electron_extended_cold() {
+    let variant = std::env::var("MUSELINK_ELECTRON_VARIANT").unwrap_or_else(|_| "dense".into());
+    assert!(["dense", "delayed", "multi", "short"].contains(&variant.as_str()));
+    for run in 1..=5 {
+        eprintln!("DESKTOP_COLD_CONTEXT variant={variant} run={run}");
+        assert!(electron_variant(1, 1, &variant, if variant == "short" { 200 } else { 750 }).await);
+    }
+}
+
+async fn electron_variant(rounds: usize, calls: usize, variant: &str, probe_ms: u64) -> bool {
+    let quality = variant != "stock";
+    let cells = match variant {
+        "stock" => 0,
+        "dense" => 96,
+        "multi" => 48,
+        _ => 24,
+    };
+    let kind = match variant {
+        "stock" => "electron".to_owned(),
+        "rich" => "electron_quality".to_owned(),
+        _ => format!("electron_{variant}"),
+    };
     let (home, controller) = temporary_controller();
+    controller.computer_use.set_initial_probe_ms(probe_ms);
     let clients =
         LoopbackClients::start(&controller, issue(&controller.api, "Performance sample")).await;
     let principal = controller
@@ -181,15 +271,26 @@ async fn electron_performance(rounds: usize, calls: usize, quality: bool) {
         .authenticate_agent_readonly(Some(&format!("Bearer {}", clients.token.secret)))
         .unwrap();
     let sample_path = home.path().join("main.cjs");
+    std::fs::write(
+        home.path().join("config.json"),
+        json!({
+            "cells":cells,"delay_ms":if variant=="delayed" {900} else {0},"multi":variant=="multi"
+        })
+        .to_string(),
+    )
+    .unwrap();
     std::fs::write(&sample_path, r#"
 const {app, BrowserWindow} = require('electron');
 const fs = require('node:fs'); const path = require('node:path');
+const config = JSON.parse(fs.readFileSync(path.join(__dirname,'config.json'),'utf8'));
 app.setPath('userData', path.join(__dirname, 'profile'));
 app.commandLine.appendSwitch('disable-background-networking');
 let windows = [];
 app.whenReady().then(async () => {
-  for (const label of ['Submit fixture', 'Cover only marker']) {
-    const quality = process.argv.includes('--quality') && label === 'Submit fixture';
+  const labels = ['Submit fixture', 'Cover only marker'];
+  if(config.multi) labels.push('Second cover marker');
+  for (const label of labels) {
+    const quality = config.cells > 0 && label === 'Submit fixture';
     const w = new BrowserWindow({title:'MuseLink Performance QA', show:false, width:quality?720:460, height:quality?580:300,
       x:label==='Submit fixture'?40:540,y:100,
       webPreferences:{contextIsolation:true,sandbox:true,nodeIntegration:false}});
@@ -198,16 +299,18 @@ app.whenReady().then(async () => {
     let content = '<button>'+label+'</button><p>Completed: 0</p>';
     if (quality) {
       content += '<main style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">';
-      for (let i=0;i<24;i++) content += '<section><div><button>Quality action '+i+'</button><p>Quality row '+i+'</p></div></section>';
+      for (let i=0;i<config.cells;i++) content += '<section><div><button>Quality action '+i+'</button><p>Quality row '+i+'</p></div></section>';
       content += '</main><p>Content quality final marker</p>';
     }
-    fs.writeFileSync(page, '<title>MuseLink Performance QA</title>'+content);
+    fs.writeFileSync(page, '<title>MuseLink Performance QA</title>'+(quality&&config.delay_ms ? '<p>Loading fixture</p>' : content));
     await w.loadFile(page);
     w.showInactive();
+    if(quality&&config.delay_ms) await w.webContents.executeJavaScript('new Promise(resolve=>setTimeout(()=>{document.body.innerHTML='+JSON.stringify(content)+';resolve()},'+config.delay_ms+'))');
   }
   fs.writeFileSync(path.join(__dirname,'state.json'), JSON.stringify({
     handle:windows[0].getNativeWindowHandle().readUInt32LE(0),
-    cover:windows[1].getNativeWindowHandle().readUInt32LE(0)}));
+    cover:windows[1].getNativeWindowHandle().readUInt32LE(0),
+    cover2:windows[2] ? windows[2].getNativeWindowHandle().readUInt32LE(0) : 0}));
 });
 "#).unwrap();
     let mut command =
@@ -216,6 +319,7 @@ app.whenReady().then(async () => {
     if quality {
         command.arg("--quality");
     }
+    let launch_begin = Instant::now();
     let mut worker = command
         .current_dir(home.path())
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
@@ -224,7 +328,30 @@ app.whenReady().then(async () => {
         .unwrap();
     let state_path = home.path().join("state.json");
     let ready = wait_fixture(&state_path, |s| s["handle"].is_u64()).await;
+    sample(
+        &kind,
+        0,
+        0,
+        "process_start_to_app_ready",
+        launch_begin,
+        json!({"variant":variant,"cells":cells}),
+    );
     assert_ne!(ready["handle"], ready["cover"]);
+    if variant == "multi" {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let mut pids = Vec::new();
+        for key in ["handle", "cover", "cover2"] {
+            let mut pid = 0;
+            assert_ne!(
+                unsafe {
+                    GetWindowThreadProcessId(ready[key].as_u64().unwrap() as usize as _, &mut pid)
+                },
+                0
+            );
+            pids.push(pid);
+        }
+        assert!(pids.iter().all(|pid| *pid == pids[0]));
+    }
     for round in 1..=rounds {
         let begin = Instant::now();
         let id = choose_fixture(
@@ -236,46 +363,56 @@ app.whenReady().then(async () => {
             false,
         )
         .await;
-        sample(
-            "electron",
-            round,
-            0,
-            "select_and_approve",
-            begin,
-            Value::Null,
-        );
+        sample(&kind, round, 0, "select_and_approve", begin, Value::Null);
         let base = format!("{SESSIONS}/{id}");
         for call in 1..=calls {
             eprintln!("DESKTOP_CONTEXT electron round={round} call={call}");
             let begin = Instant::now();
-            let observed = response(clients.agent(GET, &format!("{base}/observe")), 200).await;
+            let reply = clients
+                .agent(GET, &format!("{base}/observe"))
+                .send()
+                .await
+                .unwrap();
+            let status = reply.status().as_u16();
+            let observed = reply.json::<Value>().await.unwrap();
             sample(
-                if quality {
-                    "electron_quality"
-                } else {
-                    "electron"
-                },
+                &kind,
                 round,
                 call,
                 "observe",
                 begin,
                 json!({
-                    "source": observed["observation_source"], "read_only": observed["read_only"], "success": true
+                    "source": observed["observation_source"], "read_only": observed["read_only"], "success": status==200,
+                    "status":status,"error":observed["error"],"variant":variant,
+                    "process_start_to_observation_ms":launch_begin.elapsed().as_secs_f64()*1000.0
                 }),
             );
-            if !quality {
-                assert_eq!(observed["read_only"], true, "{observed}");
+            if status != 200 {
+                worker.kill().await.unwrap();
+                clients.cleanup(&controller).await;
+                assert!(
+                    [409, 504].contains(&status)
+                        && matches!(
+                            observed["error"].as_str(),
+                            Some("window_observation_incomplete" | "window_observation_timeout")
+                        ),
+                    "{observed}"
+                );
+                return false;
             }
+            assert_eq!(observed["complete"], true, "{observed}");
             let text = observed["tree"].to_string();
             assert!(
-                text.contains("Submit fixture") && !text.contains("Cover only marker"),
+                text.contains("Submit fixture")
+                    && !text.contains("Cover only marker")
+                    && !text.contains("Second cover marker"),
                 "{text}"
             );
             if observed["read_only"] == true {
                 assert!(!text.contains("reference") && !text.contains("operations"));
             }
             if quality {
-                for index in 0..24 {
+                for index in 0..cells {
                     assert!(
                         text.contains(&format!("Quality action {index}\"")),
                         "{text}"
@@ -286,7 +423,7 @@ app.whenReady().then(async () => {
                 eprintln!(
                     "DESKTOP_QUALITY {}",
                     json!({
-                        "buttons_present":24,"rows_present":24,"final_marker_present":true,
+                        "variant":variant,"buttons_present":cells,"rows_present":cells,"final_marker_present":true,
                         "cover_marker_present":false,"read_only":observed["read_only"],
                         "complete":observed["complete"],"tree":observed["tree"]
                     })
@@ -309,6 +446,7 @@ app.whenReady().then(async () => {
     }
     worker.kill().await.unwrap();
     clients.cleanup(&controller).await;
+    true
 }
 
 #[tokio::test]

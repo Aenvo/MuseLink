@@ -1,11 +1,49 @@
 use super::*;
 use crate::core::agent_tokens::AgentTokenScopes;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "fault_tests.rs"]
+mod faults;
+
+#[tokio::test]
+async fn incomplete_initial_probe_retries_only_the_primary_once() {
+    for case in 0..5 {
+        let called = std::sync::atomic::AtomicUsize::new(0);
+        let initial = match case {
+            2 => Err(DesktopError::FORBIDDEN.into()),
+            3 => Err(SnapshotError::NotReady),
+            _ => Err(SnapshotError::Incomplete),
+        };
+        let result = recover_initial_probe(case != 1, initial, || async {
+            called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if case == 4 {
+                Err(SnapshotError::Incomplete)
+            } else {
+                Ok(json!({"complete":true}))
+            }
+        })
+        .await
+        .map_err(DesktopError::from);
+        assert_eq!(
+            called.load(std::sync::atomic::Ordering::Relaxed),
+            usize::from(case == 0 || case == 4)
+        );
+        match case {
+            0 => assert_eq!(result, Ok(json!({"complete":true}))),
+            2 => assert_eq!(result, Err(DesktopError::FORBIDDEN)),
+            _ => assert_eq!(
+                result,
+                Err(DesktopError(409, "window_observation_incomplete"))
+            ),
+        }
+    }
+}
+
 #[test]
 fn only_a_proven_primary_readiness_failure_can_select_fallback() {
     let thin = json!({"ok":false,"error":{"code":"ACTION_FAILED","message":"The Chromium tree is still thin after its accessibility build settled"}});
-    assert!(primary_tree_not_ready(&thin, true));
-    assert!(!primary_tree_not_ready(&thin, false));
+    assert!(primary_tree_not_ready(&thin, true, "w-1"));
+    assert!(!primary_tree_not_ready(&thin, false, "w-1"));
     for code in [
         "PERM_DENIED",
         "WINDOW_NOT_FOUND",
@@ -14,13 +52,29 @@ fn only_a_proven_primary_readiness_failure_can_select_fallback() {
     ] {
         assert!(!primary_tree_not_ready(
             &json!({"ok":false,"error":{"code":code,"message":"other error"}}),
-            true
+            true,
+            "w-1"
         ));
     }
     assert!(!primary_tree_not_ready(
         &json!({"ok":true,"data":{"complete":false}}),
-        true
+        true,
+        "w-1"
     ));
+    for reason in [
+        "Operation exceeded its deadline",
+        "The Chromium tree is still thin after its accessibility build settled",
+    ] {
+        let mut reply = json!({"ok":true,"data":{"window":{"id":"w-1"},"complete":false,"identity_unproven":true,"identity_unproven_reason":reason}});
+        assert!(primary_tree_not_ready(&reply, true, "w-1"));
+        assert!(!primary_tree_not_ready(&reply, false, "w-1"));
+        assert!(!primary_tree_not_ready(&reply, true, "w-2"));
+        reply["data"]["identity_unproven_reason"] = json!("another identity error");
+        assert!(!primary_tree_not_ready(&reply, true, "w-1"));
+        reply["data"]["identity_unproven_reason"] = json!(reason);
+        reply["data"]["identity_unproven"] = json!(false);
+        assert!(!primary_tree_not_ready(&reply, true, "w-1"));
+    }
 }
 
 #[test]
@@ -49,13 +103,13 @@ pub(crate) mod windows {
     use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenUpdate};
     use crate::profile::{ProfileKind, RuntimeProfile};
 
-    struct Harness {
-        runtime: Arc<DesktopRuntime>,
-        home: tempfile::TempDir,
+    pub(super) struct Harness {
+        pub(super) runtime: Arc<DesktopRuntime>,
+        pub(super) home: tempfile::TempDir,
     }
 
     impl Harness {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let home = tempfile::tempdir().unwrap();
             let profile = RuntimeProfile {
                 kind: ProfileKind::Development,
@@ -70,7 +124,7 @@ pub(crate) mod windows {
             Self { runtime, home }
         }
 
-        fn issue(&self, note: &str) -> AgentPrincipal {
+        pub(super) fn issue(&self, note: &str) -> AgentPrincipal {
             let issued = self
                 .runtime
                 .access
@@ -135,6 +189,19 @@ switch ($operation) {
         }
     }
     'snapshot' {
+        if (Test-Path -LiteralPath (Join-Path $PWD 'fault-primary')) {
+            $calls=Join-Path $PWD 'snapshot-calls'
+            $second=Test-Path -LiteralPath $calls
+            [IO.File]::AppendAllText($calls,"snapshot"+[Environment]::NewLine)
+            if(Test-Path -LiteralPath (Join-Path $PWD 'fault-partial')) {
+                if(-not $second) {'{"version":"2.7","ok":true,"data":{"window":{"id":"w-1"},"complete":false,"truncated":true}}'}
+                else {'{"version":"2.7","ok":false,"error":{"code":"TIMEOUT"}}'}
+                break
+            }
+            if($second) {Start-Sleep -Seconds 120}
+            '{"version":"2.7","ok":false,"error":{"code":"TIMEOUT"}}'
+            break
+        }
         $counter = Join-Path $PWD 'clicks'
         $count = if (Test-Path -LiteralPath $counter) { @(Get-Content -LiteralPath $counter).Count } else { 0 }
         '{"version":"2.7","ok":true,"data":{"window":{"id":"w-1"},"complete":true,"tree":{"role":"button","name":"Test action","ref_id":"@fixture:e1","available_actions":["Click"],"children":[{"role":"statictext","name":"Exported: ' + $count + '"}]}}}'
@@ -176,6 +243,18 @@ switch ($operation) {
     }
 
     impl DesktopFixture {
+        pub(super) fn fault_primary(&self) {
+            std::fs::write(self.directory.join("fault-primary"), "").unwrap();
+        }
+        pub(super) fn partial_primary(&self) {
+            std::fs::write(self.directory.join("fault-partial"), "").unwrap();
+        }
+        pub(super) fn snapshot_calls(&self) -> usize {
+            std::fs::read_to_string(self.directory.join("snapshot-calls"))
+                .unwrap()
+                .lines()
+                .count()
+        }
         pub(crate) fn install(runtime: &DesktopRuntime) -> Arc<Self> {
             let home = tempfile::tempdir_in(&runtime.home).unwrap();
             let directory = home.path().to_owned();

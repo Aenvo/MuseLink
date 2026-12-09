@@ -25,7 +25,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::process::{Child, Command};
+#[cfg(test)]
+use tokio::process::Child;
+use tokio::process::Command;
 use tokio::sync::{Semaphore, watch};
 
 use super::access_runtime::AccessRuntime;
@@ -40,6 +42,7 @@ const PENDING_TTL: Duration = Duration::from_secs(120);
 const ACTIVE_TTL: Duration = Duration::from_secs(600);
 const DESKTOP_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_RECEIPTS: usize = 100;
+const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(12);
 #[cfg(all(windows, target_arch = "x86_64"))]
 const PRIMARY_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 #[cfg(test)]
@@ -51,6 +54,7 @@ type DesktopResult<T> = Result<T, DesktopError>;
 
 enum SnapshotError {
     NotReady,
+    Incomplete,
     Rejected(DesktopError),
 }
 
@@ -60,25 +64,63 @@ impl From<DesktopError> for SnapshotError {
     }
 }
 
-fn primary_tree_not_ready(reply: &Value, chromium: bool) -> bool {
-    reply["ok"] == false
+fn primary_tree_not_ready(reply: &Value, chromium: bool, window_id: &str) -> bool {
+    let error = reply["ok"] == false
         && (reply["error"]["code"] == "TIMEOUT"
             || (chromium
                 && reply["error"]["code"] == "ACTION_FAILED"
                 && reply["error"]["message"]
-                    == "The Chromium tree is still thin after its accessibility build settled"))
+                    == "The Chromium tree is still thin after its accessibility build settled"));
+    // The pinned engine also preserves a failed whole-window census as its
+    // exact error message in identity_unproven_reason (window_capture.rs).
+    // Recognize those two explicit readiness/deadline errors, never a partial
+    // tree by itself, a different window, or an arbitrary identity failure.
+    let data = &reply["data"];
+    error
+        || (chromium
+            && reply["ok"] == true
+            && reply["error"].is_null()
+            && data["window"]["id"] == window_id
+            && data["complete"] == false
+            && data["identity_unproven"] == true
+            && matches!(
+                data["identity_unproven_reason"].as_str(),
+                Some(
+                    "Operation exceeded its deadline"
+                        | "The Chromium tree is still thin after its accessibility build settled"
+                )
+            ))
 }
 
 impl From<SnapshotError> for DesktopError {
     fn from(error: SnapshotError) -> Self {
         match error {
-            SnapshotError::NotReady => Self(409, "window_observation_incomplete"),
+            SnapshotError::NotReady | SnapshotError::Incomplete => {
+                Self(409, "window_observation_incomplete")
+            }
             SnapshotError::Rejected(error) => error,
         }
     }
 }
 
+// Never accept partial data or authorize fallback from it. A first Chromium
+// probe may retry the primary once; only the fresh result can restore refs.
+async fn recover_initial_probe<F: std::future::Future<Output = Result<Value, SnapshotError>>>(
+    initial: bool,
+    result: Result<Value, SnapshotError>,
+    retry: impl FnOnce() -> F,
+) -> Result<Value, SnapshotError> {
+    if initial && matches!(result, Err(SnapshotError::Incomplete)) {
+        #[cfg(test)]
+        eprintln!("DESKTOP_RECOVERY primary_only_after_incomplete_probe");
+        retry().await
+    } else {
+        result
+    }
+}
+
 impl DesktopError {
+    const OBSERVATION_TIMEOUT: Self = Self(504, "window_observation_timeout");
     const UNAVAILABLE: Self = Self(503, "computer_use_engine_unavailable");
     const INTERRUPTED: Self = Self(503, "computer_use_engine_interrupted");
     const NOT_INTERACTIVE: Self = Self(409, "desktop_not_interactive");
@@ -372,6 +414,8 @@ pub(crate) struct DesktopRuntime {
     state: Mutex<State>,
     engine_job: Arc<Semaphore>,
     changes: watch::Sender<u64>,
+    #[cfg(test)]
+    initial_probe_ms: std::sync::atomic::AtomicU64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     cua_engine: tokio::sync::OnceCell<cua::Verified>,
     #[cfg(all(test, windows, target_arch = "x86_64"))]
@@ -387,6 +431,8 @@ impl DesktopRuntime {
             state: Mutex::new(State::default()),
             engine_job: Arc::new(Semaphore::new(1)),
             changes: watch::channel(0).0,
+            #[cfg(test)]
+            initial_probe_ms: std::sync::atomic::AtomicU64::new(750),
             #[cfg(all(windows, target_arch = "x86_64"))]
             cua_engine: tokio::sync::OnceCell::new(),
             #[cfg(all(test, windows, target_arch = "x86_64"))]
@@ -396,6 +442,12 @@ impl DesktopRuntime {
 
     pub(crate) fn supported() -> bool {
         cfg!(all(windows, target_arch = "x86_64"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_initial_probe_ms(&self, milliseconds: u64) {
+        self.initial_probe_ms
+            .store(milliseconds, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn installed() -> bool {
@@ -1100,9 +1152,14 @@ impl DesktopRuntime {
         cancelled: watch::Receiver<bool>,
         operation: &str,
     ) -> DesktopResult<Value> {
-        let result = self
-            .capture(id, active, cancelled, operation == "observe")
-            .await;
+        let capture = self.capture(id, active, cancelled, operation == "observe");
+        let result = if operation == "observe" {
+            tokio::time::timeout(OBSERVATION_TIMEOUT, capture)
+                .await
+                .unwrap_or(Err(DesktopError::OBSERVATION_TIMEOUT))
+        } else {
+            capture.await
+        };
         if let Ok(session) = self.state.lock().unwrap().owned_mut(id, principal) {
             let (code, status) = match result.as_ref() {
                 Ok(_) => (200, "observed"),
@@ -1160,15 +1217,37 @@ impl DesktopRuntime {
         };
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         let first_chromium_read = false;
-        let timeout_ms = if first_chromium_read { "750" } else { "6500" };
-        let snapshot = self.snapshot_with_timeout(
-            id,
-            active,
-            &active.target,
-            "window",
-            cancelled.clone(),
-            timeout_ms,
-        );
+        #[cfg(test)]
+        let initial_ms = self
+            .initial_probe_ms
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .to_string();
+        #[cfg(not(test))]
+        let initial_ms = "750";
+        let timeout_ms = if first_chromium_read {
+            &initial_ms
+        } else {
+            "6500"
+        };
+        let mut retried_primary = false;
+        let snapshot = async {
+            let initial = self
+                .snapshot_with_timeout(
+                    id,
+                    active,
+                    &active.target,
+                    "window",
+                    cancelled.clone(),
+                    timeout_ms,
+                )
+                .await;
+            retried_primary =
+                first_chromium_read && matches!(initial, Err(SnapshotError::Incomplete));
+            recover_initial_probe(first_chromium_read, initial, || {
+                self.snapshot(id, active, &active.target, "window", cancelled.clone())
+            })
+            .await
+        };
         #[cfg(all(windows, target_arch = "x86_64"))]
         let snapshot = if first_chromium_read {
             cua::prepare_during_probe(
@@ -1199,7 +1278,7 @@ impl DesktopRuntime {
                     }
                     // If the short probe cannot obtain a fallback, preserve
                     // the normal primary budget for a slower healthy window.
-                    Err(_) if first_chromium_read => self
+                    Err(_) if first_chromium_read && !retried_primary => self
                         .snapshot(id, active, &active.target, "window", cancelled.clone())
                         .await
                         .map_err(DesktopError::from)?,
@@ -1347,7 +1426,14 @@ impl DesktopRuntime {
         if response["error"]["code"] == "PERM_DENIED" {
             return Err(DesktopError(409, "desktop_access_denied").into());
         }
-        if primary_tree_not_ready(&response, target.is_chromium()) && target.is_live() {
+        if primary_tree_not_ready(&response, target.is_chromium(), &target.window.id)
+            && target.is_live()
+        {
+            #[cfg(test)]
+            eprintln!(
+                "DESKTOP_READINESS {}",
+                json!({"preserved_census_error":response["ok"] == true,"budget_ms":timeout_ms})
+            );
             return Err(SnapshotError::NotReady);
         }
         if response["ok"] != true
@@ -1357,12 +1443,24 @@ impl DesktopRuntime {
         {
             #[cfg(test)]
             eprintln!(
-                "desktop snapshot: code={} complete={} window_matches={} window_alive={}",
-                response["error"]["code"],
-                data["complete"],
-                data["window"]["id"] == target.window.id,
-                target.is_live(),
+                "DESKTOP_REJECTION {}",
+                json!({
+                    "budget_ms":timeout_ms,"ok":response["ok"],"code":response["error"]["code"],
+                    "complete":data["complete"],"truncated":data["truncated"],
+                    "identity_unproven":data["identity_unproven"],
+                    "identity_unproven_reason":data["identity_unproven_reason"],
+                    "nodes_observed":data["nodes_observed"],
+                    "window_matches":data["window"]["id"] == target.window.id,
+                    "window_alive":target.is_live()
+                })
             );
+            if response["ok"] == true
+                && data["complete"] == false
+                && data["window"]["id"] == target.window.id
+                && target.is_live()
+            {
+                return Err(SnapshotError::Incomplete);
+            }
             return Err(DesktopError(409, "window_observation_incomplete").into());
         }
         Ok(data.clone())
@@ -1373,7 +1471,7 @@ impl DesktopRuntime {
         id: &str,
         target: Option<&WindowPin>,
         command: &mut Command,
-    ) -> DesktopResult<Child> {
+    ) -> DesktopResult<engine::DriverChild> {
         // Keep both guards through spawn. Local stop, pause, and access edits
         // can then linearize before dispatch, or cancel a child already started.
         let _access = self.access.legacy_requests.read().unwrap();
@@ -1388,7 +1486,7 @@ impl DesktopRuntime {
         if !allowed {
             return Err(DesktopError::WINDOW_CHANGED);
         }
-        command.spawn().map_err(|_| DesktopError::UNAVAILABLE)
+        engine::spawn_owned(command)
     }
 
     fn pending(&self, id: &str) -> DesktopResult<watch::Receiver<bool>> {
