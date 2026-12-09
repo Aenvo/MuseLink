@@ -7,6 +7,9 @@
 ## [Unreleased]
 
 ### 不具合修正・改善
+- **Tailscale Funnel の認可リンク即時抽出とタイムアウト診断を強化し、セットアップ手順 2/4 に ACL・接続方式切替リンクを追加**（[#47](https://github.com/Aenvo/MuseLink/issues/47)）：`tailscale funnel` の出力をストリーミング監視し、ワンタイム認可 URL が表示された時点で 90 秒タイムアウトを待たずに即座にワンクリックで開けるよう改善しました。無出力タイムアウト時は Funnel ACL とローカルプロキシ／VPN の直接通信設定を案内し、ガイド手順 2/4 から直接接続方式を切り替えられます。
+  - `src-tauri/src/tunnel.rs` の CLI 実行を非同期ストリーミング読み取り（`run_cli_with_options` + `drain_cli_pipe`）へ変更し、Funnel 設定時の `https://login.tailscale.com/f/...` 認可リンクを即時検出して早期返却。タイムアウト時はサニタイズ済み末尾出力を保持し、無出力時は Access controls とプロキシ直結設定の案内を付与しました。
+  - `src-tauri/src/lib.rs` に `open_tool_setup("tailscale_acls")` と厳格な許可リスト検証付き `open_tailscale_auth_url` を追加し、`setup-guide.tsx`・`connection.tsx` および 4 言語の `README*.md` にワンクリック認可／ACL ボタン、手順 2/4 からの接続方式切替導線、`tailscale-ipn` プロセスの直接通信案内を反映しました。
 - **サンドボックスでマルチプロセスツールが拒否された際の診断ヒントと接続手順の境界説明を追加**：サンドボックスの隔離強度を緩めることなく、外部ドライバーや子プロセス起動でアクセス拒否終了した場合に `"unsandboxed": true` での再実行を促す `sandbox_hint` を返し、4 言語の接続手順と README よくある質問にも明記しました。
   - `core/exec_runtime.rs` の `ExecJobView` に任意フィールド `sandbox_hint` を追加し、サンドボックス実行が非 0 終了かつアクセス拒否＋子プロセス／ドライバー起動の特徴（Playwright の `WinError 5` / `EACCES` 等）を同時に満たす場合のみ 4 言語ヒントを付与（通常の単一プロセスコマンドには影響なし）。
   - `src/lib/agent-setup.ts` と 4 言語の `README*.md` よくある質問で、Playwright・Puppeteer・Electron 等のマルチプロセスツールはサンドボックス内で再試行せず `"unsandboxed": true` で承認後に実行する旨を追記しました。

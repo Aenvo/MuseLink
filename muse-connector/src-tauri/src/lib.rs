@@ -1064,6 +1064,7 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
         "tailscale_funnel" => "https://tailscale.com/docs/features/tailscale-funnel#enable-funnel",
         "tailscale_serve" => "https://tailscale.com/docs/features/tailscale-serve",
         "tailscale_dns" => "https://login.tailscale.com/admin/dns",
+        "tailscale_acls" => "https://login.tailscale.com/admin/acls",
         "cloudflared" => {
             "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
         }
@@ -1108,6 +1109,26 @@ fn open_tool_setup(tool: String, app: tauri::AppHandle) -> Result<(), String> {
             "Could not open the help page",
             "ヘルプページを開けませんでした",
             "도움말 페이지를 열지 못했습니다",
+        )
+    })
+}
+#[tauri::command]
+fn open_tailscale_auth_url(url: String, app: tauri::AppHandle) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !tunnel::is_valid_tailscale_auth_url(trimmed) {
+        return Err(profile::msg(
+            "不支持打开该授权链接",
+            "Opening this authorization link is not supported",
+            "この認可リンクを開くことはできません",
+            "이 승인 링크는 열 수 없습니다",
+        ));
+    }
+    app.opener().open_url(trimmed, None::<&str>).map_err(|_| {
+        profile::msg(
+            "无法打开 Tailscale 授权页面",
+            "Could not open the Tailscale authorization page",
+            "Tailscale の認可ページを開けませんでした",
+            "Tailscale 승인 페이지를 열지 못했습니다",
         )
     })
 }
@@ -2043,6 +2064,7 @@ pub fn run() {
             restore_legacy,
             check_tailscale_preflight,
             open_tool_setup,
+            open_tailscale_auth_url,
             cloudflare_action,
             test_public_connection,
             updater::get_update_state,

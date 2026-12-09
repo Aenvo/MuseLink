@@ -12,7 +12,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { providerToolAvailable, publicAddress, readSetupVerification, saveSetupVerification, setupRootTarget, type SetupVerification } from "@/lib/setup-progress";
+import { extractTailscaleAuthUrl, needsTailscaleAclHelp, providerToolAvailable, publicAddress, readSetupVerification, saveSetupVerification, setupRootTarget, type SetupVerification } from "@/lib/setup-progress";
 import { accessPolicyKey, agentCredentialIssue, agentTrial, connectorBrief, hasFileGrant, tokenCapabilities } from "@/lib/agent-setup";
 import { providerLabels, type BridgeModel, type IssuedAgentToken, type Snapshot } from "@/lib/use-bridge";
 import type { DeviceNameModel } from "@/lib/use-device-name";
@@ -127,6 +127,10 @@ export default function SetupGuide({
   }, [deviceName.saved]);
 
   useEffect(() => {
+    setActionError(null);
+  }, [kind]);
+
+  useEffect(() => {
     setTokenCopiedFlash(false);
   }, [primaryToken?.id]);
 
@@ -206,6 +210,7 @@ export default function SetupGuide({
     if (!result.ok) setActionError({ step: active, message: result.error });
   };
   const openSetup = (tool: string) => void run(t("正在打开工具说明"), "open_tool_setup", { tool });
+  const openTailscaleAuth = (url: string) => void run(t("正在打开 Tailscale 授权页面"), "open_tailscale_auth_url", { url });
   const refreshTools = async () => {
     setRefreshing(true);
     setActionError(null);
@@ -412,10 +417,17 @@ export default function SetupGuide({
       const needsHttpsCert = preflight?.state === "https_disabled"
         || status.note.includes("HTTPS Certificates")
         || Boolean(actionError?.message.includes("HTTPS Certificates"));
+      const tailscaleAuthUrl = usesTailscale
+        ? extractTailscaleAuthUrl(actionError?.message) ?? extractTailscaleAuthUrl(status.note)
+        : null;
+      const needsAclHelp = tailscaleFunnel && !tailscaleAuthUrl
+        && (needsTailscaleAclHelp(actionError?.message) || needsTailscaleAclHelp(status.note));
+      const showSwitchProvider = page !== "connection"
+        && (!usesTailscale || Boolean(actionError) || desktop.desired_enabled || preflight?.state === "out_of_sync" || preflight?.state === "https_disabled");
       content = <>
         {readConfirmed && !desktop.desired_enabled ? <p>{t("首次试用已确认，当前连接已暂停。")}</p> : null}
         <p>{tailscaleFunnel
-          ? installed ? t("先登录本机 Tailscale，确认管理台已开启 MagicDNS 与 HTTPS Certificates，再按提示授权 Funnel 公网入口。") : t("先下载安装 Tailscale，完成后重新检测。")
+          ? installed ? t("先登录本机 Tailscale，确认管理台已开启 MagicDNS、HTTPS Certificates 及 Access controls 中的 Funnel 权限，再开启连接。") : t("先下载安装 Tailscale，完成后重新检测。")
           : tailscaleServe
             ? installed ? t("登录本机 Tailscale，确认管理台已开启 MagicDNS 与 HTTPS Certificates，并确保 Muse 云电脑已加入同一 Tailnet。") : t("先下载安装 Tailscale，完成后重新检测。")
             : installed ? t("当前使用 {0}。请先在连接页配置域名与命名隧道。", t(providerLabels[kind])) : t("先安装 Cloudflare 的 cloudflared 工具，完成后重新检测。")}</p>
@@ -442,18 +454,33 @@ export default function SetupGuide({
               <RefreshCw data-icon="inline-start" />{refreshing || bridge.preflightChecking ? t("正在检测…") : t("重新检测")}
             </Button>
           ) : null}
+          {tailscaleAuthUrl ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => openTailscaleAuth(tailscaleAuthUrl)}>
+              {tailscaleServe ? t("打开 Tailscale 授权页") : t("打开 Funnel 授权页")}<ExternalLink data-icon="inline-end" />
+            </Button>
+          ) : null}
           {needsHttpsCert ? (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_dns")}>
               {t("打开 Tailscale DNS 设置")}<ExternalLink data-icon="inline-end" />
             </Button>
           ) : null}
-          {page !== "connection" && !usesTailscale ? <Button size="sm" variant="outline" onClick={() => onNavigate("connection", "provider")}>{t("查看连接设置")}</Button> : null}
+          {needsAclHelp ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_acls")}>
+              {t("打开 Tailscale ACL 设置")}<ExternalLink data-icon="inline-end" />
+            </Button>
+          ) : null}
+          {showSwitchProvider ? (
+            <Button size="sm" variant="outline" onClick={() => onNavigate("connection", "provider")}>
+              {usesTailscale ? t("切换连接方式") : t("查看连接设置")}
+            </Button>
+          ) : null}
         </div>
         {usesTailscale && installed ? <>
           <Button className="self-start px-0" size="sm" variant="link" aria-expanded={showTailscaleHelp} aria-controls="setup-tailscale-help" onClick={() => setShowTailscaleHelp(value => !value)}>{tailscaleServe ? t("查看登录与 Tailscale Serve 说明") : t("查看登录与 Funnel 授权")}</Button>
           {showTailscaleHelp ? <div id="setup-tailscale-help" className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_login")}>{t("本机登录说明")}<ExternalLink data-icon="inline-end" /></Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_dns")}>{t("Tailscale DNS 设置")}<ExternalLink data-icon="inline-end" /></Button>
+            {tailscaleFunnel ? <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_acls")}>{t("Tailscale ACL 设置")}<ExternalLink data-icon="inline-end" /></Button> : null}
             {tailscaleServe
               ? <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_serve")}>{t("Serve 说明")}<ExternalLink data-icon="inline-end" /></Button>
               : <Button size="sm" variant="outline" disabled={busy} onClick={() => openSetup("tailscale_funnel")}>{t("Funnel 授权说明")}<ExternalLink data-icon="inline-end" /></Button>}

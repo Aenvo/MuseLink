@@ -16,6 +16,7 @@ import { Notice, type Confirmation } from "@/components/feedback";
 import DeviceNameField from "@/components/device-name-field";
 import AgentConnection from "@/components/agent-connection";
 import type { DeviceNameModel } from "@/lib/use-device-name";
+import { extractTailscaleAuthUrl, needsTailscaleAclHelp } from "@/lib/setup-progress";
 import { providerLabels, type BridgeModel, type ProviderKind, type ProviderSettings } from "@/lib/use-bridge";
 
 const tailscalePresetPorts = [443, 8443, 10000] as const;
@@ -294,6 +295,21 @@ export default function Connection({
               {diagnostic(s.status.note)}
             </p>
             <div className="flex flex-wrap items-center gap-2">
+              {(() => {
+                const authUrl = extractTailscaleAuthUrl(s.status.note);
+                return authUrl ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => void run(t("正在打开 Tailscale 授权页面"), "open_tailscale_auth_url", { url: authUrl })}
+                  >
+                    <ExternalLink data-icon="inline-start" />
+                    {current.kind === "tailscale_serve" ? t("打开 Tailscale 授权页") : t("打开 Funnel 授权页")}
+                  </Button>
+                ) : null;
+              })()}
               {s.status.note.includes("HTTPS Certificates") ? (
                 <Button
                   type="button"
@@ -304,6 +320,18 @@ export default function Connection({
                 >
                   <ExternalLink data-icon="inline-start" />
                   {t("打开 Tailscale DNS 设置")}
+                </Button>
+              ) : null}
+              {!extractTailscaleAuthUrl(s.status.note) && needsTailscaleAclHelp(s.status.note) ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!!busy}
+                  onClick={() => void run(t("正在打开 Tailscale ACL 设置"), "open_tool_setup", { tool: "tailscale_acls" })}
+                >
+                  <ExternalLink data-icon="inline-start" />
+                  {t("打开 Tailscale ACL 设置")}
                 </Button>
               ) : null}
               <Button
@@ -326,7 +354,7 @@ export default function Connection({
               title={t("Tailscale 同步状态异常")}
             >
               <p>
-                {t("检测到本机 Tailscale 可能无法连接协调服务器，可能导致自检失败或连接中断。请先查看 Tailscale 同步状态，并检查本机代理/VPN 环境（包括但不限于 TUN 模式、节点可用性与分流规则，可放行 Tailscale 进程、100.64.0.0/10 网段及 tailscale.com / tailscale.io 域名直连）。")}
+                {t("检测到本机 Tailscale 可能无法连接协调服务器，可能导致自检失败或连接中断。请先查看 Tailscale 同步状态，并检查本机代理/VPN 环境（包括但不限于 TUN 模式、节点可用性与分流规则，可放行 tailscaled / tailscale / tailscale-ipn 进程、100.64.0.0/10 网段及 tailscale.com / tailscale.io 域名直连）。")}
               </p>
               {((s.status.tailscale_health && s.status.tailscale_health.length > 0) || (preflight?.health_warnings && preflight.health_warnings.length > 0)) ? (
                 <p className="mt-1.5 break-words font-mono text-caption text-muted-foreground">

@@ -296,6 +296,104 @@ fn parse_tailscale_json(
 const CLI_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const CLI_WRITE_TIMEOUT: Duration = Duration::from_secs(90);
 const CLI_CLOUDFLARE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const CLI_MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
+const CLI_MAX_STDERR_BYTES: usize = 64 * 1024;
+const TAILSCALE_AUTH_URL_PREFIX: &str = "https://login.tailscale.com/f/";
+
+pub fn is_valid_tailscale_auth_url(raw: &str) -> bool {
+    raw.len() <= 256
+        && !raw.contains("..")
+        && !raw.contains('\\')
+        && raw
+            .strip_prefix(TAILSCALE_AUTH_URL_PREFIX)
+            .is_some_and(|rest| !rest.is_empty())
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'-' | b'_'
+                        | b'.'
+                        | b'~'
+                        | b':'
+                        | b'/'
+                        | b'?'
+                        | b'#'
+                        | b'['
+                        | b']'
+                        | b'@'
+                        | b'!'
+                        | b'$'
+                        | b'&'
+                        | b'\''
+                        | b'('
+                        | b')'
+                        | b'*'
+                        | b'+'
+                        | b','
+                        | b';'
+                        | b'='
+                        | b'%'
+                )
+        })
+}
+
+fn extract_tailscale_approval_url(text: &str, require_delimiter: bool) -> Option<String> {
+    let mut rest = text;
+    while let Some(idx) = rest.find(TAILSCALE_AUTH_URL_PREFIX) {
+        let candidate_slice = &rest[idx..];
+        let end = candidate_slice
+            .find(|c: char| {
+                c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '`')
+            })
+            .unwrap_or(candidate_slice.len());
+        if require_delimiter && end == candidate_slice.len() {
+            return None;
+        }
+        let raw = candidate_slice[..end]
+            .trim_end_matches(|c| matches!(c, '.' | ',' | ')' | ']' | ';' | '!' | '\''));
+        if is_valid_tailscale_auth_url(raw) {
+            return Some(raw.to_owned());
+        }
+        rest = &candidate_slice[TAILSCALE_AUTH_URL_PREFIX.len()..];
+    }
+    None
+}
+
+fn is_tailscale_funnel_write(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["funnel", second, ..]
+            if *second != "status" && !args.contains(&"off") && !args.contains(&"reset")
+    )
+}
+
+fn is_tailscale_feature_write(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["funnel" | "serve", second, ..]
+            if *second != "status" && !args.contains(&"off") && !args.contains(&"reset")
+    )
+}
+
+fn format_feature_approval_error(args: &[&str], url: &str) -> String {
+    if args.first() == Some(&"serve") {
+        crate::profile::msgf(
+            "Tailnet 尚未启用 Serve，请先在浏览器打开链接完成授权后重试：{}",
+            "Serve is not enabled on this tailnet; open this link in your browser to authorize it, then retry: {}",
+            "この Tailnet では Serve が有効になっていません。ブラウザで次のリンクを開いて認可してから再試行してください: {}",
+            "이 Tailnet에서 Serve가 활성화되지 않았습니다. 브라우저에서 다음 링크를 열어 승인한 뒤 다시 시도하세요: {}",
+            &[&url],
+        )
+    } else {
+        crate::profile::msgf(
+            "Tailnet 尚未启用 Funnel，请先在浏览器打开链接完成授权后重试：{}",
+            "Funnel is not enabled on this tailnet; open this link in your browser to authorize it, then retry: {}",
+            "この Tailnet では Funnel が有効になっていません。ブラウザで次のリンクを開いて認可してから再試行してください: {}",
+            "이 Tailnet에서 Funnel이 활성화되지 않았습니다. 브라우저에서 다음 링크를 열어 승인한 뒤 다시 시도하세요: {}",
+            &[&url],
+        )
+    }
+}
 
 fn cli_timeout_for_args(args: &[&str]) -> Duration {
     match args {
@@ -351,37 +449,260 @@ fn format_cli_timeout_error(args: &[&str], timeout: Duration) -> String {
     }
 }
 
-pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = command(exe);
-    cmd.args(args);
-    let timeout = cli_timeout_for_args(args);
-    let out = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| format_cli_timeout_error(args, timeout))?
-        .map_err(|e| {
-            msgf(
-                "工具启动失败：{}",
-                "Failed to start the tool: {}",
-                "ツールの起動に失敗しました: {}",
-                "도구를 시작하지 못했습니다: {}",
-                &[&e.kind()],
-            )
-        })?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        return Err(msgf(
-            "工具退出码 {}：{}",
-            "Tool exit code {}: {}",
-            "ツール終了コード {}: {}",
-            "도구 종료 코드 {}: {}",
-            &[
-                &format!("{:?}", out.status.code()),
-                &summarize_cli_error(&stderr, &stdout),
-            ],
-        ));
+fn format_cli_timeout_error_with_output(
+    args: &[&str],
+    timeout: Duration,
+    stderr: &str,
+    stdout: &str,
+) -> String {
+    if is_tailscale_feature_write(args)
+        && let Some(url) = extract_tailscale_approval_url(stderr, false)
+            .or_else(|| extract_tailscale_approval_url(stdout, false))
+    {
+        return format_feature_approval_error(args, &url);
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let base = format_cli_timeout_error(args, timeout);
+    if !stderr.trim().is_empty() || !stdout.trim().is_empty() {
+        let raw_summary = summarize_cli_error(stderr, stdout);
+        let detail = if raw_summary.contains(TAILSCALE_AUTH_URL_PREFIX) {
+            raw_summary
+        } else {
+            let (sanitized, _) =
+                crate::core::audit::sanitize_diagnostic_text(&raw_summary, true, 240);
+            let trimmed = sanitized.trim();
+            if trimmed.is_empty() {
+                raw_summary
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        return crate::profile::msgf(
+            "{}（输出：{}）",
+            "{} (output: {})",
+            "{}（出力: {}）",
+            "{}(출력: {})",
+            &[&base, &detail],
+        );
+    }
+    if is_tailscale_funnel_write(args) {
+        return crate::profile::msgf(
+            "{}。请确认 Tailscale 管理台 Access controls 已开启 Funnel，并检查本机代理/VPN 是否已将 Tailscale 进程与域名设为直连",
+            "{}. Check that Funnel is allowed in Tailscale Admin Console Access controls and that local proxy/VPN rules bypass Tailscale processes and domains",
+            "{}。Tailscale 管理コンソールの Access controls で Funnel が許可されていること、およびローカルのプロキシ／VPN で Tailscale のプロセスとドメインが直結設定になっているか確認してください",
+            "{}. Tailscale 관리 콘솔의 Access controls에서 Funnel이 허용되어 있는지, 로컬 프록시/VPN에서 Tailscale 프로세스와 도메인이 직접 연결로 설정되어 있는지 확인하세요",
+            &[&base],
+        );
+    }
+    base
+}
+
+async fn drain_cli_pipe(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    buf: Arc<Mutex<Vec<u8>>>,
+    max_bytes: usize,
+    approval_tx: Option<tokio::sync::mpsc::Sender<String>>,
+) {
+    use tokio::io::AsyncReadExt;
+    const URL_IDLE_DEBOUNCE: Duration = Duration::from_millis(400);
+    let mut chunk = [0u8; 2048];
+    let mut notified = false;
+    let mut pending_url: Option<String> = None;
+    loop {
+        let read_result = if pending_url.is_some() && !notified {
+            match tokio::time::timeout(URL_IDLE_DEBOUNCE, pipe.read(&mut chunk)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    if let (Some(url), Some(tx)) = (pending_url.take(), approval_tx.as_ref()) {
+                        notified = true;
+                        let _ = tx.send(url).await;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            pipe.read(&mut chunk).await
+        };
+        let Ok(n) = read_result else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let mut ready_url = None;
+        {
+            let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+            let remaining = max_bytes.saturating_sub(guard.len());
+            if remaining > 0 {
+                let take = remaining.min(n);
+                guard.extend_from_slice(&chunk[..take]);
+            }
+            if !notified && approval_tx.is_some() {
+                let text = String::from_utf8_lossy(&guard);
+                ready_url = extract_tailscale_approval_url(&text, true);
+                if ready_url.is_none() {
+                    pending_url = extract_tailscale_approval_url(&text, false);
+                } else {
+                    pending_url = None;
+                }
+            }
+        }
+        if let (Some(url), Some(tx)) = (ready_url, approval_tx.as_ref()) {
+            notified = true;
+            let _ = tx.send(url).await;
+        }
+    }
+    if !notified && let Some(tx) = approval_tx.as_ref() {
+        let maybe_url = pending_url.take().or_else(|| {
+            let guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+            let text = String::from_utf8_lossy(&guard);
+            extract_tailscale_approval_url(&text, false)
+        });
+        if let Some(url) = maybe_url {
+            let _ = tx.send(url).await;
+        }
+    }
+}
+
+pub async fn run_cli(exe: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    run_cli_with_options(
+        exe,
+        args,
+        cli_timeout_for_args(args),
+        is_tailscale_feature_write(args),
+    )
+    .await
+}
+
+async fn run_cli_with_options(
+    exe: &std::path::Path,
+    args: &[&str],
+    timeout: Duration,
+    watch_approval: bool,
+) -> Result<String, String> {
+    let mut cmd = command(exe);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| {
+        msgf(
+            "工具启动失败：{}",
+            "Failed to start the tool: {}",
+            "ツールの起動に失敗しました: {}",
+            "도구를 시작하지 못했습니다: {}",
+            &[&e.kind()],
+        )
+    })?;
+
+    let (approval_tx, mut approval_rx) = tokio::sync::mpsc::channel::<String>(2);
+    let stdout_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+    let stdout_task = child.stdout.take().map(|pipe| {
+        tokio::spawn(drain_cli_pipe(
+            pipe,
+            stdout_buf.clone(),
+            CLI_MAX_STDOUT_BYTES,
+            watch_approval.then(|| approval_tx.clone()),
+        ))
+    });
+    let stderr_task = child.stderr.take().map(|pipe| {
+        tokio::spawn(drain_cli_pipe(
+            pipe,
+            stderr_buf.clone(),
+            CLI_MAX_STDERR_BYTES,
+            watch_approval.then(|| approval_tx.clone()),
+        ))
+    });
+    drop(approval_tx);
+
+    enum WaitOutcome {
+        Exited(Result<std::process::ExitStatus, std::io::Error>),
+        Approval(String),
+        TimedOut,
+    }
+
+    let sleep = tokio::time::sleep(timeout);
+    tokio::pin!(sleep);
+    let outcome = tokio::select! {
+        status = child.wait() => WaitOutcome::Exited(status),
+        Some(url) = approval_rx.recv(), if watch_approval => WaitOutcome::Approval(url),
+        () = &mut sleep => WaitOutcome::TimedOut,
+    };
+
+    let finish_pipes = async {
+        if let Some(task) = stdout_task {
+            let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
+        }
+        if let Some(task) = stderr_task {
+            let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
+        }
+    };
+
+    match outcome {
+        WaitOutcome::Approval(url) => {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            finish_pipes.await;
+            let stdout_raw = stdout_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stderr_raw = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let final_url =
+                extract_tailscale_approval_url(&String::from_utf8_lossy(&stderr_raw), false)
+                    .or_else(|| {
+                        extract_tailscale_approval_url(&String::from_utf8_lossy(&stdout_raw), false)
+                    })
+                    .unwrap_or(url);
+            Err(format_feature_approval_error(args, &final_url))
+        }
+        WaitOutcome::TimedOut => {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            finish_pipes.await;
+            let stdout_raw = stdout_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stderr_raw = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stdout = String::from_utf8_lossy(&stdout_raw);
+            let stderr = String::from_utf8_lossy(&stderr_raw);
+            Err(format_cli_timeout_error_with_output(
+                args, timeout, &stderr, &stdout,
+            ))
+        }
+        WaitOutcome::Exited(status_res) => {
+            finish_pipes.await;
+            let status = status_res.map_err(|e| {
+                msgf(
+                    "工具启动失败：{}",
+                    "Failed to start the tool: {}",
+                    "ツールの起動に失敗しました: {}",
+                    "도구를 시작하지 못했습니다: {}",
+                    &[&e.kind()],
+                )
+            })?;
+            let stdout_raw = stdout_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stderr_raw = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stdout = String::from_utf8_lossy(&stdout_raw);
+            let stderr = String::from_utf8_lossy(&stderr_raw);
+            if !status.success() {
+                if watch_approval
+                    && let Some(url) = extract_tailscale_approval_url(&stderr, false)
+                        .or_else(|| extract_tailscale_approval_url(&stdout, false))
+                {
+                    return Err(format_feature_approval_error(args, &url));
+                }
+                return Err(msgf(
+                    "工具退出码 {}：{}",
+                    "Tool exit code {}: {}",
+                    "ツール終了コード {}: {}",
+                    "도구 종료 코드 {}: {}",
+                    &[
+                        &format!("{:?}", status.code()),
+                        &summarize_cli_error(&stderr, &stdout),
+                    ],
+                ));
+            }
+            Ok(stdout.into_owned())
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Owner {
@@ -3186,5 +3507,188 @@ exec /bin/sleep 15
         });
         assert!(!edge_ready(port2).await);
         server2.abort();
+    }
+
+    #[test]
+    fn tailscale_approval_url_extraction_and_validation() {
+        let partial = "To enable, visit:\nhttps://login.tailscale.com/f/funnel?node=abc";
+        // Streaming mode requires a trailing delimiter so a chunk-split URL is never truncated.
+        assert_eq!(extract_tailscale_approval_url(partial, true), None);
+        assert_eq!(
+            extract_tailscale_approval_url(partial, false).as_deref(),
+            Some("https://login.tailscale.com/f/funnel?node=abc")
+        );
+
+        let complete =
+            "Funnel is not enabled.\nVisit https://login.tailscale.com/f/funnel?node=xyz123.\n";
+        assert_eq!(
+            extract_tailscale_approval_url(complete, true).as_deref(),
+            Some("https://login.tailscale.com/f/funnel?node=xyz123")
+        );
+
+        assert!(is_valid_tailscale_auth_url(
+            "https://login.tailscale.com/f/funnel?node=n12345"
+        ));
+        assert!(!is_valid_tailscale_auth_url(
+            "https://login.tailscale.com/f/"
+        ));
+        assert!(!is_valid_tailscale_auth_url(
+            "https://evil.example.com/f/funnel?node=n12345"
+        ));
+        assert!(!is_valid_tailscale_auth_url(
+            "https://login.tailscale.com/f/funnel?node=a b"
+        ));
+        assert!(!is_valid_tailscale_auth_url(
+            "https://login.tailscale.com/f/../admin"
+        ));
+        assert!(!is_valid_tailscale_auth_url(
+            r"https://login.tailscale.com/f/funnel\evil"
+        ));
+    }
+
+    #[test]
+    fn funnel_timeout_error_preserves_partial_output_and_guides_empty_hang() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
+        let empty_funnel = format_cli_timeout_error_with_output(
+            &["funnel", "--bg", "--https=443", "18790"],
+            CLI_WRITE_TIMEOUT,
+            "",
+            "",
+        );
+        assert!(empty_funnel.contains("funnel --bg --https=443"));
+        assert!(empty_funnel.contains("Access controls"));
+        assert!(empty_funnel.contains("直连"));
+
+        let approval_in_timeout = format_cli_timeout_error_with_output(
+            &["funnel", "--bg", "--https=443", "18790"],
+            CLI_WRITE_TIMEOUT,
+            "Funnel is not enabled on your tailnet.\nhttps://login.tailscale.com/f/funnel?node=n999",
+            "",
+        );
+        assert!(approval_in_timeout.contains("https://login.tailscale.com/f/funnel?node=n999"));
+        assert!(approval_in_timeout.contains("Funnel"));
+
+        let partial_output = format_cli_timeout_error_with_output(
+            &["funnel", "--bg", "--https=443", "18790"],
+            CLI_WRITE_TIMEOUT,
+            "waiting for control plane response",
+            "",
+        );
+        assert!(partial_output.contains("waiting for control plane response"));
+
+        let funnel_off = format_cli_timeout_error_with_output(
+            &["funnel", "--https=443", "off"],
+            CLI_WRITE_TIMEOUT,
+            "",
+            "",
+        );
+        assert!(!funnel_off.contains("Access controls"));
+
+        let serve_approval = format_cli_timeout_error_with_output(
+            &["serve", "--bg", "--https=443", "18790"],
+            CLI_WRITE_TIMEOUT,
+            "Serve is not enabled.\nhttps://login.tailscale.com/f/serve?node=s123",
+            "",
+        );
+        assert!(serve_approval.contains("Serve"));
+        assert!(serve_approval.contains("https://login.tailscale.com/f/serve?node=s123"));
+    }
+
+    #[tokio::test]
+    async fn run_cli_streaming_returns_early_on_approval_url_and_keeps_timeout_tail() {
+        crate::profile::set_current_language(crate::profile::Language::Chinese);
+        #[cfg(windows)]
+        let (exe, approval_args, no_newline_args, partial_args): (
+            &str,
+            Vec<&str>,
+            Vec<&str>,
+            Vec<&str>,
+        ) = (
+            "cmd.exe",
+            vec![
+                "/d",
+                "/c",
+                "echo Funnel is not enabled & echo https://login.tailscale.com/f/funnel?node=early123 & ping -n 15 127.0.0.1 >nul",
+            ],
+            vec![
+                "/d",
+                "/c",
+                "<nul set /p =https://login.tailscale.com/f/funnel?node=nonewline99 & ping -n 15 127.0.0.1 >nul",
+            ],
+            vec![
+                "/d",
+                "/c",
+                "echo waiting-on-control-plane & ping -n 15 127.0.0.1 >nul",
+            ],
+        );
+        #[cfg(not(windows))]
+        let (exe, approval_args, no_newline_args, partial_args): (
+            &str,
+            Vec<&str>,
+            Vec<&str>,
+            Vec<&str>,
+        ) = (
+            "/bin/sh",
+            vec![
+                "-c",
+                "echo 'Funnel is not enabled'; echo 'https://login.tailscale.com/f/funnel?node=early123'; sleep 15",
+            ],
+            vec![
+                "-c",
+                "printf '%s' 'https://login.tailscale.com/f/funnel?node=nonewline99'; sleep 15",
+            ],
+            vec!["-c", "echo 'waiting-on-control-plane'; sleep 15"],
+        );
+
+        let started = Instant::now();
+        let err = run_cli_with_options(
+            std::path::Path::new(exe),
+            &approval_args,
+            Duration::from_secs(12),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "should return early without waiting full timeout; elapsed={:?}, err={err}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("https://login.tailscale.com/f/funnel?node=early123"),
+            "unexpected error: {err}"
+        );
+
+        let started_no_nl = Instant::now();
+        let no_nl_err = run_cli_with_options(
+            std::path::Path::new(exe),
+            &no_newline_args,
+            Duration::from_secs(12),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            started_no_nl.elapsed() < Duration::from_secs(6),
+            "should return early after idle debounce even without trailing newline; elapsed={:?}, err={no_nl_err}",
+            started_no_nl.elapsed()
+        );
+        assert!(
+            no_nl_err.contains("https://login.tailscale.com/f/funnel?node=nonewline99"),
+            "unexpected no-newline error: {no_nl_err}"
+        );
+
+        let timeout_err = run_cli_with_options(
+            std::path::Path::new(exe),
+            &partial_args,
+            Duration::from_millis(700),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            timeout_err.contains("waiting-on-control-plane"),
+            "timeout should preserve partial output: {timeout_err}"
+        );
     }
 }

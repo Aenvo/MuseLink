@@ -7,6 +7,9 @@
 ## [Unreleased]
 
 ### 问题修复与体验优化
+- **优化 Tailscale Funnel 授权链接提取与超时诊断，并在引导步骤 2/4 补充 ACL 与切换通道入口**（[#47](https://github.com/Aenvo/MuseLink/issues/47)）：流式捕获 `tailscale funnel` 输出，遇到一次性浏览器授权链接时立即提示并支持一键打开，不再死等 90 秒超时后丢弃输出；无输出超时时明确引导核查 Funnel ACL 与本机代理/VPN 直连规则，并支持从引导页直接跳转切换连接方式。
+  - 将 `src-tauri/src/tunnel.rs` 的 CLI 执行改为异步流式管道读取（`run_cli_with_options` + `drain_cli_pipe`），对 `funnel` 写命令实时识别 `https://login.tailscale.com/f/...` 一次性授权链接并提前终止等待返回四语提示；超时时保留脱敏尾部输出，空输出超时时提示检查管理台 Access controls 及代理直连规则。
+  - 在 `src-tauri/src/lib.rs` 新增 `open_tool_setup("tailscale_acls")` 与带严格白名单校验的 `open_tailscale_auth_url`，并在 `setup-guide.tsx`、`connection.tsx` 与四语 `README*.md` 补齐一键打开授权页/ACL 设置、引导步骤 2/4 快捷切换连接方式及 `tailscale-ipn` 进程直连放行说明。
 - **补充沙箱拦截多进程工具时的诊断引导与接入边界说明**：不放宽沙箱安全隔离，在沙箱任务因拉起外部驱动或子进程被拒绝访问失败时自动附带 `sandbox_hint` 引导改用 `"unsandboxed": true` 申请非沙箱执行，并同步补齐四语接入说明与 README 常见问题。
   - 在 `core/exec_runtime.rs` 的 `ExecJobView` 新增可选字段 `sandbox_hint`，仅在沙箱命令非零退出且输出同时命中权限拒绝与子进程/驱动特征（如 Playwright `WinError 5` / `EACCES`）时返回四语切换提示，不干扰普通单进程命令。
   - 在 `src/lib/agent-setup.ts` 与四语 `README*.md` 常见问题中明确写受限沙箱面向单进程/工作区内命令，多进程工具应显式传 `"unsandboxed": true` 经确认后在非沙箱模式运行。
