@@ -6,14 +6,16 @@
 
 ## [Unreleased]
 
+## [v0.6.1] - 2026-12-09
+
 ### 新機能
-- **Windows で SMB／UNC ネットワーク共有フォルダーの認可に対応（MVP）**（[#46](https://github.com/Aenvo/MuseLink/issues/46)）：Windows のフォルダーモードで UNC パスの直接入力または割り当て済みネットワークドライブの選択（正規 UNC パスへ自動変換）に対応し、ファイルの読み取り・書き込み・一覧表示・オンデマンド検索が可能になりました。共有がオフラインでもアプリ起動やローカルドライブを妨げず、ネットワークフォルダーに対するコマンド実行と Everything 常時監視は明示的に無効化しています。
+- **Windows で SMB／UNC ネットワーク共有フォルダーの認可に対応（MVP）**（[#46](https://github.com/Aenvo/MuseLink/issues/46)・[#48](https://github.com/Aenvo/MuseLink/pull/48)）：Windows のフォルダーモードで UNC パスの直接入力または割り当て済みネットワークドライブの選択（正規 UNC パスへ自動変換）に対応し、ファイルの読み取り・書き込み・一覧表示・オンデマンド検索が可能になりました。共有がオフラインでもアプリ起動やローカルドライブを妨げず、ネットワークフォルダーに対するコマンド実行と Everything 常時監視は明示的に無効化しています。
   - `core/access.rs`・`core/path_guard.rs`・`core/access_runtime.rs`・`core/api.rs` で UNC 判定・割り当てドライブ正規化（`is_network_path` / `normalize_network_root`）と起動時・他フォルダー編集時のルート単位オフライン耐性を実装し、オフライン共有への実行時アクセスには HTTP `503`（`network folder is currently offline or unreachable`）を返却します。
   - `core/handle/windows.rs` で企業 SMB の共有ルート直下権限が制限されている場合の安全なオープンフォールバックと大文字小文字を区別しない UNC 実パス照合を追加し、SMB の `DirectoryId=(0,0)` 衝突を避けるため正規パスで重複判定。`core/exec_runtime.rs` でネットワークルート上の `exec` を 403 拒否し、`core/everything.rs`・`core/search.rs` でネットワークルートをバックグラウンドプリウォーム・Everything 監視・永続 `FindFirstChangeNotificationW` ハンドルから除外しつつ、ローカル専用検索では Everything 高速化を維持しました。
   - `lib.rs` に `resolve_network_folder` コマンド、`file-access-panel.tsx` の Windows フォルダーモードに「ネットワークパスを追加」入力欄とネットワークフォルダーバッジを追加し、4 言語 UI 文言と `README*.md` の権限境界説明を更新しました。
 
 ### 不具合修正・改善
-- **ファイル権限の変更を即時自動保存**：初回セットアップ完了後は、「ファイル権限」画面でローカル／ネットワークフォルダーの追加・削除、指定フォルダーへの切替、ディスク範囲の更新を行うと即座に保存されて通知が表示され、右上の「アクセス権限を保存」ボタンを押し忘れる心配がなくなりました。ローカルディスク全体への切替時は確認ダイアログを挟んでから即時反映します。
+- **ファイル権限の変更を即時自動保存**（[#48](https://github.com/Aenvo/MuseLink/pull/48)）：初回セットアップ完了後は、「ファイル権限」画面でローカル／ネットワークフォルダーの追加・削除、指定フォルダーへの切替、ディスク範囲の更新を行うと即座に保存されて通知が表示され、右上の「アクセス権限を保存」ボタンを押し忘れる心配がなくなりました。ローカルディスク全体への切替時は確認ダイアログを挟んでから即時反映します。
   - `src/components/file-access-panel.tsx` と `src/pages/roots.tsx` で、設定済みの通常画面から右上の手動保存ボタンを廃止（初回ガイド時のみ「確認して続行」を維持）。フォルダー追加・削除時は即座に `save_file_access` を実行し、失敗時は UI を自動ロールバック。一覧が空になる操作では案内と「保存済みの設定に戻す」ボタンを表示し、ディスク複数選択ドロップダウンは閉じたタイミングで 1 回だけ保存してインデックス再起動を抑えます。
 - **Tailscale Funnel の認可リンク即時抽出とタイムアウト診断を強化し、セットアップ手順 2/4 に ACL・接続方式切替リンクを追加**（[#47](https://github.com/Aenvo/MuseLink/issues/47)）：`tailscale funnel` の出力をストリーミング監視し、ワンタイム認可 URL が表示された時点で 90 秒タイムアウトを待たずに即座にワンクリックで開けるよう改善しました。無出力タイムアウト時は Funnel ACL とローカルプロキシ／VPN の直接通信設定を案内し、ガイド手順 2/4 から直接接続方式を切り替えられます。
   - `src-tauri/src/tunnel.rs` の CLI 実行を非同期ストリーミング読み取り（`run_cli_with_options` + `drain_cli_pipe`）へ変更し、Funnel 設定時の `https://login.tailscale.com/f/...` 認可リンクを即時検出して早期返却。タイムアウト時はサニタイズ済み末尾出力を保持し、無出力時は Access controls とプロキシ直結設定の案内を付与しました。
