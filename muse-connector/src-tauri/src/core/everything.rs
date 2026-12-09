@@ -126,7 +126,14 @@ impl Everything {
         name: &str,
         cancel: &AtomicBool,
     ) -> Option<Candidates> {
-        if roots.is_empty() || roots.len() > 32 || cancel.load(Ordering::Acquire) {
+        if roots.is_empty()
+            || roots.len() > 32
+            || cancel.load(Ordering::Acquire)
+            || roots.iter().any(|p| super::access::is_network_path(p))
+            || authorized_roots
+                .iter()
+                .any(|p| super::access::is_network_path(p))
+        {
             return None;
         }
         let mut state = self.processes.lock().ok()?;
@@ -556,9 +563,7 @@ impl Everything {
             "-no-result-error",
         ]);
         if let Some(root) = path.and_then(Path::to_str) {
-            query
-                .arg("-path")
-                .arg(root.strip_prefix(r"\\?\").unwrap_or(root));
+            query.arg("-path").arg(strip_extended_prefix(root).as_ref());
         }
         query.arg("-export-json").arg(&export.0);
         if !name.is_empty() {
@@ -696,16 +701,26 @@ fn simple_term(name: &str) -> Option<&str> {
     .then_some(name)
 }
 
+fn strip_extended_prefix(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
 fn scoped_expression(path: Option<&Path>, name: &str) -> Option<String> {
     let mut query = String::new();
     if let Some(path) = path {
         let path = path.to_str()?;
-        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        let path = strip_extended_prefix(path);
         if path.contains(['"', '\0', '\r', '\n']) {
             return None;
         }
         query.push('"');
-        query.push_str(path);
+        query.push_str(&path);
         if !path.ends_with('\\') {
             query.push('\\');
         }
@@ -826,7 +841,7 @@ fn settings(roots: &[PathBuf], volumes: &[NtfsVolume]) -> std::io::Result<Vec<u8
                 .to_str()
                 .ok_or_else(|| Error::other("invalid Everything folder"))?;
             // Stable voidtools ini uses comma-separated paths. Unsupported names use the fallback.
-            let root = root.strip_prefix(r"\\?\").unwrap_or(root);
+            let root = strip_extended_prefix(root).into_owned();
             if root.contains([',', '"', '\r', '\n']) {
                 return Err(Error::other("unsupported Everything folder"));
             }
@@ -1036,6 +1051,16 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_extended_prefix_handles_unc_and_drive_paths() {
+        assert_eq!(
+            strip_extended_prefix(r"\\?\UNC\Obmen\Новый обмен\ЗАЯВКИ В ПРОИЗВОДСТВО"),
+            r"\\Obmen\Новый обмен\ЗАЯВКИ В ПРОИЗВОДСТВО"
+        );
+        assert_eq!(strip_extended_prefix(r"\\?\E:\资料"), r"E:\资料");
+        assert_eq!(strip_extended_prefix(r"E:\资料"), r"E:\资料");
     }
 }
 

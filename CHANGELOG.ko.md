@@ -6,7 +6,15 @@
 
 ## [Unreleased]
 
+### 추가됨
+- **Windows SMB/UNC 네트워크 공유 폴더 승인 지원(MVP)**([#46](https://github.com/Aenvo/MuseLink/issues/46)): Windows 폴더 모드에서 UNC 경로를 직접 입력하거나 연결된 네트워크 드라이브를 선택(정규 UNC 경로로 자동 변환)해 파일 읽기·쓰기·목록 조회 및 온디맨드 검색을 사용할 수 있습니다. 공유가 오프라인이어도 앱 시작이나 로컬 드라이브에 영향을 주지 않으며, 네트워크 폴더의 명령 실행과 Everything 백그라운드 모니터링은 엄격히 비활성화됩니다.
+  - `core/access.rs`, `core/path_guard.rs`, `core/access_runtime.rs`, `core/api.rs`에 UNC 판별·매핑 드라이브 정규화(`is_network_path` / `normalize_network_root`) 및 시작·타 폴더 편집 시 루트별 오프라인 격리를 구현하고, 오프라인 공유 접근 시 HTTP `503`(`network folder is currently offline or unreachable`)을 반환합니다.
+  - `core/handle/windows.rs`에 상위 공유 루트 권한이 제한된 기업용 SMB를 위한 안전한 열기 폴백과 대소문자 비구분 UNC 최종 경로 대조를 추가하고, SMB `DirectoryId=(0,0)` 충돌을 피하도록 정규 경로 기반 중복 제거를 적용했습니다. `core/exec_runtime.rs`에서 네트워크 루트의 `exec`을 403으로 차단하고, `core/everything.rs`·`core/search.rs`에서 네트워크 루트를 백그라운드 예열·Everything 모니터링·영구 `FindFirstChangeNotificationW` 감시에서 제외하되 로컬 전용 검색은 Everything 가속을 유지합니다.
+  - `lib.rs`에 `resolve_network_folder` 명령을 추가하고 `file-access-panel.tsx`의 Windows 폴더 모드에 **네트워크 경로 추가** 입력과 네트워크 폴더 배지를 반영했으며 4개 언어 문구와 `README*.md` 경계 설명을 동기화했습니다.
+
 ### 수정 및 개선
+- **파일 권한 변경 사항 즉시 자동 저장**: 초기 설정을 마친 뒤 「파일 권한」 화면에서 로컬·네트워크 폴더를 추가·제거하거나 지정 폴더 모드로 전환하고 디스크 범위를 조정하면 즉시 저장 및 알림이 표시되어 우측 상단 「권한 저장」 버튼을 잊는 문제를 없앴습니다. 전체 디스크 권한으로 전환할 때는 확인 대화상자를 거쳐 즉시 반영됩니다.
+  - `src/components/file-access-panel.tsx`와 `src/pages/roots.tsx`에서 초기 설정 이후 일반 화면의 수동 「권한 저장」 버튼을 제거하고(초기 가이드 단계의 「확인 후 계속」은 유지), 폴더 추가·제거 시 즉시 `save_file_access`를 저장하며 실패 시 UI 상태를 롤백합니다. 목록이 비게 되는 경우 안내와 「저장된 설정 복원」 버튼을 제공하고, 디스크 다중 선택 드롭다운은 닫힐 때 한 번만 저장해 불필요한 인덱스 재시작을 방지합니다.
 - **Tailscale Funnel 승인 링크 실시간 추출과 시간 초과 진단을 개선하고 설정 단계 2/4에 ACL·연결 방식 전환 바로가기 추가**([#47](https://github.com/Aenvo/MuseLink/issues/47)): `tailscale funnel` 출력을 스트리밍으로 읽어 일회용 브라우저 승인 링크가 나오면 90초 시간 초과를 기다리지 않고 즉시 표시·원클릭으로 열 수 있도록 개선했습니다. 무출력 시간 초과 시 Funnel ACL과 로컬 프록시/VPN 우회 규칙 점검을 안내하며, 설정 단계 2/4에서 바로 연결 방식을 전환할 수 있습니다.
   - `src-tauri/src/tunnel.rs`의 CLI 실행을 비동기 스트리밍 파이프 읽기(`run_cli_with_options` + `drain_cli_pipe`)로 전환해 Funnel 설정 중 `https://login.tailscale.com/f/...` 승인 링크를 즉시 감지·조기 반환하고, 시간 초과 시 정제된 부분 출력을 유지하며 무출력 시 Access controls 및 프록시 우회 점검 안내를 포함했습니다.
   - `src-tauri/src/lib.rs`에 `open_tool_setup("tailscale_acls")`와 엄격한 허용 목록 검증이 적용된 `open_tailscale_auth_url`을 추가하고, `setup-guide.tsx`·`connection.tsx` 및 4개 언어 `README*.md`에 원클릭 승인/ACL 버튼, 단계 2/4 연결 방식 전환 바로가기, `tailscale-ipn` 프로세스 우회 안내를 반영했습니다.

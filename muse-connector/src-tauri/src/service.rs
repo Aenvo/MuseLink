@@ -923,10 +923,26 @@ impl ServiceController {
                 "파일 권한이 변경되었습니다. 검토한 뒤 다시 저장하세요",
             ));
         }
-        for root in policy.roots.values_mut() {
-            *root = crate::core::config::normalize_host_home_prefix(root.clone());
-        }
-        self.access.validate(&policy)?;
+        let access_for_validate = self.access.clone();
+        let saved_for_validate = saved.clone();
+        policy = tokio::task::spawn_blocking(move || -> Result<AccessPolicy, String> {
+            for root in policy.roots.values_mut() {
+                let normalized = crate::core::config::normalize_host_home_prefix(root.clone());
+                *root = crate::core::access::normalize_network_root(&normalized);
+            }
+            access_for_validate.validate_with_saved(&policy, saved_for_validate.as_ref())?;
+            Ok(policy)
+        })
+        .await
+        .map_err(|_| {
+            msg_for(
+                lang,
+                "保存文件授权未完成",
+                "Saving the file authorization did not complete",
+                "ファイル認可の保存が完了しませんでした",
+                "파일 권한 저장이 완료되지 않았습니다",
+            )
+        })??;
         if !edit.is_some_and(|edit| edit.enable_all_operations)
             && let Some(saved) = saved.as_ref().filter(|saved| saved.mode != policy.mode)
         {

@@ -559,17 +559,32 @@ async fn pick_directory(
                         "선택한 폴더 경로를 변환하지 못했습니다",
                     )
                 })?;
+                let selected = core::access::normalize_network_root(&selected);
                 // Preserve existing spelling when re-selecting the same directory object;
                 // leave inaccessible/reparse selections intact so policy validation reports the exact reason.
-                let path = match core::handle::directory_id(&selected) {
-                    Ok(id) => existing
+                let path = if core::access::is_network_path(&selected) {
+                    let needle = selected.to_string_lossy().to_lowercase();
+                    existing
                         .unwrap_or_default()
                         .into_iter()
                         .find(|path| {
-                            core::handle::directory_id(path).is_ok_and(|other| other == id)
+                            core::access::is_network_path(path)
+                                && path.to_string_lossy().to_lowercase() == needle
                         })
-                        .unwrap_or(selected),
-                    Err(_) => selected,
+                        .unwrap_or(selected)
+                } else {
+                    match core::handle::directory_id(&selected) {
+                        Ok(id) => existing
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|path| {
+                                !core::access::is_network_path(path)
+                                    && core::handle::directory_id(path)
+                                        .is_ok_and(|other| other == id)
+                            })
+                            .unwrap_or(selected),
+                        Err(_) => selected,
+                    }
                 };
                 Ok(path.to_string_lossy().into_owned())
             })
@@ -582,6 +597,114 @@ async fn pick_directory(
             "The folder picker did not complete",
             "フォルダー選択が完了しませんでした",
             "폴더 선택이 완료되지 않았습니다",
+        )
+    })?
+}
+#[tauri::command]
+async fn resolve_network_folder(
+    path: String,
+    existing: Option<Vec<std::path::PathBuf>>,
+    state: tauri::State<'_, Services>,
+) -> Result<String, String> {
+    let profile = state.profile.clone();
+    let language = state.desktop_state().language;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(windows))]
+        {
+            let _ = (path, existing, profile);
+            return Err(language
+                .text(
+                    "网络共享文件夹目前仅支持 Windows",
+                    "Network shared folders are currently supported on Windows only",
+                    "ネットワーク共有フォルダーは現在 Windows のみ対応しています",
+                    "네트워크 공유 폴더는 현재 Windows에서만 지원됩니다",
+                )
+                .to_owned());
+        }
+        #[cfg(windows)]
+        {
+            if profile.is_development() {
+                return Err(language
+                    .text(
+                        "开发模式只允许开放独立开发数据目录内的测试文件夹",
+                        "Development mode may only share test folders inside the separate development data directory",
+                        "開発モードでは、個別の開発データディレクトリ内のテストフォルダーのみ共有できます",
+                        "개발 모드에서는 별도의 개발 데이터 디렉터리 안에 있는 테스트 폴더만 공유할 수 있습니다",
+                    )
+                    .to_owned());
+            }
+            let trimmed = path.trim().trim_matches('"').trim();
+            if trimmed.is_empty() {
+                return Err(language
+                    .text(
+                        "请输入网络共享路径（例如 \\\\server\\share\\folder）",
+                        "Enter a network share path (for example \\\\server\\share\\folder)",
+                        "ネットワーク共有パスを入力してください（例: \\\\server\\share\\folder）",
+                        "네트워크 공유 경로를 입력하세요(예: \\\\server\\share\\folder)",
+                    )
+                    .to_owned());
+            }
+            let candidate = std::path::PathBuf::from(trimmed);
+            let normalized = core::access::normalize_network_root(&candidate);
+            if !core::access::is_network_path(&normalized) {
+                return Err(language
+                    .text(
+                        "请输入有效的 UNC 网络路径（如 \\\\server\\share\\folder）或已映射的网络盘符路径",
+                        "Enter a valid UNC network path (such as \\\\server\\share\\folder) or a mapped network drive path",
+                        "有効な UNC ネットワークパス（例: \\\\server\\share\\folder）または割り当て済みネットワークドライブのパスを入力してください",
+                        "유효한 UNC 네트워크 경로(예: \\\\server\\share\\folder) 또는 연결된 네트워크 드라이브 경로를 입력하세요",
+                    )
+                    .to_owned());
+            }
+            if !normalized.is_dir() {
+                return Err(language
+                    .text(
+                        "无法访问网络文件夹，请确认共享在线且当前账户有权访问",
+                        "Could not access the network folder; check that the share is online and accessible to this account",
+                        "ネットワークフォルダーにアクセスできませんでした。共有がオンラインで現在のアカウントからアクセス可能か確認してください",
+                        "네트워크 폴더에 접근할 수 없습니다. 공유가 온라인 상태이고 현재 계정에 접근 권한이 있는지 확인하세요",
+                    )
+                    .to_owned());
+            }
+            core::access::reject_network_root_reparse(&normalized).map_err(|_| {
+                language
+                    .text(
+                        "该网络目录包含受限链接，无法授权",
+                        "This network folder contains a restricted link and cannot be authorized",
+                        "このネットワークフォルダーには制限付きリンクが含まれているため認可できません",
+                        "이 네트워크 폴더에는 제한된 링크가 포함되어 있어 권한을 부여할 수 없습니다",
+                    )
+                    .to_owned()
+            })?;
+            core::handle::open_directory(&normalized).map_err(|_| {
+                language
+                    .text(
+                        "无法访问网络文件夹，请确认共享在线且当前账户有权访问",
+                        "Could not access the network folder; check that the share is online and accessible to this account",
+                        "ネットワークフォルダーにアクセスできませんでした。共有がオンラインで現在のアカウントからアクセス可能か確認してください",
+                        "네트워크 폴더에 접근할 수 없습니다. 공유가 온라인 상태이고 현재 계정에 접근 권한이 있는지 확인하세요",
+                    )
+                    .to_owned()
+            })?;
+            let needle = normalized.to_string_lossy().to_lowercase();
+            let resolved = existing
+                .unwrap_or_default()
+                .into_iter()
+                .find(|item| {
+                    core::access::is_network_path(item)
+                        && item.to_string_lossy().to_lowercase() == needle
+                })
+                .unwrap_or(normalized);
+            Ok(resolved.to_string_lossy().into_owned())
+        }
+    })
+    .await
+    .map_err(|_| {
+        profile::msg(
+            "网络路径校验未能完成",
+            "Network folder validation did not complete",
+            "ネットワークパスの検証が完了しませんでした",
+            "네트워크 경로 확인이 완료되지 않았습니다",
         )
     })?
 }
@@ -2054,6 +2177,7 @@ pub fn run() {
             set_language,
             set_autostart,
             pick_directory,
+            resolve_network_folder,
             open_local_folder,
             open_index_folder,
             open_logs_folder,
