@@ -13,6 +13,8 @@
   - 在 `lib.rs` 新增 `resolve_network_folder` 命令并在 `file-access-panel.tsx` 的 Windows 文件夹模式下提供「添加网络路径」入口与网络目录徽标提示，同步更新四语文案与 `README*.md` 权限边界说明。
 
 ### 问题修复与体验优化
+- **文件管理授权变更即时自动保存**：完成首次初始化后，在「文件权限」页添加/移除本机或网络目录、切换至指定文件夹或调整磁盘范围将立即保存并弹出结果通知，不再需要额外点击右上角「保存授权」按钮；切换至「整机磁盘授权」时通过确认弹窗二次核实后再立即生效，避免误触与遗漏保存。
+  - 在 `src/components/file-access-panel.tsx` 与 `src/pages/roots.tsx` 中，对已配置授权的常态视图移除右上角手动「保存授权」按钮（首次配置引导仍保留「确认并继续」）；添加/移除目录立即提交 `save_file_access` 并展示通知，移除最后一个目录或列表为空时给出明确提示与一键「恢复已保存设置」；磁盘多选下拉菜单关闭时合并提交一次以减少索引重启，保存失败时自动回滚界面状态。
 - **优化 Tailscale Funnel 授权链接提取与超时诊断，并在引导步骤 2/4 补充 ACL 与切换通道入口**（[#47](https://github.com/Aenvo/MuseLink/issues/47)）：流式捕获 `tailscale funnel` 输出，遇到一次性浏览器授权链接时立即提示并支持一键打开，不再死等 90 秒超时后丢弃输出；无输出超时时明确引导核查 Funnel ACL 与本机代理/VPN 直连规则，并支持从引导页直接跳转切换连接方式。
   - 将 `src-tauri/src/tunnel.rs` 的 CLI 执行改为异步流式管道读取（`run_cli_with_options` + `drain_cli_pipe`），对 `funnel` 写命令实时识别 `https://login.tailscale.com/f/...` 一次性授权链接并提前终止等待返回四语提示；超时时保留脱敏尾部输出，空输出超时时提示检查管理台 Access controls 及代理直连规则。
   - 在 `src-tauri/src/lib.rs` 新增 `open_tool_setup("tailscale_acls")` 与带严格白名单校验的 `open_tailscale_auth_url`，并在 `setup-guide.tsx`、`connection.tsx` 与四语 `README*.md` 补齐一键打开授权页/ACL 设置、引导步骤 2/4 快捷切换连接方式及 `tailscale-ipn` 进程直连放行说明。
