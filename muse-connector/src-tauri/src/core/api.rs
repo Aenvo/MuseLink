@@ -65,6 +65,13 @@ pub const RATE_WINDOW_SECS: u64 = 60;
 const MAX_SEARCH_REQUEST_BYTES: usize = 8 * 1024;
 /// 不携带内容的 POST（建目录、轮换令牌）只放行元数据。
 const MAX_METADATA_REQUEST_BYTES: usize = 32 * 1024;
+/// Number of client addresses the unauthenticated rate limiter remembers
+/// before it drops the entries whose window has already ended.
+const RATE_TABLE_SOFT_LIMIT: usize = 1024;
+/// Hard ceiling on tracked client addresses within a single active window:
+/// once reached even after pruning expired entries, reject unknown callers
+/// fail-closed rather than growing memory unboundedly under IP-spray traffic.
+const RATE_TABLE_HARD_LIMIT: usize = 16_384;
 
 // ---------- 路径集合 ----------
 
@@ -622,7 +629,16 @@ fn allow_unauth(state: &ApiState, ip: &str) -> bool {
     } else {
         (start, count)
     };
-    let count = count + 1;
+    let count = count.saturating_add(1);
+    // Keep the table bounded when the listener is reachable from many
+    // addresses: finished windows carry no information.
+    if map.len() >= RATE_TABLE_SOFT_LIMIT && !map.contains_key(ip) {
+        let window = opts.rate_window_secs;
+        map.retain(|_, (began, _)| now.duration_since(*began).as_secs() < window);
+        if map.len() >= RATE_TABLE_HARD_LIMIT {
+            return false;
+        }
+    }
     map.insert(ip.to_string(), (start, count));
     count <= opts.rate_limit
 }
@@ -1410,6 +1426,7 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 .into_keys()
                 .collect::<Vec<_>>()
         };
+        let (exec_cwd_required_roots, network_roots) = access.agent_root_hints_for(principal);
         let mut result = json!({
             "exec": exec.as_ref().is_some_and(|e| e.available_for(principal)),
             "logs": true,
@@ -1419,6 +1436,8 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 "read": aliases(Operation::Read),
                 "write": aliases(Operation::Write),
             },
+            "exec_cwd_required_roots": exec_cwd_required_roots,
+            "network_roots": network_roots,
         });
         if desktop
             .as_ref()
@@ -1759,7 +1778,14 @@ fn list_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
         Err(response) => return response,
     };
 
+    // Only the first `list_max` entries in sort order are returned. Selecting
+    // them while enumerating keeps memory proportional to `list_max` even for
+    // a directory with millions of entries.
+    let list_max = s.options().list_max;
+    let prune_at = list_max.saturating_mul(2).max(list_max.saturating_add(1));
     let mut entries = Vec::new();
+    let mut seen = 0usize;
+    let mut truncated = false;
     let listed = handle::list(&resolved, |entry| {
         let path = resolved.path.join(&entry.name);
         if s.agent {
@@ -1775,8 +1801,9 @@ fn list_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
             return;
         }
         let name = entry.name.to_string_lossy().into_owned();
+        // The enumeration index preserves the previous stable order for equal keys.
         entries.push((
-            (!entry.is_directory, name.to_lowercase(), entries.len()),
+            (!entry.is_directory, name.to_lowercase(), seen),
             DirectoryEntry {
                 name,
                 mtime: entry.mtime,
@@ -1784,17 +1811,21 @@ fn list_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
                 kind: if entry.is_directory { "dir" } else { "file" },
             },
         ));
+        seen += 1;
+        if entries.len() >= prune_at {
+            entries.select_nth_unstable_by(list_max, |a, b| a.0.cmp(&b.0));
+            entries.truncate(list_max);
+            truncated = true;
+        }
     });
     if let Err(error) = listed {
         return file_error(&s, &parts, &root_name, &rel, error, Some("not a directory"));
     }
 
-    // The enumeration index preserves the previous stable order for equal keys.
-    let list_max = s.options().list_max;
-    let truncated = entries.len() > list_max;
-    if truncated {
+    if entries.len() > list_max {
         entries.select_nth_unstable_by(list_max, |a, b| a.0.cmp(&b.0));
         entries.truncate(list_max);
+        truncated = true;
     }
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let entries = entries.into_iter().map(|(_, entry)| entry).collect();
@@ -2139,6 +2170,9 @@ fn read_sync(s: ApiState, parts: axum::http::request::Parts) -> Response {
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, content_type_for_path(&rel))
                 .header(header::CACHE_CONTROL, "no-store")
+                // The declared type is derived from the file name only; stop
+                // clients from sniffing file content into an active type.
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 .header(header::ETAG, format!("\"{etag}\""))
                 .header("x-file-total-size", size.to_string())
                 .header("x-file-offset", chunk_offset.to_string())
@@ -4561,6 +4595,92 @@ mod tests {
             .map(|entry| entry["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["A-dir", "z-dir", "a.txt"]);
+    }
+
+    #[tokio::test]
+    async fn list_keeps_the_first_entries_of_a_directory_far_above_the_limit() {
+        let e = setup(
+            false,
+            ApiOptions {
+                list_max: 5,
+                ..default_opts()
+            },
+        );
+        // Far more entries than the limit, so the bounded selection runs
+        // several times while the directory is enumerated.
+        for index in (0..60).rev() {
+            std::fs::write(e.root.join(format!("f{index:02}.txt")), b"x").unwrap();
+        }
+        for name in ["d2", "D1"] {
+            std::fs::create_dir(e.root.join(name)).unwrap();
+        }
+        let (code, list, _) =
+            call(&e.app, "GET", "/api/list?root=r&path=", Some(&e.token), "").await;
+        assert_eq!(code, 200);
+        assert_eq!(list["truncated"], true);
+        let names: Vec<_> = list["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["D1", "d2", "f00.txt", "f01.txt", "f02.txt"]);
+
+        // Exactly at the limit nothing is cut and nothing is reported as cut.
+        let exact = e.root.join("exact");
+        std::fs::create_dir(&exact).unwrap();
+        for index in 0..5 {
+            std::fs::write(exact.join(format!("g{index}.txt")), b"x").unwrap();
+        }
+        let (code, list, _) = call(
+            &e.app,
+            "GET",
+            "/api/list?root=r&path=exact",
+            Some(&e.token),
+            "",
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(list["truncated"], false);
+        assert_eq!(list["entries"].as_array().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn oversized_paths_are_rejected() {
+        let e = setup(false, default_opts());
+        // Megabytes of path text inside an otherwise valid write request.
+        let huge = "a/".repeat(1024 * 1024);
+        let body = json!({"root": "r", "path": huge, "content": "x"}).to_string();
+        let (code, response, _) = call(&e.app, "POST", "/api/write", Some(&e.token), &body).await;
+        assert_eq!(code, 400);
+        assert_eq!(response["error"], "invalid path");
+
+        let (_fixture, agent_token) = setup_agent_file_grant(&e);
+        let body = json!({"root": "fixture", "path": huge, "content": "x"}).to_string();
+        let (code, response, _) =
+            call(&e.app, "POST", "/agent/v1/write", Some(&agent_token), &body).await;
+        assert_eq!(code, 400);
+        assert_eq!(response["error"], "invalid path");
+    }
+
+    #[test]
+    fn unauth_rate_table_prunes_expired_and_enforces_hard_cap() {
+        let e = setup(false, default_opts());
+        {
+            let mut map = e.state.inner.rate.lock().unwrap();
+            let active = Instant::now();
+            for i in 0..RATE_TABLE_HARD_LIMIT {
+                map.insert(format!("198.51.100.{i}"), (active, 1));
+            }
+        }
+        assert!(
+            !allow_unauth(&e.state, "203.0.113.99"),
+            "unknown caller must be fail-closed once hard cap is saturated"
+        );
+        assert_eq!(
+            e.state.inner.rate.lock().unwrap().len(),
+            RATE_TABLE_HARD_LIMIT
+        );
     }
 
     #[tokio::test]

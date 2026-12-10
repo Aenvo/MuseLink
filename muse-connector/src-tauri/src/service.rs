@@ -88,6 +88,7 @@ pub struct Snapshot {
     pub remote_approval: RemoteApprovalSnapshot,
     pub fresh_setup: bool,
     pub setup_error: Option<String>,
+    pub file_access_warnings: Vec<String>,
     pub file_token_version: Option<String>,
     pub home: String,
     pub config: BridgeConfig,
@@ -459,6 +460,7 @@ impl ServiceController {
             recent_execs: self.exec.recent_executions(),
             remote_approval: self.remote_approval.snapshot(),
             setup_error,
+            file_access_warnings: self.access.load_warnings_snapshot(),
             file_token_version: if legacy_active {
                 token::file_version(&self.api.paths().token)
             } else {
@@ -948,7 +950,11 @@ impl ServiceController {
         let access_for_validate = self.access.clone();
         let saved_for_validate = saved.clone();
         policy = tokio::task::spawn_blocking(move || -> Result<AccessPolicy, String> {
-            for root in policy.roots.values_mut() {
+            for root in policy
+                .roots
+                .values_mut()
+                .chain(policy.network_roots.values_mut())
+            {
                 let normalized = crate::core::config::normalize_host_home_prefix(root.clone());
                 *root = crate::core::access::normalize_network_root(&normalized);
             }
@@ -996,7 +1002,7 @@ impl ServiceController {
                 })??;
             }
         }
-        if saved.as_ref() == Some(&policy) {
+        if saved.as_ref() == Some(&policy) && self.access.load_warnings_snapshot().is_empty() {
             return Ok(());
         }
         let initialized = self.initialized.load(Ordering::Relaxed);
@@ -3591,6 +3597,7 @@ mod tests {
         let folders = AccessPolicy {
             mode: ScopeMode::Folders,
             roots: [("files".into(), profile.home.join("files"))].into(),
+            network_roots: Default::default(),
             folder_grants: None,
             disks: None,
             search: GrantScope::Folders,
@@ -3664,6 +3671,7 @@ mod tests {
                 ("outside".into(), outside.clone()),
             ]
             .into(),
+            network_roots: Default::default(),
             disks: Some(["test-disk".into()].into()),
             folder_grants: Some(
                 [
@@ -3834,6 +3842,7 @@ mod tests {
                 ("output".into(), output.clone()),
             ]
             .into(),
+            network_roots: Default::default(),
             folder_grants: Some(
                 [
                     (
@@ -8015,5 +8024,69 @@ mod tests {
         controller.shutdown().await;
         drop(controller);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn stale_file_access_root_keeps_api_serving_and_repair_save_clears_warning() {
+        let mut profile = profile();
+        profile.onboarding_qa = true;
+        let valid_dir = profile.home.join("files/valid");
+        let missing_dir = profile.home.join("files/deleted");
+        std::fs::create_dir_all(&valid_dir).unwrap();
+        let raw_settings = json!({
+            "version": 1,
+            "policy": {
+                "mode": "folders",
+                "roots": {
+                    "valid": valid_dir,
+                    "deleted": missing_dir,
+                },
+                "search": "folders",
+                "read": "folders",
+                "write": "folders",
+            },
+            "preserve_legacy_read_only": false,
+        });
+        std::fs::write(
+            profile.home.join("file-access.json"),
+            serde_json::to_vec_pretty(&raw_settings).unwrap(),
+        )
+        .unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        let snap = controller.snapshot();
+        assert!(
+            snap.setup_error.is_none(),
+            "stale root must not cause setup_error"
+        );
+        assert_eq!(snap.file_access_warnings.len(), 1);
+        let active_policy = snap
+            .file_access
+            .clone()
+            .expect("valid root should stay active");
+        assert!(active_policy.roots.contains_key("valid"));
+        assert!(!active_policy.roots.contains_key("deleted"));
+
+        // Re-saving the sanitized in-memory policy must NOT short-circuit while load warnings exist.
+        controller.save_file_access(active_policy).await.unwrap();
+        assert!(controller.snapshot().file_access_warnings.is_empty());
+        controller.shutdown().await;
+        drop(controller);
+
+        // Reopening after repair must be completely clean.
+        let reopened = ServiceController::open_inner(profile.clone(), Some(0));
+        let reopened_snap = reopened.snapshot();
+        assert!(reopened_snap.setup_error.is_none());
+        assert!(reopened_snap.file_access_warnings.is_empty());
+        assert!(
+            reopened_snap
+                .file_access
+                .unwrap()
+                .roots
+                .contains_key("valid")
+        );
+        reopened.shutdown().await;
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&profile.home);
     }
 }

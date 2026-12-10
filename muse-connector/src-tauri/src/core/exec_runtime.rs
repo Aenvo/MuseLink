@@ -603,7 +603,7 @@ fn authorized_workspace_for(
     // 严禁将整块盘符根目录作为执行工作区（避免写受限沙箱扩到整块磁盘）
     if super::access::is_drive_root(&resolved.path) {
         return Err(ExecSubmitError::Forbidden(
-            "cannot execute directly on a drive root; specify a project subfolder in cwd",
+            "cannot execute directly on a drive root; specify an existing subfolder in cwd (for example from GET /agent/v1/locations/desktop or GET /agent/v1/list) and retry",
         ));
     }
 

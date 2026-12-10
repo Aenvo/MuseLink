@@ -23,8 +23,19 @@ const catalogs: Record<Exclude<Language, "zh-CN">, Record<Message, string>> = { 
 const diagnosticPatterns = [
   [/^读取连接器状态失败：([\s\S]+)$/, "读取连接器状态失败：{0}"],
   [/^本地 API 正常，隧道不可用：([\s\S]+)$/, "本地 API 正常，隧道不可用：{0}"],
+  [/^The local API is (?:healthy; the|running, but the) tunnel is unavailable:\s*([\s\S]+)$/, "本地 API 正常，隧道不可用：{0}"],
+  [/^ローカル API は正常ですが、トンネルを利用できません:\s*([\s\S]+)$/, "本地 API 正常，隧道不可用：{0}"],
+  [/^로컬 API는 정상이지만 터널을 사용할 수 없습니다:\s*([\s\S]+)$/, "本地 API 正常，隧道不可用：{0}"],
   [/^文件服务无法监听：([\s\S]+)$/, "文件服务无法监听：{0}"],
   [/^文件服务已停止，隧道清理失败：([\s\S]+)$/, "文件服务已停止，隧道清理失败：{0}"],
+  [/^文件授权配置需要修复：([\s\S]+)$/, "文件授权配置需要修复：{0}"],
+  [/^The file authorization configuration needs repair:\s*([\s\S]+)$/, "文件授权配置需要修复：{0}"],
+  [/^ファイル認可設定の修復が必要です:\s*([\s\S]+)$/, "文件授权配置需要修复：{0}"],
+  [/^파일 권한 구성을 복구해야 합니다:\s*([\s\S]+)$/, "文件授权配置需要修复：{0}"],
+  [/^已跳过失效或无效的授权目录 ([^（]+)（([^）]+)）：([\s\S]+)；其余授权继续生效，请在「文件权限」页修复保存$/, "已跳过失效或无效的授权目录 {0}（{1}）：{2}；其余授权继续生效，请在「文件权限」页修复保存"],
+  [/^Skipped stale or invalid authorized folder ([^ ]+) \(([^)]+)\):\s*([\s\S]+); remaining permissions stay active — repair and save on the File Access page$/, "已跳过失效或无效的授权目录 {0}（{1}）：{2}；其余授权继续生效，请在「文件权限」页修复保存"],
+  [/^無効または利用できない許可フォルダー ([^（]+)（([^）]+)）をスキップしました:\s*([\s\S]+)。残りの権限は引き続き有効です。「ファイル権限」ページで修復して保存してください$/, "已跳过失效或无效的授权目录 {0}（{1}）：{2}；其余授权继续生效，请在「文件权限」页修复保存"],
+  [/^만료되었거나 올바르지 않은 승인 폴더 ([^(]+)\(([^)]+)\)을\(를\) 건너뛰었습니다:\s*([\s\S]+)\. 나머지 권한은 계속 유지되며 '파일 권한' 페이지에서 복구 후 저장하세요$/, "已跳过失效或无效的授权目录 {0}（{1}）：{2}；其余授权继续生效，请在「文件权限」页修复保存"],
   [/^端口 (\d+) 被其他进程占用；本应用未取得服务归属$/, "端口 {0} 被其他进程占用；本应用未取得服务归属"],
   [/^检测到 HTTPS 端口 (\d+) 已配置 Tailscale Serve（仅内网），已拒绝自动开启公网 Funnel；如需仅 Tailnet 内网访问，请在连接页切换为 Tailscale Serve$/, "检测到 HTTPS 端口 {0} 已配置 Tailscale Serve（仅内网），已拒绝自动开启公网 Funnel；如需仅 Tailnet 内网访问，请在连接页切换为 Tailscale Serve"],
   [/^HTTPS 端口 (\d+) 当前已开启公网 Tailscale Funnel，已拒绝按仅内网模式接管；请先关闭 Funnel 或切换至 Tailscale Funnel 模式$/, "HTTPS 端口 {0} 当前已开启公网 Tailscale Funnel，已拒绝按仅内网模式接管；请先关闭 Funnel 或切换至 Tailscale Funnel 模式"],
@@ -54,6 +65,22 @@ export function LanguageProvider({ language, children }: { language: Language; c
   return <LanguageContext.Provider value={language}>{children}</LanguageContext.Provider>;
 }
 
+let reverseDiagnosticLookup: Map<string, Message> | null = null;
+function canonicalDiagnosticKey(message: string): Message | null {
+  if (Object.prototype.hasOwnProperty.call(english, message)) return message as Message;
+  if (!reverseDiagnosticLookup) {
+    reverseDiagnosticLookup = new Map();
+    for (const catalog of [english, japanese, korean]) {
+      for (const [zh, translated] of Object.entries(catalog)) {
+        if (!reverseDiagnosticLookup.has(translated)) {
+          reverseDiagnosticLookup.set(translated, zh as Message);
+        }
+      }
+    }
+  }
+  return reverseDiagnosticLookup.get(message) ?? null;
+}
+
 export function useLanguage() {
   const language = useContext(LanguageContext);
   const t = useCallback<Translate>((message, ...values) => {
@@ -62,14 +89,14 @@ export function useLanguage() {
   }, [language]);
 
   const diagnostic = useCallback(function formatDiagnostic(message: string): string {
-    if (language === "zh-CN") return message;
-    if (Object.prototype.hasOwnProperty.call(catalogs[language], message)) return t(message as Message);
+    const canonical = canonicalDiagnosticKey(message);
+    if (canonical) return t(canonical);
     for (const [pattern, key] of diagnosticPatterns) {
       const match = pattern.exec(message);
       if (match) return t(key, ...match.slice(1).map(formatDiagnostic));
     }
     return message;
-  }, [language, t]);
+  }, [t]);
 
   return { language, t, diagnostic };
 }

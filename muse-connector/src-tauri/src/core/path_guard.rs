@@ -16,6 +16,11 @@ pub const ERR_INVALID: &str = "invalid path";
 pub const ERR_ESCAPE: &str = "path escapes root";
 pub const ERR_ROOT_UNAVAILABLE: &str = "network folder is currently offline or unreachable";
 
+/// Longest accepted relative path in bytes. Windows caps a full path at 32,767
+/// UTF-16 units and Unix at a few kilobytes, so anything longer can never name
+/// a real object and is only useful for inflating logs and memory.
+pub const MAX_RELATIVE_PATH_BYTES: usize = 32 * 1024;
+
 #[cfg(windows)]
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -37,6 +42,9 @@ pub(crate) fn resolve(
     rel: &str,
 ) -> Result<Resolved, &'static str> {
     let base = roots.get(root_name).ok_or(ERR_UNKNOWN_ROOT)?;
+    if rel.len() > MAX_RELATIVE_PATH_BYTES {
+        return Err(ERR_INVALID);
+    }
 
     // 绝对路径检测（对齐 Windows ntpath.isabs 的判定面）
     let b = rel.as_bytes();

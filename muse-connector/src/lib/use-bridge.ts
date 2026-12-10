@@ -19,6 +19,7 @@ export interface IndexStatus {
 export interface FileAccessPolicy {
   mode: FileAccessMode;
   roots: Record<string, string>;
+  network_roots?: Record<string, string>;
   search: FileGrantScope;
   read: FileGrantScope;
   write: FileGrantScope;
@@ -207,6 +208,7 @@ export interface TailscalePreflight {
 }
 export interface Snapshot {
   run_id: string; profile: "development" | "production"; initialized: boolean; fresh_setup: boolean; setup_error: string | null;
+  file_access_warnings?: string[];
   file_token_version: string | null;
   file_access: FileAccessPolicy | null;
   ntfs_search_service: boolean | null;

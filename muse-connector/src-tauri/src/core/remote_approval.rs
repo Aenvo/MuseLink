@@ -239,6 +239,9 @@ pub(crate) struct RemoteApprovalRuntime {
     store: RwLock<StoreState>,
     pending_pairing: Mutex<Option<PendingPairing>>,
     limits: Mutex<AuthLimitState>,
+    /// Serializes PIN checks so that the failure counter and the lockout are
+    /// decided one attempt at a time (see `verify_pin_if_configured`).
+    pin_verify: Mutex<()>,
     active_connections: Mutex<HashMap<String, usize>>,
     recent_leases: Mutex<HashMap<String, Instant>>,
     on_change: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -278,6 +281,7 @@ impl RemoteApprovalRuntime {
                 }),
                 pending_pairing: Mutex::new(None),
                 limits: Mutex::new(AuthLimitState::default()),
+                pin_verify: Mutex::new(()),
                 active_connections: Mutex::new(HashMap::new()),
                 recent_leases: Mutex::new(HashMap::new()),
                 on_change: std::sync::OnceLock::new(),
@@ -467,6 +471,7 @@ impl RemoteApprovalRuntime {
             salt_bytes,
             digest,
         };
+        let _attempt = self.pin_verify.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.store.write().unwrap();
         save_store(&self.store_path, Some(&loaded), &store.devices)
             .map_err(|_| crate::profile::msg("无法保存独立审批 PIN，原配置仍有效", "Could not save the separate approval PIN; the original configuration is still valid", "独立承認 PIN を保存できませんでした。元の設定は引き続き有効です", "독립 승인 PIN을 저장하지 못했습니다. 기존 구성은 계속 유효합니다"))?;
@@ -478,11 +483,13 @@ impl RemoteApprovalRuntime {
             limits.pin_locked_until = None;
             limits.pin_locked_until_ms = None;
         }
+        drop(_attempt);
         self.emit_change();
         Ok(())
     }
 
     pub(crate) fn clear_pin(&self) -> Result<(), String> {
+        let _attempt = self.pin_verify.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.store.write().unwrap();
         if store.pin.is_none() {
             return Ok(());
@@ -497,6 +504,7 @@ impl RemoteApprovalRuntime {
             limits.pin_locked_until = None;
             limits.pin_locked_until_ms = None;
         }
+        drop(_attempt);
         self.emit_change();
         Ok(())
     }
@@ -506,6 +514,29 @@ impl RemoteApprovalRuntime {
         &self,
         supplied: Option<&str>,
     ) -> Result<(), PinVerifyError> {
+        if self.store.read().unwrap().pin.is_none() {
+            return Ok(());
+        }
+        let Some(raw) = supplied.map(str::trim).filter(|s| !s.is_empty()) else {
+            // A missing PIN is not a guess: report the lockout if one is
+            // active, otherwise ask for the PIN, without touching the counter.
+            let now = Instant::now();
+            let limits = self.limits.lock().unwrap();
+            return Err(
+                if limits.pin_locked_until.is_some_and(|until| until > now) {
+                    PinVerifyError::Locked
+                } else {
+                    PinVerifyError::Missing
+                },
+            );
+        };
+        // The slow hash below used to run between the lockout check and the
+        // failure update, so a burst of parallel requests could all pass the
+        // check and try far more than PIN_FAIL_LIMIT candidates. Holding this
+        // lock for the whole attempt makes every guess see the result of the
+        // previous one. The stored PIN and the clock are read after the lock is
+        // taken, so a queued attempt never uses a stale hash or lockout state.
+        let _attempt = self.pin_verify.lock().unwrap_or_else(|e| e.into_inner());
         let pin_entry = {
             let store = self.store.read().unwrap();
             let Some(pin) = store.pin.as_ref() else {
@@ -525,9 +556,6 @@ impl RemoteApprovalRuntime {
                 limits.pin_failures = 0;
             }
         }
-        let Some(raw) = supplied.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err(PinVerifyError::Missing);
-        };
         let (candidate, _) = hash_pin(&pin_entry.salt_bytes, raw);
         if pin_entry.digest.ct_eq(&candidate).unwrap_u8() == 1 {
             let mut limits = self.limits.lock().unwrap();
@@ -575,15 +603,18 @@ impl RemoteApprovalRuntime {
         let now = Instant::now();
         let expires_at = now + PAIRING_TTL;
         let expires_at_ms = epoch_ms_after(PAIRING_TTL);
-        *self.pending_pairing.lock().unwrap() = Some(PendingPairing {
-            code_hash,
-            label: label.clone(),
-            created_at: now_iso(),
-            expires_at,
-            expires_at_ms,
-        });
         {
+            // Lock `pending_pairing` before `limits` consistently everywhere so
+            // creating a new code and redeeming/failing an old one never race.
+            let mut guard = self.pending_pairing.lock().unwrap();
             let mut limits = self.limits.lock().unwrap();
+            *guard = Some(PendingPairing {
+                code_hash,
+                label: label.clone(),
+                created_at: now_iso(),
+                expires_at,
+                expires_at_ms,
+            });
             limits.pairing_failures = 0;
             limits.pairing_locked_until = None;
         }
@@ -626,9 +657,16 @@ impl RemoteApprovalRuntime {
         if !self.is_enabled() {
             return Err(PairError::Disabled);
         }
-        let now = Instant::now();
-        {
+        let normalized = normalize_pairing_code(raw_code);
+        let candidate_hash: [u8; 32] = Sha256::digest(normalized.as_bytes()).into();
+
+        // Serialize lockout check, code verification, consumption, and failure
+        // recording under `pending_pairing -> limits` so parallel pairing
+        // guesses cannot slip past `PAIRING_FAIL_LIMIT` or race with lockout.
+        let local_note = {
+            let mut guard = self.pending_pairing.lock().unwrap();
             let mut limits = self.limits.lock().unwrap();
+            let now = Instant::now();
             if let Some(until) = limits.pairing_locked_until
                 && until > now
             {
@@ -642,24 +680,28 @@ impl RemoteApprovalRuntime {
                 limits.pairing_locked_until = None;
                 limits.pairing_failures = 0;
             }
-        }
-        let normalized = normalize_pairing_code(raw_code);
-        let candidate_hash: [u8; 32] = Sha256::digest(normalized.as_bytes()).into();
-
-        let local_note = {
-            let mut guard = self.pending_pairing.lock().unwrap();
             if guard.as_ref().is_some_and(|p| p.expires_at <= now) {
                 *guard = None;
             }
-            let Some(pending) = guard.as_ref() else {
-                drop(guard);
-                return Err(self.record_pairing_failure(now));
-            };
-            if pending.code_hash.ct_eq(&candidate_hash).unwrap_u8() != 1 {
-                drop(guard);
-                return Err(self.record_pairing_failure(now));
+            let matched = guard
+                .as_ref()
+                .is_some_and(|pending| pending.code_hash.ct_eq(&candidate_hash).unwrap_u8() == 1);
+            if !matched {
+                limits.pairing_failures = limits.pairing_failures.saturating_add(1);
+                if limits.pairing_failures >= PAIRING_FAIL_LIMIT {
+                    limits.pairing_locked_until = Some(now + PAIRING_LOCKOUT);
+                    // 连续失败立即销毁当前配对码，要求在 B 机重新生成
+                    *guard = None;
+                    drop(limits);
+                    drop(guard);
+                    self.emit_change();
+                    return Err(PairError::Locked(PAIRING_LOCKOUT.as_secs()));
+                }
+                return Err(PairError::InvalidCode);
             }
             let consumed = guard.take().unwrap();
+            limits.pairing_failures = 0;
+            limits.pairing_locked_until = None;
             consumed.label
         };
 
@@ -708,11 +750,6 @@ impl RemoteApprovalRuntime {
             store.devices = next;
         }
         protect_secret(&session_secret);
-        {
-            let mut limits = self.limits.lock().unwrap();
-            limits.pairing_failures = 0;
-            limits.pairing_locked_until = None;
-        }
         self.emit_change();
         let csrf_token = derive_csrf_token(&session_secret);
         Ok((
@@ -723,21 +760,6 @@ impl RemoteApprovalRuntime {
             },
             session_secret,
         ))
-    }
-
-    fn record_pairing_failure(&self, now: Instant) -> PairError {
-        let mut limits = self.limits.lock().unwrap();
-        limits.pairing_failures = limits.pairing_failures.saturating_add(1);
-        if limits.pairing_failures >= PAIRING_FAIL_LIMIT {
-            limits.pairing_locked_until = Some(now + PAIRING_LOCKOUT);
-            drop(limits);
-            // 连续失败立即销毁当前配对码，要求在 B 机重新生成
-            *self.pending_pairing.lock().unwrap() = None;
-            self.emit_change();
-            PairError::Locked(PAIRING_LOCKOUT.as_secs())
-        } else {
-            PairError::InvalidCode
-        }
     }
 
     /// 校验审批会话 Cookie（常数时间，拒绝任何非 `mas_` 令牌）。
@@ -1319,6 +1341,97 @@ mod tests {
         // B 机清除 PIN 立即解锁
         rt.clear_pin().unwrap();
         assert!(rt.verify_pin_if_configured(None).is_ok());
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn parallel_pin_guesses_cannot_exceed_the_failure_limit() {
+        let home = temp_home();
+        let (rt, _) = RemoteApprovalRuntime::open(&home, true, RemoteApprovalMode::RemotePreferred);
+        rt.set_pin("4821").unwrap();
+
+        // 24 simultaneous guesses, the last one correct. Before the attempts
+        // were serialized all of them passed the lockout check together, so
+        // the correct guess succeeded although the limit is 5 failures.
+        let attempts = 24usize;
+        let barrier = Arc::new(std::sync::Barrier::new(attempts));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let handles: Vec<_> = (0..attempts)
+            .map(|i| {
+                let rt = Arc::clone(&rt);
+                let barrier = Arc::clone(&barrier);
+                let order = Arc::clone(&order);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    // Give the wrong guesses a head start so the correct one
+                    // is certain to arrive after the fifth failure.
+                    let guess = if i + 1 == attempts {
+                        std::thread::sleep(Duration::from_millis(300));
+                        "4821".to_owned()
+                    } else {
+                        format!("{:04}", 1000 + i)
+                    };
+                    let result = rt.verify_pin_if_configured(Some(&guess));
+                    order.lock().unwrap().push((guess, result));
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let results = order.lock().unwrap();
+        let invalid = results
+            .iter()
+            .filter(|(_, r)| *r == Err(PinVerifyError::Invalid))
+            .count();
+        let locked = results
+            .iter()
+            .filter(|(_, r)| *r == Err(PinVerifyError::Locked))
+            .count();
+        assert_eq!(invalid, (PIN_FAIL_LIMIT - 1) as usize);
+        assert_eq!(locked, attempts - invalid);
+        assert!(results.iter().all(|(_, r)| r.is_err()));
+        assert!(rt.snapshot().pin_locked_until_ms.is_some());
+        drop(results);
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn parallel_pairing_guesses_cannot_exceed_the_failure_limit() {
+        let home = temp_home();
+        let (rt, _) = RemoteApprovalRuntime::open(&home, true, RemoteApprovalMode::RemotePreferred);
+        let issued = rt.create_pairing_code("race-test").unwrap();
+
+        // Fire PAIRING_FAIL_LIMIT wrong guesses concurrently followed by the
+        // real code: once the failure limit is reached the pending code must
+        // already be destroyed and locked before any later attempt checks it.
+        let wrong_count = PAIRING_FAIL_LIMIT as usize;
+        let barrier = Arc::new(std::sync::Barrier::new(wrong_count));
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let handles: Vec<_> = (0..wrong_count)
+            .map(|i| {
+                let rt = Arc::clone(&rt);
+                let barrier = Arc::clone(&barrier);
+                let results = Arc::clone(&results);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let guess = format!("WRNG-{i:04}");
+                    let res = rt.redeem_pairing_code(&guess, Some("Attacker"), None, |_| {});
+                    results.lock().unwrap().push(res.is_err());
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(results.lock().unwrap().iter().all(|&is_err| is_err));
+        assert!(rt.snapshot().pending_pairing.is_none());
+        assert!(matches!(
+            rt.redeem_pairing_code(&issued.code, Some("LateValid"), None, |_| {}),
+            Err(PairError::Locked(_))
+        ));
 
         let _ = std::fs::remove_dir_all(home);
     }

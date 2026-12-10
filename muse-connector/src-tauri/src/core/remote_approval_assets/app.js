@@ -112,6 +112,7 @@
       errPinRequired: "此高风险操作需要输入高风险确认密码。",
       errPinInvalid: "高风险确认密码不正确。",
       errPinLocked: "密码连续错误过多，已临时锁定 5 分钟。",
+      errSaveFailed: "本机保存失败，会话仍有效，请重试。",
       errGeneric: "操作失败：",
       toastApproved: "已处理审批决定。",
       toastTimedOn: "已开启限时免审批窗口。",
@@ -271,6 +272,7 @@
       errPinRequired: "High-risk confirmation password is required.",
       errPinInvalid: "Incorrect confirmation password.",
       errPinLocked: "Too many invalid password attempts. Locked for 5 minutes.",
+      errSaveFailed: "Could not save changes on the host; session is still active. Please retry.",
       errGeneric: "Action failed: ",
       toastApproved: "Approval decision submitted.",
       toastTimedOn: "Timed auto-approve enabled.",
@@ -430,6 +432,7 @@
       errPinRequired: "この高リスク操作には高リスク確認パスワードが必要です。",
       errPinInvalid: "確認パスワードが正しくありません。",
       errPinLocked: "パスワード誤入力が多すぎるため 5 分間ロックされました。",
+      errSaveFailed: "ホスト側で保存できなかったためセッションは有効なままです。再試行してください。",
       errGeneric: "操作に失敗しました：",
       toastApproved: "承認結果を送信しました。",
       toastTimedOn: "期限付き自動承認を開始しました。",
@@ -589,6 +592,7 @@
       errPinRequired: "이 고위험 작업에는 고위험 확인 비밀번호가 필요합니다.",
       errPinInvalid: "확인 비밀번호가 올바르지 않습니다.",
       errPinLocked: "비밀번호 오류 횟수 초과로 5분간 잠겼습니다.",
+      errSaveFailed: "호스트에 저장하지 못해 세션이 유지되고 있습니다. 다시 시도하세요.",
       errGeneric: "작업 실패: ",
       toastApproved: "승인 결정을 전송했습니다.",
       toastTimedOn: "시간 제한 자동 승인이 켜졌습니다.",
@@ -801,16 +805,23 @@
         return d.errPinInvalid;
       case "pin_locked":
         return d.errPinLocked;
+      case "save_failed":
+        return d.errSaveFailed;
       default:
         return `${d.errGeneric}${code || "unknown"}`;
     }
   }
 
+  // One shared AudioContext: browsers allow only a few per page, and creating
+  // one per beep leaks them when several approvals arrive together.
+  let beepContext = null;
   function playBeep() {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
-      const ctx = new Ctx();
+      if (!beepContext || beepContext.state === "closed") beepContext = new Ctx();
+      const ctx = beepContext;
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
@@ -818,11 +829,12 @@
       gain.gain.value = 0.08;
       osc.connect(gain);
       gain.connect(ctx.destination);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
       osc.start();
-      setTimeout(() => {
-        osc.stop();
-        ctx.close().catch(() => {});
-      }, 180);
+      osc.stop(ctx.currentTime + 0.18);
     } catch (_) {}
   }
 
@@ -1883,8 +1895,14 @@
   }
 
   // ---- Long-polling loop ----
+  // Each start gets its own generation number. A loop that was stopped while
+  // it was waiting (request or back-off) sees a newer generation when it wakes
+  // up and exits, so stop + start can never leave two loops polling at once.
+  let pollGeneration = 0;
+
   function stopPolling() {
     pollRunning = false;
+    pollGeneration += 1;
     if (pollController) {
       pollController.abort();
       pollController = null;
@@ -1894,15 +1912,20 @@
   async function startPolling() {
     if (pollRunning) return;
     pollRunning = true;
+    pollGeneration += 1;
+    const generation = pollGeneration;
+    const active = () => pollRunning && generation === pollGeneration;
     let backoff = 1000;
-    while (pollRunning) {
-      pollController = new AbortController();
+    while (active()) {
+      const controller = new AbortController();
+      pollController = controller;
       try {
         const resp = await fetch(`/approval/api/poll?since=${currentSeq}&wait_ms=20000`, {
           method: "GET",
           credentials: "same-origin",
-          signal: pollController.signal,
+          signal: controller.signal,
         });
+        if (!active()) return;
         if (resp.status === 401 || resp.status === 404) {
           stopPolling();
           applyState({ authenticated: false });
@@ -1911,11 +1934,12 @@
         }
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
+        if (!active()) return;
         backoff = 1000;
         setConnBadge("live");
         applyState(data);
       } catch (err) {
-        if (!pollRunning || (err && err.name === "AbortError")) return;
+        if (!active() || (err && err.name === "AbortError")) return;
         setConnBadge("retry");
         await new Promise((r) => setTimeout(r, backoff));
         backoff = Math.min(backoff * 2, 10000);
@@ -1923,23 +1947,51 @@
     }
   }
 
+  let bootstrapPrepared = false;
+  let bootstrapBackoff = 3000;
+  function scheduleBootstrapRetry() {
+    setConnBadge("retry");
+    const delay = bootstrapBackoff;
+    bootstrapBackoff = Math.min(bootstrapBackoff * 2, 10000);
+    setTimeout(bootstrap, delay);
+  }
   async function bootstrap() {
-    $("pair-device-input").value = guessDeviceName();
-    applyStaticCopy();
+    if (appState && appState.authenticated) return;
+    if (!bootstrapPrepared) {
+      // Only once: a retry must not overwrite what the user typed meanwhile.
+      bootstrapPrepared = true;
+      $("pair-device-input").value = guessDeviceName();
+      applyStaticCopy();
+    }
+    let resp;
     try {
-      const resp = await fetch("/approval/api/state", { credentials: "same-origin" });
+      resp = await fetch("/approval/api/state", { credentials: "same-origin" });
+    } catch (_) {
+      // The first request failed (for example the tunnel was still coming
+      // up). Try again instead of leaving the page stuck until a reload.
+      if (!(appState && appState.authenticated)) scheduleBootstrapRetry();
+      return;
+    }
+    if (appState && appState.authenticated) return;
+    try {
+      if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+        scheduleBootstrapRetry();
+        return;
+      }
       if (!resp.ok) {
         setConnBadge("offline");
         return;
       }
       const data = await resp.json();
+      if (appState && appState.authenticated) return;
+      bootstrapBackoff = 3000;
       applyState(data);
       if (data.authenticated) {
         setConnBadge("live");
         startPolling();
       }
     } catch (_) {
-      setConnBadge("retry");
+      if (!(appState && appState.authenticated)) scheduleBootstrapRetry();
     }
   }
 
@@ -2026,11 +2078,27 @@
     }
   });
 
+  let logoutInFlight = false;
   $("logout-btn").addEventListener("click", async () => {
+    if (logoutInFlight) return;
+    logoutInFlight = true;
+    const btn = $("logout-btn");
+    btn.disabled = true;
     stopPolling();
     try {
       await apiPost("/approval/api/logout", {});
-    } catch (_) {}
+    } catch (err) {
+      // 401/404 mean the session is already gone. Anything else means the
+      // sign-out did not happen: say so and keep the session visible.
+      if (!err || (err.status !== 401 && err.status !== 404)) {
+        showToast(errorMessage(err && err.code));
+        startPolling();
+        return;
+      }
+    } finally {
+      logoutInFlight = false;
+      btn.disabled = false;
+    }
     applyState({ authenticated: false });
   });
 

@@ -3,10 +3,12 @@
 //! 安全与行为约束：
 //! - 正式构建直接使用 `tauri.conf.json` 中编译期固化的 Minisign 公钥与 HTTPS 端点，
 //!   不接受运行时环境变量覆盖，防止环境污染劫持更新来源。
-//! - 仅 Windows NSIS 安装版支持应用内被动静默安装与自动重启（`/P /UPDATE /R`）；
-//!   便携版 ZIP、Linux 与开发模式仅支持版本检查与更新日志同步，由用户按需前往 Releases 下载。
+//! - Windows NSIS 安装版（`/P /UPDATE /R` 被动静默安装）与 Linux AppImage（运行时通过
+//!   `APPIMAGE` 环境变量识别，验签替换后调用 `app.restart()` 自动重启）支持应用内下载安装；
+//!   Windows 便携版 ZIP、Linux `.deb` / 非 AppImage 构建、macOS 与开发模式仅支持版本检查与
+//!   更新日志同步，由用户按需前往 Releases 下载。
 //! - 下载与签名校验期间保持现有连接不断流；校验通过后先停止隧道、本地 API、命令执行与
-//!   托管 Everything 索引进程，再拉起安装器；若安装器拉起失败则自动尝试恢复服务。
+//!   托管 Everything 索引进程，再执行安装或替换；若安装阶段失败则自动尝试恢复服务。
 
 use crate::core::audit::Audit;
 use crate::profile::{Language, RuntimeProfile};

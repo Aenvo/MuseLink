@@ -34,6 +34,27 @@
 - **承認ダイアログの表示順**。このデバイスで接続切り替えの確認中は、切り替えのダイアログを先に表示します。確認画面を閉じると、保留中のデスクトップ承認が再表示されます。
 - **Windows デスクトップ支援用ドライバーを同梱**。通常のコントロール取得がタイムアウトした際は、承認済みウィンドウのラベルを読み取り専用で取得できます。
 
+## [v0.6.2] - 2026-12-10
+
+### 新機能
+- **Windows のローカルディスク全体認可で SMB／UNC ネットワーク共有フォルダーの併用に対応**（[#46](https://github.com/Aenvo/MuseLink/issues/46)）：「ローカルディスクの管理」と SMB ネットワーク共有を排他選択する必要がなくなり、ディスク全体モードのまま LAN の UNC／割り当てドライブ共有を追加・削除できます（フォルダーモードからの切替時は既存のネットワーク共有のみ引き継ぎ、過去のローカルフォルダーは再有効化しません）。ローカルディスクの Everything 高速検索を維持しつつ、ネットワーク共有のルート単位オフライン分離（503）とコマンド実行拒否（403）を保ちます。
+  - `core/access.rs`・`core/access_runtime.rs`・`service.rs` の `AccessPolicy` に独立した任意フィールド `network_roots` を追加し、`ScopeMode::Full` 下でのみ選択済みローカルディスクと結合。予約ディスク別名（`drive-*`・`root`・`test-disk`）や既存フォルダーとの別名衝突を拒否し、混合グローバル検索では常にネットワークルートを独立スコープでオンデマンドスキャン（Everything 利用可能時はローカルディスク高速化を維持し、未搭載時もネットワーク検索の飢餓を防止）。さらに `resolve_scoped_subdir`／`list_authorized_subfolders` の SMB サブフォルダー検査とサブフォルダーなし UNC 共有ルート（`\\server\share`）検証を揃えました。
+  - `src/components/file-access-panel.tsx`・`src/lib/agent-setup.ts`・`src/lib/use-bridge.ts` にディスクモード向けの「ネットワークパスを追加」UI・即時自動保存・双方向切替時の UNC 引き継ぎを追加し、4 言語 UI 文言と `README*.md` を同期しました。
+
+### 不具合修正・改善
+- **リモート承認コンソールとリクエスト処理の修正**（[#50](https://github.com/Aenvo/MuseLink/pull/50) · [@KammyAugust11](https://github.com/KammyAugust11)）：サインアウトでセッションを削除できなかった場合は成功扱いにせず失敗を表示します。停止直後の再開でポーリングが二重に動く問題を修正し、初回読み込みがネットワーク失敗した場合は自動で再試行します。通知音は 1 つの `AudioContext` を使い回し、非常に大きなフォルダーの一覧はメモリ使用量を抑え、長すぎる相対パスは拒否します。
+  - `remote_approval_api.rs` で `Host: [::1]:ポート` を HTTPS と誤判定する問題を修正しつつ IPv6 角括弧・数値ポートおよび多段 `X-Forwarded-Proto` を厳格検証し、サインアウト失敗時は `save_failed` を返してセッション Cookie を消しません。`remote_approval_assets/app.js` では `save_failed` の 4 言語メッセージ、初回読み込みの指数バックオフと `502`/`503`/`504`（および非 JSON プロキシエラーページ）自動再試行、サインアウト二重送信防止を追加しました。`api.rs` は一覧を列挙しながら選別し（メモリは上限 5000 件に比例）、未認証レート制限テーブルの期限切れ項目削除に加えて `16384` 件の fail-closed 上限を設け、生バイナリ読み取り応答に `X-Content-Type-Options: nosniff` を追加しました。`path_guard.rs` と `access_runtime.rs` は 32 KiB を超える相対パスを正規化・分割前に `invalid path` として拒否します。
+- **起動時に無効な個別フォルダーのみを隔離し、API 全体が 502 で停止するのを防止**（[#46](https://github.com/Aenvo/MuseLink/issues/46)）：保存済み設定に削除済みローカルフォルダーや取り外されたボリューム、誤って設定されたドライブルートが含まれていても、起動時に該当項目のみを隔離して残りの有効な権限でサービスを継続し、実行ログと「ファイル権限」画面に修復案内とワンクリック整理保存ボタンを表示します。保護対象の機密パス・開発モード逸脱・構造破損は引き続き厳格に fail-closed で遮断します。
+  - `core/access.rs` に `AccessPolicy::sanitize_loaded` を追加し、`core/access_runtime.rs`・`service.rs` で隔離警告を実行ログと `Snapshot.file_access_warnings` へ出力（警告残存時は同一内容保存の短絡を無効化）、`file-access-panel.tsx` に「無効な項目を整理して保存」ボタンを追加しました。
+- **表示言語を切り替えた際に既存の診断エラー詳細が旧言語のまま残る不具合を修正**：トンネル検証エラーおよびファイル権限隔離警告の 4 言語辞書と双方向逆引きを補完し、中・英・日・韓のどの言語へ切り替えても既存の接続エラーや警告文が完全に追従するよう修正しました。
+  - `src/lib/i18n.tsx` に診断メッセージの逆引きキャッシュと 4 言語複合パターン（トンネル利用不可詳細・権限修復・無効フォルダー隔離警告）を追加し、`src/lib/messages.ts` に不足していた `validate_provider` と `access.rs` の検証文言を追加しました。
+- **ドライブルート直下でのコマンド実行拒否に関するプロトコル案内と初回回避ガイドを強化**：ドライブ／`/` ルート直下での実行を拒否するサンドボックス境界は維持したまま、`GET /agent/v1/roots` にドライブルートとネットワークルートの一覧を追加し、403 エラー文言と 4 言語の接続手順でデスクトップや具体的サブフォルダーの取得・再試行を案内するとともに、ディスク全体モード時の「コマンド権限」カードに簡潔な注記を追加しました。
+  - `core/api.rs` の `GET /agent/v1/roots` に後方互換フィールド `exec_cwd_required_roots` と `network_roots` を追加し、`core/exec_runtime.rs` のドライブルート 403 メッセージで `/agent/v1/locations/desktop` と `/agent/v1/list` を案内、4 言語 `connectorBrief` と `src/pages/roots.tsx` を更新しました。
+
+### セキュリティ
+- **承認 PIN・ペアリングコード照合を直列化し、監査ログのフィールドと起動読み込みに上限を追加**（[#51](https://github.com/Aenvo/MuseLink/pull/51) · [@KammyAugust11](https://github.com/KammyAugust11)）：PIN および使い捨てペアリングコードの照合はロック確認→検証→失敗回数の更新までを一貫したロックで直列化し、並列リクエストで失敗回数の上限を超えて推測できなくなりました。監査エントリはリクエスト制御フィールド（パスとエンドポイントは 4,096 文字、短いフィールドは 256 文字、実行時メッセージは 8,192 文字）をディスク書き込みとメモリキャッシュ格納の前に切り詰め、起動時の履歴読み込みにもバイト上限を設けて巨大な値や旧ログによる履歴消失・メモリ膨張を防止します。
+  - `remote_approval.rs` に `verify_pin_if_configured` / `set_pin` / `clear_pin` を直列化する `pin_verify` mutex を追加し、`redeem_pairing_code` / `create_pairing_code` も一貫した `pending_pairing -> limits` ロック順で直列化（並列誤 PIN・並列ペアリングの回帰テスト付き）。`audit.rs` は `Audit::record` / `runtime_entry` / `runtime_event` を単一パスで `...[truncated N chars]` 付き切り詰めし、`history_tail` の起動時読み込みを 16 MiB 上限に制限（ユニットテスト付き）。
+
 ## [v0.6.1] - 2026-12-09
 
 ### 新機能
