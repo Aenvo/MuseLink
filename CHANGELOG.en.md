@@ -6,6 +6,10 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Fixed & Improved
+- **Remote approval console and request-handling fixes**: signing out now reports a failure when the session could not be removed instead of pretending to succeed; stopping and immediately restarting polling no longer leaves two loops running; the first load retries after a network failure; the alert sound reuses one `AudioContext`; very large directory listings use less memory; oversized relative paths are rejected.
+  - `remote_approval_api.rs` no longer treats `Host: [::1]:port` as HTTPS, and a failed sign-out returns `save_failed` without clearing the session cookie. `api.rs` selects list entries while enumerating (keeping memory proportional to the 5000-entry limit), drops finished windows from the unauthenticated rate-limit table, and sends `X-Content-Type-Options: nosniff` on raw read responses. `path_guard.rs` rejects relative paths longer than 32 KiB with `invalid path`.
+
 ## [v0.6.1] - 2026-12-09
 
 ### Added

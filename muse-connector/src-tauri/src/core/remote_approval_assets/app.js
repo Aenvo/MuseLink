@@ -782,11 +782,16 @@
     }
   }
 
+  // One shared AudioContext: browsers allow only a few per page, and creating
+  // one per beep leaks them when several approvals arrive together.
+  let beepContext = null;
   function playBeep() {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
-      const ctx = new Ctx();
+      if (!beepContext || beepContext.state === "closed") beepContext = new Ctx();
+      const ctx = beepContext;
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
@@ -794,11 +799,12 @@
       gain.gain.value = 0.08;
       osc.connect(gain);
       gain.connect(ctx.destination);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
       osc.start();
-      setTimeout(() => {
-        osc.stop();
-        ctx.close().catch(() => {});
-      }, 180);
+      osc.stop(ctx.currentTime + 0.18);
     } catch (_) {}
   }
 
@@ -1792,8 +1798,14 @@
   }
 
   // ---- Long-polling loop ----
+  // Each start gets its own generation number. A loop that was stopped while
+  // it was waiting (request or back-off) sees a newer generation when it wakes
+  // up and exits, so stop + start can never leave two loops polling at once.
+  let pollGeneration = 0;
+
   function stopPolling() {
     pollRunning = false;
+    pollGeneration += 1;
     if (pollController) {
       pollController.abort();
       pollController = null;
@@ -1803,15 +1815,20 @@
   async function startPolling() {
     if (pollRunning) return;
     pollRunning = true;
+    pollGeneration += 1;
+    const generation = pollGeneration;
+    const active = () => pollRunning && generation === pollGeneration;
     let backoff = 1000;
-    while (pollRunning) {
-      pollController = new AbortController();
+    while (active()) {
+      const controller = new AbortController();
+      pollController = controller;
       try {
         const resp = await fetch(`/approval/api/poll?since=${currentSeq}&wait_ms=20000`, {
           method: "GET",
           credentials: "same-origin",
-          signal: pollController.signal,
+          signal: controller.signal,
         });
+        if (!active()) return;
         if (resp.status === 401 || resp.status === 404) {
           stopPolling();
           applyState({ authenticated: false });
@@ -1820,11 +1837,12 @@
         }
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
+        if (!active()) return;
         backoff = 1000;
         setConnBadge("live");
         applyState(data);
       } catch (err) {
-        if (!pollRunning || (err && err.name === "AbortError")) return;
+        if (!active() || (err && err.name === "AbortError")) return;
         setConnBadge("retry");
         await new Promise((r) => setTimeout(r, backoff));
         backoff = Math.min(backoff * 2, 10000);
@@ -1832,11 +1850,25 @@
     }
   }
 
+  let bootstrapPrepared = false;
   async function bootstrap() {
-    $("pair-device-input").value = guessDeviceName();
-    applyStaticCopy();
+    if (!bootstrapPrepared) {
+      // Only once: a retry must not overwrite what the user typed meanwhile.
+      bootstrapPrepared = true;
+      $("pair-device-input").value = guessDeviceName();
+      applyStaticCopy();
+    }
+    let resp;
     try {
-      const resp = await fetch("/approval/api/state", { credentials: "same-origin" });
+      resp = await fetch("/approval/api/state", { credentials: "same-origin" });
+    } catch (_) {
+      // The first request failed (for example the tunnel was still coming
+      // up). Try again instead of leaving the page stuck until a reload.
+      setConnBadge("retry");
+      setTimeout(bootstrap, 3000);
+      return;
+    }
+    try {
       if (!resp.ok) {
         setConnBadge("offline");
         return;
@@ -1939,7 +1971,15 @@
     stopPolling();
     try {
       await apiPost("/approval/api/logout", {});
-    } catch (_) {}
+    } catch (err) {
+      // 401/404 mean the session is already gone. Anything else means the
+      // sign-out did not happen: say so and keep the session visible.
+      if (!err || (err.status !== 401 && err.status !== 404)) {
+        showToast(errorMessage(err && err.code));
+        startPolling();
+        return;
+      }
+    }
     applyState({ authenticated: false });
   });
 

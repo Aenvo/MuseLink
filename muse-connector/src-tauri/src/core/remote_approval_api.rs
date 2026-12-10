@@ -205,8 +205,16 @@ fn is_https_request(headers: &HeaderMap) -> bool {
         return true;
     }
     if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        let host_only = host.split(':').next().unwrap_or(host);
-        if !matches!(host_only, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
+        // A bracketed IPv6 literal contains colons itself: cut the port after
+        // the closing bracket instead of at the first colon.
+        let host_only = match host.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().unwrap_or(rest),
+            None => host.split(':').next().unwrap_or(host),
+        };
+        if !(host_only == "127.0.0.1"
+            || host_only == "::1"
+            || host_only.eq_ignore_ascii_case("localhost"))
+        {
             return true;
         }
     }
@@ -619,7 +627,23 @@ async fn api_logout(State(state): State<ApiState>, req: Request) -> Response {
         Err(resp) => return resp,
     };
     let remote = state.remote_approval().unwrap();
-    let _ = remote.revoke_device(&device.device_id);
+    // If the session cannot be removed from disk it is still valid. Report
+    // that instead of clearing the cookie and claiming the sign-out worked.
+    if remote.revoke_device(&device.device_id).is_err() {
+        record_audit(
+            &state,
+            "POST",
+            "/approval/api/logout",
+            true,
+            Some(format!("logout_failed {}", device.label)),
+            500,
+            Some(format!("remote_web:{}:{}", device.device_id, device.label)),
+        );
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "save_failed"}),
+        );
+    }
     remote.mark_device_offline(&device.device_id);
     record_audit(
         &state,
