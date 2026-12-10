@@ -129,21 +129,44 @@ fn refresh_inner(app: &AppHandle) {
         let (grant_count, has_full) = state.active_timed_grant_summary();
         if grant_count > 0 {
             tooltip.push('\n');
-            tooltip.push_str(if has_full {
-                language.text(
-                    "⚠ 高风险限时免审批进行中",
-                    "⚠ High-risk full auto-approve active",
-                    "⚠ 高リスク期限付き自動承認が有効",
-                    "⚠ 고위험 시간 제한 자동 승인 활성 중",
-                )
+            if grant_count == 1 {
+                tooltip.push_str(if has_full {
+                    language.text(
+                        "⚠ 高风险限时免审批进行中",
+                        "⚠ High-risk full auto-approve active",
+                        "⚠ 高リスク期限付き自動承認が有効",
+                        "⚠ 고위험 시간 제한 자동 승인 활성 중",
+                    )
+                } else {
+                    language.text(
+                        "沙箱内限时免审批进行中",
+                        "Sandbox timed auto-approve active",
+                        "サンドボックス期限付き自動承認が有効",
+                        "샌드박스 시간 제한 자동 승인 활성 중",
+                    )
+                });
             } else {
-                language.text(
-                    "沙箱内限时免审批进行中",
-                    "Sandbox timed auto-approve active",
-                    "サンドボックス期限付き自動承認が有効",
-                    "샌드박스 시간 제한 자동 승인 활성 중",
-                )
-            });
+                let line = if has_full {
+                    crate::profile::msgf_for(
+                        language,
+                        "⚠ 高风险限时免审批进行中（共 {} 个令牌）",
+                        "⚠ High-risk full auto-approve active ({} tokens)",
+                        "⚠ 高リスク期限付き自動承認が有効（計 {} トークン）",
+                        "⚠ 고위험 시간 제한 자동 승인 활성 중(총 {}개 토큰)",
+                        &[&grant_count],
+                    )
+                } else {
+                    crate::profile::msgf_for(
+                        language,
+                        "沙箱内限时免审批进行中（共 {} 个令牌）",
+                        "Sandbox timed auto-approve active ({} tokens)",
+                        "サンドボックス期限付き自動承認が有効（計 {} トークン）",
+                        "샌드박스 시간 제한 자동 승인 활성 중(총 {}개 토큰)",
+                        &[&grant_count],
+                    )
+                };
+                tooltip.push_str(&line);
+            }
         }
         if language == Language::Chinese {
             tooltip.push('\n');

@@ -141,6 +141,12 @@ export interface SessionGrantView {
   expires_at_ms: number;
   expired?: boolean;
 }
+export interface RunningJobView {
+  job_id: string;
+  command: string;
+  workspace_path: string;
+  started_at_ms: number;
+}
 export interface TimedGrantView {
   grant_id: string;
   token_id: string;
@@ -150,6 +156,15 @@ export interface TimedGrantView {
   created_at: string;
   expires_at_ms: number;
   granted_by: string;
+  running_jobs: number;
+  running_preview?: string | null;
+  running_job_items?: RunningJobView[];
+  active_sessions: number;
+}
+export interface RevokeTimedOutcome {
+  revoked_grants: number;
+  aborted_jobs: number;
+  cleared_sessions: number;
 }
 export interface RecentExecView {
   job_id: string;
