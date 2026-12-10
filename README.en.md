@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink — Remote &amp; Multi-Device Connector for Muse</h1>
 
 <p align="center">
-  MuseLink connects Muse safely to your own computers so it can read and write files and run controlled commands strictly within the scope you authorize. It runs on Windows, Linux, and macOS, supports multiple devices and per-Muse tokens, and lets you choose your exposure boundary: Tailnet-only Tailscale Serve or encrypted public HTTPS tunnels. Commands run inside each OS's native write-restricted sandbox, and high-risk actions require confirmation via the local desktop prompt by default or an optional out-of-band cross-device approval console with an independent PIN.
+  MuseLink connects Muse safely to your own Windows, Linux, and macOS computers so it can read and write files and run controlled commands strictly within the scope you authorize. It connects through Muse's official custom connector and never stores your Muse account, password, or login session, nor does it simulate logins or call unofficial APIs. It supports multiple devices, per-Muse tokens, Tailnet-only Serve or encrypted public HTTPS tunnels, native write-restricted command sandboxes, and out-of-band cross-device remote approval with an independent PIN.
 </p>
 
 <p align="center">
@@ -21,9 +21,22 @@
   <img alt="macOS Universal" src="https://img.shields.io/badge/macOS-Universal-181717?logo=apple&amp;logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&amp;logoColor=white">
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
+  <br>
+  <a href="https://github.com/Aenvo/MuseLink/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Aenvo/MuseLink/total"></a>
 </p>
 
 ![MuseLink overview showing connection status, the connection endpoint, and file activity](assets/readme/en/overview.png)
+
+## Security boundaries
+
+MuseLink is built around one idea: secure connection. It solves the problem of Muse not reaching your local computer, without putting your account at stake.
+
+- **Your account stays out of it**: MuseLink connects through Muse's official custom connector. It never stores your Muse account, password, or login session, never simulates logins, and never calls unofficial APIs.
+- **No middleman server**: It runs entirely on your own computer, with no author-operated relay or telemetry. Your file and command traffic travels only through the encrypted Tailscale or Cloudflare channel you choose, between your computer and Muse.
+- **Bounded permissions**: Each Muse gets its own dedicated token (only its hash is stored on disk), scoped to the folders you pick. Command execution is off by default; once enabled it runs in a write-restricted sandbox, high-risk actions need your confirmation, and timed auto-approve grants live only in memory and expire on their own.
+- **Open source, verifiable**: MIT-licensed — every boundary above can be checked against the source. See [Access and connection boundaries](#access-and-connection-boundaries) for engineering detail and the [FAQ](#faq) for common questions.
 
 ## Key highlights
 
@@ -85,7 +98,7 @@ No client app is needed on your phone or second computer—open the target host'
   </tr>
 </table>
 
-All screenshots above are captured from MuseLink `v0.6.0` using synthetic demo device names, folders, URLs, tokens, and activity stats—no real environment data is included.
+All screenshots above are captured from MuseLink `v0.6.0`–`v0.6.3` using synthetic demo device names, folders, URLs, tokens, and activity stats—no real environment data is included.
 
 ## Features
 
@@ -167,6 +180,10 @@ No. Connections work through Tailscale Funnel, Tailscale Serve, or a Cloudflare 
 ### Does MuseLink route traffic through third-party relay servers or collect my data?
 
 No. MuseLink is open-source under the MIT license and runs entirely on your own computer with no proprietary cloud relay or telemetry backend. Your files and commands travel only over the encrypted Tailscale or Cloudflare tunnel you configure between your computer and Muse.
+
+### Will using MuseLink affect my Muse account?
+
+MuseLink never touches your Muse account. It connects through Muse's official custom connector and stores only the hash of each dedicated access token you issue; it does not store account credentials, simulate logins, or call unofficial APIs. Account-level risk is not part of this chain. What you do need to look after is the local side: keep your tokens private, open public endpoints (Funnel / Cloudflare tunnel) only when needed, and prefer Tailnet-only Serve when you can (see [Security boundaries](#security-boundaries) and [Access and connection boundaries](#access-and-connection-boundaries)).
 
 ### How are tokens stored, and what if one leaks?
 
@@ -270,7 +287,7 @@ The app bundle is written to `muse-connector/src-tauri/target/release/bundle/mac
 
 ## Community
 
-This project links to and recognizes the [LINUX DO](https://linux.do/) community, where it is shared and discussed. Public bug reports, compatibility feedback, and feature suggestions are welcome through GitHub Issues.
+This project links to and recognizes the [LINUX DO](https://linux.do/) community, where it is shared and discussed. For usage questions, general discussion, and feature ideas, please visit [GitHub Discussions](https://github.com/Aenvo/MuseLink/discussions); for confirmed bugs and compatibility reports, please open a [GitHub Issue](https://github.com/Aenvo/MuseLink/issues).
 
 ## License and acknowledgments
 

@@ -5,11 +5,11 @@
 <h1 align="center">MuseLink — Muse용 원격 및 멀티 디바이스 커넥터</h1>
 
 <p align="center">
-  MuseLink는 Muse가 사용자의 컴퓨터에 안전하게 연결되어, 사용자가 승인한 범위 안에서만 파일을 읽고 쓰고 제어된 명령을 실행할 수 있게 해줍니다. Windows, Linux, macOS를 모두 지원하며 여러 기기를 동시에 연결하고 Muse별 독립 토큰을 발급할 수 있고, 노출 범위도 Tailnet 내부 전용 Tailscale Serve 또는 암호화된 공개 HTTPS 터널 중에서 선택할 수 있습니다. 명령은 각 OS 네이티브 쓰기 제한 샌드박스 안에서 실행되며, 고위험 작업은 기본적으로 로컬 승인 창에서 확인하고 필요 시 대역 외 격리 원격 승인 콘솔(독립 PIN 지원)도 켤 수 있습니다.
+  MuseLink는 Muse가 사용자의 Windows, Linux, macOS 컴퓨터에 안전하게 연결되어 승인한 범위 안에서만 파일을 읽고 쓰고 제어된 명령을 실행할 수 있게 해줍니다. Muse 공식 커스텀 커넥터를 통해 연결하며 Muse 계정, 비밀번호, 로그인 세션을 저장하지 않고 로그인을 모방하거나 비공식 API를 호출하지도 않습니다. 멀티 디바이스 연결, Muse별 독립 토큰, Tailnet 전용 Serve 또는 암호화 공개 HTTPS 터널, OS 네이티브 쓰기 제한 샌드박스, 대역 외 격리 원격 승인 콘솔(독립 PIN 지원)을 제공합니다.
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <strong>한국어</strong> ·
+  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> ·
   <a href="https://github.com/Aenvo/MuseLink/releases/latest">최신 버전 다운로드</a> ·
   <a href="#빠른-시작">빠른 시작</a> · <a href="#자주-묻는-질문">자주 묻는 질문</a> · <a href="#소스에서-빌드">소스에서 빌드</a> ·
   <a href="CHANGELOG.ko.md">변경 로그</a>
@@ -21,9 +21,22 @@
   <img alt="macOS Universal" src="https://img.shields.io/badge/macOS-Universal-181717?logo=apple&amp;logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&amp;logoColor=white">
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
+  <br>
+  <a href="https://github.com/Aenvo/MuseLink/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Aenvo/MuseLink/total"></a>
 </p>
 
 ![연결 상태, 연결 엔드포인트, 파일 활동을 보여주는 MuseLink 개요 화면](assets/readme/ko/overview.png)
+
+## 보안 경계
+
+MuseLink의 방향은 분명합니다. Muse가 로컬 컴퓨터에 닿지 못하는 문제를 해결하되, 사용자의 계정을 위험에 노출하지 않는 안전한 연결을 제공합니다.
+
+- **계정에 손대지 않음**: Muse 공식 커스텀 커넥터를 통해 연결합니다. Muse 계정, 비밀번호, 로그인 세션을 저장하지 않으며 로그인을 모방하거나 비공식 API를 호출하지 않습니다.
+- **중계 서버 없음**: 전적으로 사용자 컴퓨터에서 실행되며 제작자가 운영하는 클라우드 중계 서버나 텔레메트리가 없습니다. 파일과 명령 트래픽은 사용자가 선택한 Tailscale 또는 Cloudflare 암호화 경로를 통해서만 컴퓨터와 Muse 사이에서 오갑니다.
+- **명확한 권한 범위**: 각 Muse마다 독립 전용 토큰을 발급하며(디스크에는 해시만 저장) 선택한 폴더로 범위를 제한합니다. 명령 실행은 기본 비활성화이며 활성화 시 쓰기 제한 샌드박스에서 실행되고, 고위험 작업은 확인이 필요하며, 시간 제한 자동 승인도 메모리에만 존재하다가 만료 시 자동 해제됩니다.
+- **오픈소스로 검증 가능**: MIT 라이선스로 공개되어 위의 모든 경계를 소스 코드에서 직접 확인할 수 있습니다. 엔지니어링 세부 사항은 [권한 및 연결 경계](#권한-및-연결-경계), 자주 묻는 질문은 [자주 묻는 질문](#자주-묻는-질문)을 참고하세요.
 
 ## 주요 특징
 
@@ -85,7 +98,7 @@
   </tr>
 </table>
 
-위 스크린샷은 모두 MuseLink `v0.6.0` 화면에서 가상의 기기 이름, 폴더, 주소, 토큰, 활동 통계를 사용해 촬영했으며 실제 환경 정보는 포함되지 않았습니다.
+위 스크린샷은 모두 MuseLink `v0.6.0`–`v0.6.3` 화면에서 가상의 기기 이름, 폴더, 주소, 토큰, 활동 통계를 사용해 촬영했으며 실제 환경 정보는 포함되지 않았습니다.
 
 ## 주요 기능
 
@@ -167,6 +180,10 @@ Muse는 클라우드에서 실행되므로 로컬 파일이나 개발 환경에 
 ### 제3자 중계 서버를 거치거나 내 데이터를 수집하나요?
 
 아니요. MuseLink는 MIT 라이선스 오픈소스이며 전적으로 사용자 컴퓨터에서 실행됩니다. 자체 클라우드 중계나 원격 측정 백엔드가 없으며, 파일과 명령 트래픽은 사용자가 직접 선택한 Tailscale 또는 Cloudflare 암호화 경로를 통해서만 사용자 컴퓨터와 Muse 사이에서 오갑니다.
+
+### MuseLink를 사용하면 Muse 계정에 영향이 있나요?
+
+MuseLink는 사용자의 Muse 계정에 접근하지 않습니다. Muse 공식 커스텀 커넥터를 통해 연결하며 로컬에는 각 Muse용으로 발급한 전용 액세스 토큰의 해시만 저장합니다. 계정 정보나 비밀번호를 저장하지 않고 로그인을 모방하거나 비공식 API를 호출하지 않으므로 계정 차원의 위험은 이 경로에 포함되지 않습니다. 사용자가 관리해야 할 부분은 로컬 측입니다: 토큰이 유출되지 않도록 보관하고, 공개 엔드포인트(Funnel / Cloudflare 터널)는 필요할 때만 열며, 같은 Tailnet에서 연결할 수 있다면 Tailscale Serve를 우선 사용하세요(자세한 내용은 [보안 경계](#보안-경계) 및 [권한 및 연결 경계](#권한-및-연결-경계) 참고).
 
 ### 토큰은 어떻게 저장되며 유출되면 어떻게 대응하나요?
 
@@ -270,7 +287,7 @@ pnpm -C muse-connector tauri build --bundles app --config '{"bundle":{"createUpd
 
 ## 커뮤니티
 
-이 프로젝트는 공유 및 논의가 이루어지는 [LINUX DO](https://linux.do/) 커뮤니티와 연결되어 있습니다. 공개 버그 제보, 호환성 피드백, 기능 제안은 GitHub Issues를 통해 환영합니다.
+이 프로젝트는 공유 및 논의가 이루어지는 [LINUX DO](https://linux.do/) 커뮤니티와 연결되어 있습니다. 사용 문의, 일반 토론, 기능 아이디어는 [GitHub Discussions](https://github.com/Aenvo/MuseLink/discussions)를 이용해 주시고, 확인된 버그 제보와 호환성 피드백은 [GitHub Issues](https://github.com/Aenvo/MuseLink/issues)로 남겨 주세요.
 
 ## 라이선스 및 감사
 

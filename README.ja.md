@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink — Muse 向けリモート・マルチデバイスコネクタ</h1>
 
 <p align="center">
-  MuseLink は、Muse を自分のコンピューターへ安全に接続し、許可した範囲内でのファイル読み書きと制御されたコマンド実行を可能にします。Windows・Linux・macOS に対応し、複数台のデバイス接続や Muse ごとの独立トークン発行に対応、公開範囲も Tailnet 内限定の Tailscale Serve または暗号化 HTTPS トンネルから選べます。コマンドは各 OS ネイティブの書き込み制限付きサンドボックス内で実行され、高リスク操作は既定でローカル承認ダイアログ、さらに必要に応じて帯域外分離のクロスデバイス リモート承認コンソール（独立 PIN 対応）で確認します。
+  MuseLink は、Muse を自分の Windows・Linux・macOS コンピューターへ安全に接続し、許可した範囲内でのファイル読み書きと制御されたコマンド実行を可能にします。Muse 公式のカスタムコネクタ経由で接続するため、Muse アカウント・パスワード・ログインセッションを保存せず、ログインの模倣や非公式 API の呼び出しも一切行いません。複数デバイス接続、Muse ごとの独立トークン、Tailnet 内限定の Serve または暗号化 HTTPS トンネル、OS ネイティブの書き込み制限付きサンドボックス、帯域外分離のクロスデバイス リモート承認（独立 PIN 対応）を備えています。
 </p>
 
 <p align="center">
@@ -21,9 +21,22 @@
   <img alt="macOS Universal" src="https://img.shields.io/badge/macOS-Universal-181717?logo=apple&amp;logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&amp;logoColor=white">
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
+  <br>
+  <a href="https://github.com/Aenvo/MuseLink/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Aenvo/MuseLink/total"></a>
 </p>
 
 ![MuseLink の概要ページ。接続状態、接続エンドポイント、ファイルアクティビティを表示](assets/readme/ja/overview.png)
+
+## セキュリティ境界
+
+MuseLink の立ち位置は「安全な接続」です。Muse がローカル PC に届かない課題を、アカウントの安全性を犠牲にせず解決します。
+
+- **アカウントに触れない**：Muse 公式のカスタムコネクタ経由で接続します。Muse アカウント・パスワード・ログインセッションは保存せず、ログイン模倣や非公式 API の呼び出しも一切行いません。
+- **中継サーバーなし**：すべて自分のコンピューター上で動作し、作者が運営する中継サーバーやテレメトリはありません。ファイルとコマンドの通信は、自分で選んだ Tailscale または Cloudflare の暗号化経路のみを通って PC と Muse の間を往復します。
+- **権限は常に有界**：Muse ごとに独立した専用トークンを発行し（ディスクにはハッシュのみ保存）、許可フォルダーの範囲を限定します。コマンド実行は既定でオフ、有効時も書き込み制限付きサンドボックス内で実行され、高リスク操作には確認が必要で、期限付き自動承認もメモリ限定で期限到達時に自動失効します。
+- **オープンソースで検証可能**：MIT ライセンスのため、上記の境界はすべてソースコードで確認できます。技術的な詳細は [権限と接続の境界](#権限と接続の境界)、よくある疑問は [よくある質問](#よくある質問) をご覧ください。
 
 ## 主な特長
 
@@ -85,7 +98,7 @@
   </tr>
 </table>
 
-上記のスクリーンショットはすべて MuseLink `v0.6.0` の画面イメージです。デバイス名・フォルダー・URL・トークン・統計はいずれも仮想デモデータであり、実環境のデータは一切含みません。
+上記のスクリーンショットはすべて MuseLink `v0.6.0`–`v0.6.3` の画面イメージです。デバイス名・フォルダー・URL・トークン・統計はいずれも仮想デモデータであり、実環境のデータは一切含みません。
 
 ## 主な機能
 
@@ -167,6 +180,10 @@ Muse はクラウド上で動作するため、手元のコンピューターの
 ### 第三者の中継サーバーを経由したり、データが収集されたりしますか？
 
 いいえ。MuseLink は MIT ライセンスのオープンソースであり、完全に自分のコンピューター上で動作します。独自の中継クラウドやテレメトリサーバーは持たず、ファイルとコマンドの通信は自分で選んだ Tailscale または Cloudflare の暗号化経路のみを通ります。
+
+### MuseLink を使うと Muse アカウントに影響はありますか？
+
+MuseLink はあなたの Muse アカウントに一切触れません。Muse 公式のカスタムコネクタ経由で接続し、ローカルに保存するのは各 Muse 向けに発行した専用アクセストークンのハッシュのみです。アカウント情報やパスワードの保存、ログイン模倣、非公式 API の呼び出しは行わないため、アカウント起因のリスクはこの経路に含まれません。管理が必要なのはローカル側です：トークンを外部に漏らさないこと、公開エンドポイント（Funnel / Cloudflare トンネル）は必要なときだけ開くこと、Tailnet 内で完結できる場合は Tailscale Serve を優先することをおすすめします（詳細は [セキュリティ境界](#セキュリティ境界) と [権限と接続の境界](#権限と接続の境界) を参照）。
 
 ### トークンはどう保存されますか？漏洩した場合はどう対処できますか？
 
@@ -270,7 +287,7 @@ pnpm -C muse-connector tauri build --bundles app --config '{"bundle":{"createUpd
 
 ## コミュニティ
 
-本プロジェクトは [LINUX DO](https://linux.do/) コミュニティと連携・紹介されています。公開可能な不具合報告、互換性フィードバック、機能提案は GitHub Issues から歓迎しています。
+本プロジェクトは [LINUX DO](https://linux.do/) コミュニティと連携・紹介されています。使い方の質問・交流・機能アイデアは [GitHub Discussions](https://github.com/Aenvo/MuseLink/discussions) へ、確認済みの不具合や互換性フィードバックは [GitHub Issues](https://github.com/Aenvo/MuseLink/issues) からお寄せください。
 
 ## ライセンスと謝辞
 

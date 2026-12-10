@@ -5,7 +5,7 @@
 <h1 align="center">MuseLink</h1>
 
 <p align="center">
-  MuseLink 让 Muse 能安全地连上你自己的电脑，在你授权的范围内读写文件、运行受控命令。它同时支持 Windows、Linux 与 macOS，可以接入多台设备、给每个 Muse 签发独立令牌，并按暴露面选择入口：只在 Tailnet 内网开放的 Tailscale Serve，或公网可达的加密 HTTPS 隧道。命令执行跑在三端各自的写受限沙箱里，高风险操作默认经本机弹窗确认，也可按需开启带外隔离的跨设备远程审批台（独立 PIN）。
+  MuseLink 让 Muse 能安全地连上你自己的 Windows、Linux 与 macOS 电脑，在你授权的范围内读写文件、运行受控命令。它通过 Muse 官方自定义连接器接入，不保存你的 Muse 账号、密码或登录会话，也不模拟登录或调用非官方接口。支持多设备与多 Muse 独立令牌、Tailnet 内网（Serve）或加密公网隧道、写受限沙箱，以及带外隔离的跨设备远程审批（独立 PIN）。
 </p>
 
 <p align="center">
@@ -21,9 +21,22 @@
   <img alt="macOS Universal" src="https://img.shields.io/badge/macOS-Universal-181717?logo=apple&amp;logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&amp;logoColor=white">
   <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
+  <br>
+  <a href="https://github.com/Aenvo/MuseLink/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/Aenvo/MuseLink"></a>
+  <a href="https://github.com/Aenvo/MuseLink/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Aenvo/MuseLink/total"></a>
 </p>
 
 ![MuseLink 概览页，显示连接状态、连接入口和文件访问趋势](assets/readme/zh-cn/overview.png)
+
+## 安全边界
+
+MuseLink 的定位是安全连接：解决 Muse 碰不到本地电脑的问题，但不以你的账号安全为代价。
+
+- **不碰账号**：通过 Muse 官方自定义连接器接入；不保存你的 Muse 账号、密码或登录会话，不模拟登录，也不调用非官方接口。
+- **没有中间服务器**：完全运行在你自己的电脑上，没有作者运营的云端中转或遥测；你的文件与命令流量只经你选择的 Tailscale 或 Cloudflare 加密通道，在你的电脑与 Muse 之间传输。
+- **权限有界**：每个 Muse 独立专用令牌（磁盘只存哈希），按文件夹限定范围；命令执行默认关闭，开启后跑在写受限沙箱里，高风险操作需经你确认，限时免审批只存内存、到期自动失效。
+- **开源可查**：MIT 协议，上述边界都可以对照源码核实。工程细节见[权限与连接边界](#权限与连接边界)，常见疑问见[常见问题](#常见问题)。
 
 ## 核心亮点
 
@@ -85,7 +98,7 @@
   </tr>
 </table>
 
-以上全部截图均来自 MuseLink `v0.6.0` 界面，所用设备名、目录、地址、令牌与访问统计均为虚拟演示数据，不含任何真实环境信息。
+以上全部截图均来自 MuseLink `v0.6.0`–`v0.6.3` 界面，所用设备名、目录、地址、令牌与访问统计均为虚拟演示数据，不含任何真实环境信息。
 
 ## 功能概览
 
@@ -167,6 +180,10 @@ Muse 运行在云端，本身碰不到你本地的文件和开发环境。MuseLi
 ### 会经过第三方中转服务器或收集我的数据吗？
 
 不会。MuseLink 采用 MIT 协议开源，完全运行在你自己的电脑上，没有自建云端中转或遥测服务；你的文件与命令流量仅经你自主选择的 Tailscale 或 Cloudflare 加密通道在你的电脑与 Muse 之间传输。
+
+### 使用 MuseLink 会影响我的 Muse 账号吗？
+
+MuseLink 不接触你的 Muse 账号。它通过 Muse 官方自定义连接器接入，本地只保存你为每个 Muse 签发的专用访问令牌哈希；不保存账号密码、不模拟登录、不调用非官方接口。账号层面的风险不在这条链路上。需要你自己管好的是本地这一侧：令牌不要外泄；公网入口（Funnel / Cloudflare 隧道）只在需要时开启；能用 Tailnet 内网（Serve）时优先用 Serve（详见 [安全边界](#安全边界) 与 [权限与连接边界](#权限与连接边界)）。
 
 ### 令牌是怎么保存的？泄露了怎么办？
 
@@ -270,7 +287,7 @@ pnpm -C muse-connector tauri build --bundles app --config '{"bundle":{"createUpd
 
 ## 社区
 
-本项目链接认可 [LINUX DO](https://linux.do/) 社区，并在社区分享与交流。欢迎通过 GitHub Issues 提交可公开的问题、兼容性反馈和功能建议。
+本项目链接认可 [LINUX DO](https://linux.do/) 社区，并在社区分享与交流。使用提问、交流讨论与功能想法欢迎前往 [GitHub Discussions](https://github.com/Aenvo/MuseLink/discussions)，已确认的程序缺陷与兼容性问题请通过 [GitHub Issues](https://github.com/Aenvo/MuseLink/issues) 提交。
 
 ## 许可证与致谢
 

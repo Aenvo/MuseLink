@@ -13,6 +13,7 @@ Security updates are provided for the latest released version.
 
 ## 安全架构摘要 / Security Architecture Summary
 
+- **官方自定义连接器接入，零账号接触 / Official custom connector, zero Muse account credentials**: 经 Muse 官方 Custom Connector 接入，不保存 Muse 账号、密码或登录会话，不模拟登录，也不调用非官方接口。
 - **按暴露面可选零公网暴露 / Exposure-aware endpoints**: 支持仅 Tailnet 内网可达的 Tailscale Serve，以及需令牌鉴权的 Tailscale Funnel / Cloudflare 命名隧道。
 - **文件句柄与敏感路径防护 / OS-handle & sensitive-path protection**: 读写均经打开后的 OS 内核句柄复核，默认屏蔽私钥、凭证目录、浏览器凭据库及 `remote-approval.json`。
 - **三平台原生写受限命令沙箱 / Cross-platform write-restricted command sandboxes**: 命令执行默认关闭；开启后在 Windows（`WRITE_RESTRICTED` 受限令牌 + 工作区派生 SID + `.git` 守卫句柄）、Linux（优先 `bubblewrap`，不可用时回退内核原生 Landlock LSM ≥ 5.13）与 macOS（内置 Seatbelt / `sandbox-exec`）写受限沙箱中运行，锁定 `.git/hooks` 并剥离敏感环境变量；任一平台沙箱不可用时严格 fail-closed 拒绝执行，绝不静默降级无沙箱。
