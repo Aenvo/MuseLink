@@ -48,8 +48,8 @@
       <sub>크로스 디바이스 설정 · 라우팅, PIN 및 승인 기기</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/ko/timed-grant-dialog.png"><img src="assets/readme/ko/timed-grant-dialog.png" alt="단계별 시간 제한 자동 승인 확인 모달. 샌드박스 전용/전체 허용 전환, 시간 프리셋 및 구조화된 위험 안내 표시"></a><br>
-      <sub>시간 제한 자동 승인 · 단계별 위험 확인 및 메모리 전용</sub>
+      <a href="assets/readme/ko/timed-grant-dialog.png"><img src="assets/readme/ko/timed-grant-dialog.png" alt="단계별 시간 제한 자동 승인 확인 모달. 여러 Muse 토큰 다중 선택, 샌드박스 자동/전체 허용 전환, 일수 지정 및 구조화된 위험 안내 표시"></a><br>
+      <sub>시간 제한 자동 승인 · 다중 Muse 선택 및 단계별 위험 확인</sub>
     </td>
   </tr>
   <tr>

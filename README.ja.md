@@ -48,8 +48,8 @@
       <sub>クロスデバイス設定 · 通知先・PIN・登録済み端末</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/ja/timed-grant-dialog.png"><img src="assets/readme/ja/timed-grant-dialog.png" alt="段階別・期限付き自動承認の確認ダイアログ。サンドボックス内／完全許可の切替、期限プリセット、構造化リスク説明を表示"></a><br>
-      <sub>期限付き自動承認 · 段階別リスク確認とメモリ限定適用</sub>
+      <a href="assets/readme/ja/timed-grant-dialog.png"><img src="assets/readme/ja/timed-grant-dialog.png" alt="段階別・期限付き自動承認の確認ダイアログ。複数 Muse トークンの一括選択、サンドボックス自動／完全許可の切替、日数指定、構造化リスク説明を表示"></a><br>
+      <sub>期限付き自動承認 · 複数 Muse 選択と段階別リスク確認</sub>
     </td>
   </tr>
   <tr>

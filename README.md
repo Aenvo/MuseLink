@@ -48,8 +48,8 @@
       <sub>跨设备设置 · 路由策略、PIN 锁与审批设备</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/zh-cn/timed-grant-dialog.png"><img src="assets/readme/zh-cn/timed-grant-dialog.png" alt="分档限时免审批确认弹窗，展示沙箱内免审批与完全放行档位、限时选项与结构化风险提示"></a><br>
-      <sub>限时免审批 · 分档风险确认与仅内存生效</sub>
+      <a href="assets/readme/zh-cn/timed-grant-dialog.png"><img src="assets/readme/zh-cn/timed-grant-dialog.png" alt="分档限时免审批确认弹窗，展示多 Muse 令牌并发勾选、沙箱内免审批与完全放行档位、自定义天数与结构化风险提示"></a><br>
+      <sub>限时免审批 · 多 Muse 勾选与分档风控</sub>
     </td>
   </tr>
   <tr>

@@ -48,8 +48,8 @@ The setup guide in the lower-right corner walks you through granting file access
       <sub>Cross-device setup · Routing, PIN &amp; paired devices</sub>
     </td>
     <td width="33%" align="center">
-      <a href="assets/readme/en/timed-grant-dialog.png"><img src="assets/readme/en/timed-grant-dialog.png" alt="Tiered timed auto-approve confirmation modal showing Sandbox Only vs. Full tiers, duration presets, and structured risk breakdown"></a><br>
-      <sub>Timed auto-approve · Tiered risk confirmation</sub>
+      <a href="assets/readme/en/timed-grant-dialog.png"><img src="assets/readme/en/timed-grant-dialog.png" alt="Tiered timed auto-approve confirmation modal showing multi-Muse token selection, Sandbox Auto vs. Full Access tiers, custom days, and structured risk breakdown"></a><br>
+      <sub>Timed auto-approve · Multi-Muse &amp; tiered risk</sub>
     </td>
   </tr>
   <tr>
