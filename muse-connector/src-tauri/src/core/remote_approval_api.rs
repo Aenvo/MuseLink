@@ -200,21 +200,33 @@ fn is_https_request(headers: &HeaderMap) -> bool {
     if headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
+        .and_then(|p| p.split(',').next())
+        .map(str::trim)
         .is_some_and(|p| p.eq_ignore_ascii_case("https"))
     {
         return true;
     }
     if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        // A bracketed IPv6 literal contains colons itself: cut the port after
-        // the closing bracket instead of at the first colon.
-        let host_only = match host.strip_prefix('[') {
-            Some(rest) => rest.split(']').next().unwrap_or(rest),
-            None => host.split(':').next().unwrap_or(host),
+        let host = host.trim();
+        // A bracketed IPv6 literal contains colons itself: require a matching
+        // closing bracket followed only by an optional `:port`.
+        let valid_port = |suffix: &str| {
+            suffix.is_empty()
+                || suffix
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         };
-        if !(host_only == "127.0.0.1"
-            || host_only == "::1"
-            || host_only.eq_ignore_ascii_case("localhost"))
-        {
+        let is_loopback = if let Some(rest) = host.strip_prefix('[') {
+            rest.split_once(']')
+                .is_some_and(|(addr, tail)| addr == "::1" && valid_port(tail))
+        } else {
+            let (addr, tail) = match host.find(':') {
+                Some(idx) => (&host[..idx], &host[idx..]),
+                None => (host, ""),
+            };
+            (addr == "127.0.0.1" || addr.eq_ignore_ascii_case("localhost")) && valid_port(tail)
+        };
+        if !is_loopback {
             return true;
         }
     }
@@ -1054,5 +1066,63 @@ async fn api_disable_token(
             )
         }
         Err(msg) => json_response(StatusCode::NOT_FOUND, json!({"error": msg})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers_with(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, val) in pairs {
+            map.insert(
+                header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(val).unwrap(),
+            );
+        }
+        map
+    }
+
+    #[test]
+    fn is_https_request_distinguishes_loopback_from_remote_and_malformed_hosts() {
+        for loopback in [
+            "127.0.0.1",
+            "127.0.0.1:18790",
+            "localhost",
+            "LOCALHOST:18790",
+            "[::1]",
+            "[::1]:18790",
+        ] {
+            assert!(
+                !is_https_request(&headers_with(&[("host", loopback)])),
+                "expected loopback host {loopback:?} to allow non-Secure cookie"
+            );
+        }
+
+        for remote_or_malformed in [
+            "[::1]evil.com",
+            "[::1]:abc",
+            "[::1]:",
+            "[::1",
+            "localhost:abc",
+            "127.0.0.1.evil.com",
+            "example.ts.net",
+            "example.ts.net:443",
+        ] {
+            assert!(
+                is_https_request(&headers_with(&[("host", remote_or_malformed)])),
+                "expected host {remote_or_malformed:?} to require Secure cookie"
+            );
+        }
+
+        assert!(is_https_request(&headers_with(&[
+            ("host", "127.0.0.1:18790"),
+            ("x-forwarded-proto", "https"),
+        ])));
+        assert!(is_https_request(&headers_with(&[
+            ("host", "[::1]:18790"),
+            ("x-forwarded-proto", "https, http"),
+        ])));
     }
 }

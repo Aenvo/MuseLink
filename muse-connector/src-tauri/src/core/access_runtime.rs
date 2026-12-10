@@ -133,6 +133,7 @@ pub(crate) struct AccessRuntime {
     identity_rate: Mutex<IdentityRateLimiter>,
     migrated_legacy_secret: Mutex<Option<String>>,
     pending_secrets: Mutex<HashMap<String, String>>,
+    load_warnings: Mutex<Vec<String>>,
     index: Arc<SearchIndex>,
     scoped_indexes: Mutex<VecDeque<(PathBuf, Arc<SearchIndex>)>>,
     scoped_cache: PathBuf,
@@ -153,12 +154,24 @@ impl AccessRuntime {
     }
 
     pub(crate) fn attach_runtime_logs(&self, logs: Arc<super::audit::Audit>) {
+        if let Ok(warnings) = self.load_warnings.lock() {
+            for warning in warnings.iter() {
+                logs.runtime_entry("warning", warning);
+            }
+        }
         #[cfg(windows)]
         if let Some(everything) = &self.everything {
             everything.attach_runtime_logs(logs);
         }
         #[cfg(not(windows))]
         let _ = logs;
+    }
+
+    pub(crate) fn load_warnings_snapshot(&self) -> Vec<String> {
+        self.load_warnings
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
     }
 
     #[cfg(all(test, windows))]
@@ -261,9 +274,15 @@ impl AccessRuntime {
                 production_search_excluded(sensitive.user_home.as_deref()),
             )
         };
+        let mut load_warnings = Vec::new();
         let (policy, preserve_legacy_read_only, error) = match Self::load_settings(&settings_path) {
             Ok(mut settings) => {
-                for root in settings.policy.roots.values_mut() {
+                for root in settings
+                    .policy
+                    .roots
+                    .values_mut()
+                    .chain(settings.policy.network_roots.values_mut())
+                {
                     let normalized = super::config::normalize_host_home_prefix(root.clone());
                     *root = if super::access::is_network_path(&normalized) {
                         super::access::normalize_network_root(&normalized)
@@ -273,13 +292,25 @@ impl AccessRuntime {
                 }
                 match settings
                     .policy
-                    .validate_loaded(&protected, development_home.as_deref())
+                    .sanitize_loaded(&protected, development_home.as_deref())
                 {
-                    Ok(()) => (
-                        Some(settings.policy),
-                        settings.preserve_legacy_read_only,
-                        None,
-                    ),
+                    Ok(removed) => {
+                        for issue in removed {
+                            let display_path = clean_display_path(&issue.path);
+                            load_warnings.push(crate::profile::msgf(
+                                "已跳过失效或无效的授权目录 {}（{}）：{}；其余授权继续生效，请在「文件权限」页修复保存",
+                                "Skipped stale or invalid authorized folder {} ({}): {}; remaining permissions stay active — repair and save on the File Access page",
+                                "無効または利用できない許可フォルダー {}（{}）をスキップしました: {}。残りの権限は引き続き有効です。「ファイル権限」ページで修復して保存してください",
+                                "만료되었거나 올바르지 않은 승인 폴더 {}({})을(를) 건너뛰었습니다: {}. 나머지 권한은 계속 유지되며 '파일 권한' 페이지에서 복구 후 저장하세요",
+                                &[&issue.alias, &display_path, &issue.reason],
+                            ));
+                        }
+                        (
+                            Some(settings.policy),
+                            settings.preserve_legacy_read_only,
+                            None,
+                        )
+                    }
                     Err(error) => (
                         None,
                         false,
@@ -329,6 +360,7 @@ impl AccessRuntime {
                 identity_rate: Mutex::new(IdentityRateLimiter::default()),
                 migrated_legacy_secret: Mutex::new(migrated_legacy_secret),
                 pending_secrets: Mutex::new(HashMap::new()),
+                load_warnings: Mutex::new(load_warnings),
                 index: Arc::new(SearchIndex::new(cache_path)),
                 scoped_indexes: Mutex::new(VecDeque::new()),
                 scoped_cache: profile.home.join("search-indexes"),
@@ -935,7 +967,11 @@ impl AccessRuntime {
 
     fn resolve_scoped_subdir(&self, base: &Path, sub: &str, op: Operation) -> Option<PathBuf> {
         let candidate = base.join(sub.replace('/', std::path::MAIN_SEPARATOR_STR));
-        reject_reparse_ancestors(&candidate).ok()?;
+        if super::access::is_network_path(base) {
+            super::access::reject_network_target_reparse(base, &candidate).ok()?;
+        } else {
+            reject_reparse_ancestors(&candidate).ok()?;
+        }
         let canonical_base = super::access::canonicalize_direct(base)?;
         let canonical = super::access::canonicalize_direct(&candidate)?;
         if !canonical.is_dir() || !inside(&canonical, &canonical_base) {
@@ -1024,11 +1060,40 @@ impl AccessRuntime {
     pub(crate) fn is_network_root_alias(&self, alias: &str) -> bool {
         let (root_alias, _) = agent_tokens::split_root_scope(alias);
         let active = self.active.read().unwrap();
-        active
-            .policy
-            .as_ref()
-            .and_then(|p| p.roots.get(root_alias))
-            .is_some_and(|path| super::access::is_network_path(path))
+        active.policy.as_ref().is_some_and(|p| {
+            p.roots
+                .get(root_alias)
+                .or_else(|| p.network_roots.get(root_alias))
+                .is_some_and(|path| super::access::is_network_path(path))
+        })
+    }
+
+    /// Return `(exec_cwd_required_roots, network_roots)` visible to `principal` so
+    /// `/agent/v1/roots` can inform clients which aliases are drive/system roots
+    /// (requiring a non-empty project subfolder in `cwd` for `exec`) and which are
+    /// SMB/UNC network roots (file access only, no `exec`).
+    pub(crate) fn agent_root_hints_for(
+        &self,
+        principal: &AgentPrincipal,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut combined = BTreeMap::new();
+        for op in [Operation::Search, Operation::Read, Operation::Write] {
+            if let Some(roots) = self.agent_roots_for(principal, op) {
+                for (alias, path) in roots {
+                    combined.entry(alias).or_insert(path);
+                }
+            }
+        }
+        let mut drive_roots = Vec::new();
+        let mut network_roots = Vec::new();
+        for (alias, path) in combined {
+            if super::access::is_network_path(&path) {
+                network_roots.push(alias);
+            } else if super::access::is_drive_root(&path) {
+                drive_roots.push(alias);
+            }
+        }
+        (drive_roots, network_roots)
     }
 
     pub(crate) fn resolve_agent_target(
@@ -1074,6 +1139,9 @@ impl AccessRuntime {
     ) -> Result<super::path_guard::Resolved, &'static str> {
         if !principal.allows_operation(op) {
             return Err(ERR_NOT_AUTHORIZED);
+        }
+        if relative.len() > super::path_guard::MAX_RELATIVE_PATH_BYTES {
+            return Err(super::path_guard::ERR_INVALID);
         }
         let Some(entries) = principal.scope_entries() else {
             return self.resolve_agent_file(op, alias, relative);
@@ -1235,8 +1303,12 @@ impl AccessRuntime {
                 continue;
             }
             let path = entry.path();
-            if reject_reparse_ancestors(&path).is_err() || !self.agent_listing_entry_allowed(&path)
-            {
+            let reparse_ok = if super::access::is_network_path(base) {
+                super::access::reject_network_target_reparse(base, &path).is_ok()
+            } else {
+                reject_reparse_ancestors(&path).is_ok()
+            };
+            if !reparse_ok || !self.agent_listing_entry_allowed(&path) {
                 continue;
             }
             let child_rel = if norm_parent.is_empty() {
@@ -1440,20 +1512,18 @@ impl AccessRuntime {
         policy: &AccessPolicy,
         saved: Option<&AccessPolicy>,
     ) -> Result<(), String> {
-        let saved_roots = saved.map(|p| &p.roots);
-        policy.validate_with_saved(
-            &self.protected,
-            self.development_home.as_deref(),
-            saved_roots,
-        )?;
+        policy.validate_with_saved(&self.protected, self.development_home.as_deref(), saved)?;
         let mut seen_ids = std::collections::BTreeSet::new();
         let mut seen_network_paths = std::collections::BTreeSet::new();
-        for path in policy.roots.values() {
+        for path in policy.roots.values().chain(policy.network_roots.values()) {
             if super::access::is_network_path(path) {
-                let preserved = saved_roots.is_some_and(|prev| {
-                    prev.values().any(|existing| {
-                        super::access::is_network_path(existing) && same_path(path, existing)
-                    })
+                let preserved = saved.is_some_and(|prev| {
+                    prev.roots
+                        .values()
+                        .chain(prev.network_roots.values())
+                        .any(|existing| {
+                            super::access::is_network_path(existing) && same_path(path, existing)
+                        })
                 });
                 let key = if preserved {
                     clean_display_path(path).to_lowercase()
@@ -1501,6 +1571,17 @@ impl AccessRuntime {
                 if !policy.permits_folder(alias, Operation::Write) {
                     continue;
                 }
+                let canonical =
+                    super::path_guard::canonical_non_strict(path).unwrap_or_else(|_| path.clone());
+                if protected_path(path, &self.write_protected)
+                    || protected_path(&canonical, &self.write_protected)
+                {
+                    return Err(super::access::ERR_PROTECTED.into());
+                }
+            }
+        }
+        if policy.write == GrantScope::AllLocal {
+            for path in policy.network_roots.values() {
                 let canonical =
                     super::path_guard::canonical_non_strict(path).unwrap_or_else(|_| path.clone());
                 if protected_path(path, &self.write_protected)
@@ -1583,6 +1664,9 @@ impl AccessRuntime {
         access.preserve_legacy_read_only = preserve_legacy_read_only;
         access.blocked = false;
         drop(access);
+        if let Ok(mut warnings) = self.load_warnings.lock() {
+            warnings.clear();
+        }
         reconcile();
         drop(_requests);
         if search_changed {
@@ -1645,12 +1729,12 @@ impl AccessRuntime {
                     &|_, _| false,
                 );
                 match &result {
-                    Ok(response) => self.record_index_result(response),
+                    Ok((response, _)) => self.record_index_result(response),
                     Err(_) => *self.index_phase.write().unwrap() = IndexPhase::Unavailable,
                 }
                 result
             };
-            if !result.is_ok_and(|response| response.scanning) {
+            if !result.is_ok_and(|(response, _)| response.scanning) {
                 return;
             }
             if std::time::Instant::now() >= deadline {
@@ -2148,7 +2232,7 @@ impl AccessRuntime {
                         .ok()
                         .is_some_and(|path| path.exists())
             };
-            let result = self.run_index_search(
+            let search_outcome = self.run_index_search(
                 &index,
                 &roots,
                 &authorized_roots,
@@ -2168,7 +2252,8 @@ impl AccessRuntime {
             if cancel.load(Ordering::Acquire) {
                 return Err(AgentSearchError::Search(SearchError::Cancelled));
             }
-            let result = result.map_err(AgentSearchError::Search)?;
+            let (result, pending_scan_indexes) =
+                search_outcome.map_err(AgentSearchError::Search)?;
             if full_global_scope
                 && request.root.is_none()
                 && request.cursor.is_none()
@@ -2176,24 +2261,34 @@ impl AccessRuntime {
             {
                 self.record_index_result(&result);
             }
-            if result.backend == "built_in"
-                && result.scanning
-                && let Some(worker) = index.claim_pending_scan(&cancel)
-            {
-                drop(_requests);
-                let lifecycle = self.index_lifecycle.clone();
-                tokio::task::spawn_blocking(move || {
-                    loop {
-                        {
-                            let lifecycle = lifecycle.lock().unwrap();
-                            if lifecycle.stopped || !index.advance_pending_scan(&worker, &cancel) {
-                                break;
-                            }
-                        }
-                        // Leave the index lock available to queries while the scan progresses.
-                        std::thread::sleep(Duration::from_millis(15));
+            if result.scanning && !pending_scan_indexes.is_empty() {
+                let mut workers = Vec::new();
+                for scan_index in pending_scan_indexes {
+                    if let Some(worker) = scan_index.claim_pending_scan(&cancel) {
+                        workers.push((scan_index, worker));
                     }
-                });
+                }
+                if !workers.is_empty() {
+                    drop(_requests);
+                    for (scan_index, worker) in workers {
+                        let lifecycle = self.index_lifecycle.clone();
+                        let cancel = cancel.clone();
+                        tokio::task::spawn_blocking(move || {
+                            loop {
+                                {
+                                    let lifecycle = lifecycle.lock().unwrap();
+                                    if lifecycle.stopped
+                                        || !scan_index.advance_pending_scan(&worker, &cancel)
+                                    {
+                                        break;
+                                    }
+                                }
+                                // Leave the index lock available to queries while the scan progresses.
+                                std::thread::sleep(Duration::from_millis(15));
+                            }
+                        });
+                    }
+                }
             }
             Ok(result)
         })
@@ -2228,52 +2323,115 @@ impl AccessRuntime {
         excluded
     }
 
-    fn run_index_search(
+    fn run_local_search(
         &self,
-        index: &SearchIndex,
-        roots: &BTreeMap<String, PathBuf>,
-        _authorized_roots: &[PathBuf],
+        index: &Arc<SearchIndex>,
+        local_roots: &BTreeMap<String, PathBuf>,
+        authorized_roots: &[PathBuf],
         request: &SearchRequest,
         cancel: &AtomicBool,
         allows: &impl Fn(&str, &str) -> bool,
-    ) -> Result<SearchResponse, SearchError> {
-        let excluded = self.search_exclusions_for(roots);
+    ) -> Result<(SearchResponse, Option<Arc<SearchIndex>>), SearchError> {
+        let excluded = self.search_exclusions_for(local_roots);
         #[cfg(windows)]
-        if let Some(engine) = &self.everything
-            && !roots.values().any(|p| super::access::is_network_path(p))
-        {
-            let local_authorized: Vec<PathBuf> = _authorized_roots
+        if let Some(engine) = &self.everything {
+            let local_authorized: Vec<PathBuf> = authorized_roots
                 .iter()
                 .filter(|p| !super::access::is_network_path(p))
                 .cloned()
                 .collect();
             if let Some(response) = index.search_everything(
                 engine,
-                roots,
+                local_roots,
                 &local_authorized,
                 &excluded,
                 request,
                 cancel,
                 allows,
             )? {
-                return Ok(response);
+                return Ok((response, None));
             }
         }
         #[cfg(target_os = "macos")]
         if let Some(engine) = &self.spotlight
             && let Some(response) = index.search_spotlight(
                 engine,
-                roots,
-                _authorized_roots,
+                local_roots,
+                authorized_roots,
                 &excluded,
                 request,
                 cancel,
                 allows,
             )?
         {
-            return Ok(response);
+            return Ok((response, None));
         }
-        index.search(roots, &excluded, request, cancel, allows)
+        let response = index.search(local_roots, &excluded, request, cancel, allows)?;
+        let pending = (response.backend == "built_in" && response.scanning).then(|| index.clone());
+        Ok((response, pending))
+    }
+
+    fn run_index_search(
+        &self,
+        index: &Arc<SearchIndex>,
+        roots: &BTreeMap<String, PathBuf>,
+        authorized_roots: &[PathBuf],
+        request: &SearchRequest,
+        cancel: &AtomicBool,
+        allows: &impl Fn(&str, &str) -> bool,
+    ) -> Result<(SearchResponse, Vec<Arc<SearchIndex>>), SearchError> {
+        let (network_roots, local_roots): (BTreeMap<_, _>, BTreeMap<_, _>) = roots
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .partition(|(_, p)| super::access::is_network_path(p));
+
+        if network_roots.is_empty() {
+            let (response, pending) = self.run_local_search(
+                index,
+                &local_roots,
+                authorized_roots,
+                request,
+                cancel,
+                allows,
+            )?;
+            return Ok((response, pending.into_iter().collect()));
+        }
+
+        if !local_roots.is_empty() && request.cursor.is_none() {
+            // Always run network roots in their own scoped index so they never starve
+            // behind a full-disk built-in scan (and local drives stay on Everything
+            // whenever available).
+            let (local_response, pending_local) = self.run_local_search(
+                index,
+                &local_roots,
+                authorized_roots,
+                request,
+                cancel,
+                allows,
+            )?;
+            let net_index = self.scoped_index(&network_roots, Some("__network_roots__"));
+            let net_excluded = self.search_exclusions_for(&network_roots);
+            let net_response =
+                net_index.search(&network_roots, &net_excluded, request, cancel, allows)?;
+            let mut pending = Vec::new();
+            if let Some(local_idx) = pending_local {
+                pending.push(local_idx);
+            }
+            if net_response.scanning {
+                pending.push(net_index);
+            }
+            let limit = request.limit.unwrap_or(30).clamp(1, 100);
+            let merged = merge_mixed_search_responses(local_response, net_response, limit);
+            return Ok((merged, pending));
+        }
+
+        let excluded = self.search_exclusions_for(roots);
+        let response = index.search(roots, &excluded, request, cancel, allows)?;
+        let pending = (response.backend == "built_in" && response.scanning)
+            .then(|| index.clone())
+            .into_iter()
+            .collect();
+        Ok((response, pending))
     }
 }
 
@@ -2643,8 +2801,50 @@ fn same_path(a: &Path, b: &Path) -> bool {
         .is_some_and(|a| super::path_guard::canonical_non_strict(b).is_ok_and(|b| a == b))
 }
 
+fn merge_mixed_search_responses(
+    local: SearchResponse,
+    network: SearchResponse,
+    limit: usize,
+) -> SearchResponse {
+    let mut hits = local.hits;
+    hits.extend(network.hits);
+    hits.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| a.root.cmp(&b.root))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let truncated = hits.len() > limit;
+    hits.truncate(limit);
+
+    let mut scopes = local.scopes;
+    scopes.extend(network.scopes);
+    scopes.sort_by(|a, b| a.root.cmp(&b.root));
+
+    let scanning = local.scanning || network.scanning;
+    let complete = local.complete
+        && network.complete
+        && !truncated
+        && local.next_cursor.is_none()
+        && network.next_cursor.is_none();
+    let retry_after_ms = match (local.retry_after_ms, network.retry_after_ms) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    SearchResponse {
+        hits,
+        complete,
+        scanning,
+        next_cursor: None,
+        backend: local.backend,
+        scopes,
+        retry_after_ms,
+    }
+}
+
 fn inside(path: &Path, root: &Path) -> bool {
-    super::path_guard::canonical_non_strict(root).is_ok_and(|root| path.starts_with(root))
+    super::path_guard::canonical_non_strict(root)
+        .is_ok_and(|canon_root| super::access::within(path, &canon_root))
 }
 
 #[cfg(test)]
@@ -3408,6 +3608,7 @@ mod tests {
         let policy = AccessPolicy {
             mode: ScopeMode::Folders,
             roots: BTreeMap::from([("workspace".into(), work.clone())]),
+            network_roots: BTreeMap::new(),
             search: GrantScope::Folders,
             read: GrantScope::Folders,
             write: GrantScope::Folders,
@@ -3541,6 +3742,7 @@ mod tests {
                     ("local".into(), local_dir.clone()),
                     ("orders".into(), offline_unc),
                 ]),
+                network_roots: BTreeMap::new(),
                 folder_grants: None,
                 disks: None,
                 search: GrantScope::Folders,
@@ -3665,6 +3867,313 @@ mod tests {
                 "command execution is not supported on network folders"
             ))
         ));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn full_mode_with_offline_network_root_allows_disk_exec_and_reports_root_hints() {
+        let base = std::env::temp_dir().join(format!("muse-full-unc-rt-{}", token::generate()));
+        let home = base.join("profile");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let offline_unc = PathBuf::from(r"\\192.0.2.1\offline-share\Orders");
+        let settings = AccessSettings {
+            version: VERSION,
+            policy: AccessPolicy {
+                mode: ScopeMode::Full,
+                roots: BTreeMap::new(),
+                network_roots: BTreeMap::from([("orders".into(), offline_unc)]),
+                folder_grants: None,
+                disks: None,
+                search: GrantScope::AllLocal,
+                read: GrantScope::AllLocal,
+                write: GrantScope::AllLocal,
+            },
+            preserve_legacy_read_only: false,
+        };
+        std::fs::write(
+            home.join("file-access.json"),
+            serde_json::to_vec_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: home.clone(),
+        };
+        let (runtime, open_error) = AccessRuntime::open(&profile);
+        assert!(
+            open_error.is_none(),
+            "unexpected open error: {open_error:?}"
+        );
+        assert!(runtime.is_network_root_alias("orders"));
+
+        let issued = runtime
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "full+smb".into(),
+                    scopes: super::agent_tokens::AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: true,
+                        exec: true,
+                    },
+                    roots: None,
+                },
+                true,
+                |_| {},
+            )
+            .unwrap();
+        let principal = runtime
+            .authenticate_agent(Some(&format!("Bearer {}", issued.secret)))
+            .unwrap();
+        let (drive_roots, network_roots) = runtime.agent_root_hints_for(&principal);
+        assert!(
+            !drive_roots.is_empty(),
+            "expected at least one local drive root"
+        );
+        assert_eq!(network_roots, vec!["orders".to_owned()]);
+
+        // Executing directly on a drive root returns the actionable subfolder guidance.
+        let exec = crate::core::exec_runtime::ExecRuntime::new(&home, true, runtime.clone());
+        let first_drive = drive_roots[0].clone();
+        let guard = runtime.legacy_requests.read().unwrap();
+        let drive_submit = exec.submit(
+            &principal,
+            crate::core::exec_policy::ExecRequest {
+                root: first_drive,
+                cwd: None,
+                mode: crate::core::exec_policy::ExecMode::Direct,
+                program: Some("git".into()),
+                args: vec!["status".into()],
+                command: None,
+                timeout_sec: None,
+                wait_ms: Some(0),
+                unsandboxed: false,
+                reason: None,
+            },
+            guard,
+            "127.0.0.1",
+        );
+        assert!(matches!(
+            drive_submit,
+            Err(crate::core::exec_runtime::ExecSubmitError::Forbidden(msg))
+                if msg.contains("GET /agent/v1/locations/desktop")
+        ));
+
+        // Executing on the attached network root is rejected with Forbidden.
+        let guard = runtime.legacy_requests.read().unwrap();
+        let net_submit = exec.submit(
+            &principal,
+            crate::core::exec_policy::ExecRequest {
+                root: "orders".into(),
+                cwd: None,
+                mode: crate::core::exec_policy::ExecMode::Direct,
+                program: Some("git".into()),
+                args: vec!["status".into()],
+                command: None,
+                timeout_sec: None,
+                wait_ms: Some(0),
+                unsandboxed: false,
+                reason: None,
+            },
+            guard,
+            "127.0.0.1",
+        );
+        assert!(matches!(
+            net_submit,
+            Err(crate::core::exec_runtime::ExecSubmitError::Forbidden(
+                "command execution is not supported on network folders"
+            ))
+        ));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn open_isolates_stale_root_with_warning_instead_of_blocking_startup() {
+        let base = std::env::temp_dir().join(format!("muse-stale-rt-{}", token::generate()));
+        let home = base.join("profile");
+        let valid_dir = base.join("valid-work");
+        let missing_dir = base.join("deleted-work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&valid_dir).unwrap();
+        std::fs::write(valid_dir.join("ok.txt"), b"ok").unwrap();
+
+        let settings = AccessSettings {
+            version: VERSION,
+            policy: AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: BTreeMap::from([
+                    ("valid".into(), valid_dir.clone()),
+                    ("deleted".into(), missing_dir),
+                ]),
+                network_roots: BTreeMap::new(),
+                folder_grants: None,
+                disks: None,
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+            },
+            preserve_legacy_read_only: false,
+        };
+        std::fs::write(
+            home.join("file-access.json"),
+            serde_json::to_vec_pretty(&settings).unwrap(),
+        )
+        .unwrap();
+
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: home.clone(),
+        };
+        let (runtime, open_error) = AccessRuntime::open(&profile);
+        assert!(
+            open_error.is_none(),
+            "stale root must not block startup: {open_error:?}"
+        );
+        assert_eq!(runtime.load_warnings_snapshot().len(), 1);
+        assert!(
+            runtime
+                .resolve_agent_file(Operation::Read, "valid", "ok.txt")
+                .is_ok()
+        );
+        assert!(
+            runtime
+                .resolve_agent_file(Operation::Read, "deleted", "ok.txt")
+                .is_err()
+        );
+
+        // Saving a clean policy clears load warnings.
+        let clean = runtime.policy().unwrap();
+        runtime.save(clean, false).unwrap();
+        assert!(runtime.load_warnings_snapshot().is_empty());
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn merge_mixed_search_responses_ranks_truncates_and_preserves_scanning_state() {
+        use super::super::search::{FileKind, SearchHit, SearchScope};
+
+        let local = SearchResponse {
+            hits: vec![
+                SearchHit {
+                    root: "drive-c".into(),
+                    path: "a.docx".into(),
+                    kind: FileKind::File,
+                    size: 10,
+                    modified_ms: Some(100),
+                },
+                SearchHit {
+                    root: "drive-d".into(),
+                    path: "b.docx".into(),
+                    kind: FileKind::File,
+                    size: 20,
+                    modified_ms: Some(300),
+                },
+            ],
+            complete: true,
+            scanning: false,
+            next_cursor: None,
+            backend: "everything",
+            scopes: vec![SearchScope {
+                root: "drive-c".into(),
+                state: "ready",
+            }],
+            retry_after_ms: None,
+        };
+        let network = SearchResponse {
+            hits: vec![SearchHit {
+                root: "orders".into(),
+                path: "order.docx".into(),
+                kind: FileKind::File,
+                size: 30,
+                modified_ms: Some(250),
+            }],
+            complete: false,
+            scanning: true,
+            next_cursor: None,
+            backend: "built_in",
+            scopes: vec![SearchScope {
+                root: "orders".into(),
+                state: "scanning",
+            }],
+            retry_after_ms: Some(1200),
+        };
+        let merged = merge_mixed_search_responses(local, network, 2);
+        assert_eq!(merged.backend, "everything");
+        assert_eq!(merged.hits.len(), 2);
+        assert_eq!(merged.hits[0].path, "b.docx");
+        assert_eq!(merged.hits[1].path, "order.docx");
+        assert!(merged.scanning);
+        assert!(!merged.complete);
+        assert_eq!(merged.retry_after_ms, Some(1200));
+        assert_eq!(merged.scopes.len(), 2);
+    }
+
+    #[test]
+    fn resolve_agent_file_for_rejects_oversized_relative_path_for_scoped_token() {
+        let base =
+            std::env::temp_dir().join(format!("muse-link-oversized-rel-{}", token::generate()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root_dir = base.join("root");
+        let sub_dir = root_dir.join("sub");
+        let home = base.join("home");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        let profile = RuntimeProfile {
+            kind: crate::profile::ProfileKind::Production,
+            onboarding_qa: false,
+            home: home.clone(),
+        };
+        let (runtime, open_error) = AccessRuntime::open(&profile);
+        assert!(open_error.is_none());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: BTreeMap::from([("work".into(), root_dir.clone())]),
+            network_roots: BTreeMap::new(),
+            folder_grants: None,
+            disks: None,
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Off,
+        };
+        runtime.save(policy, false).unwrap();
+
+        let created = runtime
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "scoped".into(),
+                    scopes: super::agent_tokens::AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: false,
+                        exec: false,
+                    },
+                    roots: Some(std::collections::BTreeSet::from(["work/sub".into()])),
+                },
+                false,
+                |_| {},
+            )
+            .unwrap();
+        let principal = runtime.principal_by_id(&created.token.id).unwrap();
+
+        let oversized = format!(
+            "sub/{}",
+            "a".repeat(super::super::path_guard::MAX_RELATIVE_PATH_BYTES + 1)
+        );
+        assert_eq!(
+            runtime
+                .resolve_agent_file_for(&principal, Operation::Read, "work", &oversized)
+                .err(),
+            Some(super::super::path_guard::ERR_INVALID)
+        );
 
         let _ = std::fs::remove_dir_all(base);
     }

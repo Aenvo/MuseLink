@@ -67,6 +67,10 @@ const MAX_METADATA_REQUEST_BYTES: usize = 32 * 1024;
 /// Number of client addresses the unauthenticated rate limiter remembers
 /// before it drops the entries whose window has already ended.
 const RATE_TABLE_SOFT_LIMIT: usize = 1024;
+/// Hard ceiling on tracked client addresses within a single active window:
+/// once reached even after pruning expired entries, reject unknown callers
+/// fail-closed rather than growing memory unboundedly under IP-spray traffic.
+const RATE_TABLE_HARD_LIMIT: usize = 16_384;
 
 // ---------- 路径集合 ----------
 
@@ -602,6 +606,9 @@ fn allow_unauth(state: &ApiState, ip: &str) -> bool {
     if map.len() >= RATE_TABLE_SOFT_LIMIT && !map.contains_key(ip) {
         let window = opts.rate_window_secs;
         map.retain(|_, (began, _)| now.duration_since(*began).as_secs() < window);
+        if map.len() >= RATE_TABLE_HARD_LIMIT {
+            return false;
+        }
     }
     map.insert(ip.to_string(), (start, count));
     count <= opts.rate_limit
@@ -1366,6 +1373,7 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 .into_keys()
                 .collect::<Vec<_>>()
         };
+        let (exec_cwd_required_roots, network_roots) = access.agent_root_hints_for(principal);
         Some(json!({
             "exec": exec.as_ref().is_some_and(|e| e.available_for(principal)),
             "logs": true,
@@ -1375,6 +1383,8 @@ async fn agent_roots(State(state): State<ApiState>, request: Request) -> Respons
                 "read": aliases(Operation::Read),
                 "write": aliases(Operation::Write),
             },
+            "exec_cwd_required_roots": exec_cwd_required_roots,
+            "network_roots": network_roots,
         }))
     })
     .await
@@ -4352,6 +4362,26 @@ mod tests {
             call(&e.app, "POST", "/agent/v1/write", Some(&agent_token), &body).await;
         assert_eq!(code, 400);
         assert_eq!(response["error"], "invalid path");
+    }
+
+    #[test]
+    fn unauth_rate_table_prunes_expired_and_enforces_hard_cap() {
+        let e = setup(false, default_opts());
+        {
+            let mut map = e.state.inner.rate.lock().unwrap();
+            let active = Instant::now();
+            for i in 0..RATE_TABLE_HARD_LIMIT {
+                map.insert(format!("198.51.100.{i}"), (active, 1));
+            }
+        }
+        assert!(
+            !allow_unauth(&e.state, "203.0.113.99"),
+            "unknown caller must be fail-closed once hard cap is saturated"
+        );
+        assert_eq!(
+            e.state.inner.rate.lock().unwrap().len(),
+            RATE_TABLE_HARD_LIMIT
+        );
     }
 
     #[tokio::test]

@@ -471,6 +471,7 @@ impl RemoteApprovalRuntime {
             salt_bytes,
             digest,
         };
+        let _attempt = self.pin_verify.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.store.write().unwrap();
         save_store(&self.store_path, Some(&loaded), &store.devices)
             .map_err(|_| crate::profile::msg("无法保存独立审批 PIN，原配置仍有效", "Could not save the separate approval PIN; the original configuration is still valid", "独立承認 PIN を保存できませんでした。元の設定は引き続き有効です", "독립 승인 PIN을 저장하지 못했습니다. 기존 구성은 계속 유효합니다"))?;
@@ -482,11 +483,13 @@ impl RemoteApprovalRuntime {
             limits.pin_locked_until = None;
             limits.pin_locked_until_ms = None;
         }
+        drop(_attempt);
         self.emit_change();
         Ok(())
     }
 
     pub(crate) fn clear_pin(&self) -> Result<(), String> {
+        let _attempt = self.pin_verify.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.store.write().unwrap();
         if store.pin.is_none() {
             return Ok(());
@@ -501,6 +504,7 @@ impl RemoteApprovalRuntime {
             limits.pin_locked_until = None;
             limits.pin_locked_until_ms = None;
         }
+        drop(_attempt);
         self.emit_change();
         Ok(())
     }
@@ -599,15 +603,18 @@ impl RemoteApprovalRuntime {
         let now = Instant::now();
         let expires_at = now + PAIRING_TTL;
         let expires_at_ms = epoch_ms_after(PAIRING_TTL);
-        *self.pending_pairing.lock().unwrap() = Some(PendingPairing {
-            code_hash,
-            label: label.clone(),
-            created_at: now_iso(),
-            expires_at,
-            expires_at_ms,
-        });
         {
+            // Lock `pending_pairing` before `limits` consistently everywhere so
+            // creating a new code and redeeming/failing an old one never race.
+            let mut guard = self.pending_pairing.lock().unwrap();
             let mut limits = self.limits.lock().unwrap();
+            *guard = Some(PendingPairing {
+                code_hash,
+                label: label.clone(),
+                created_at: now_iso(),
+                expires_at,
+                expires_at_ms,
+            });
             limits.pairing_failures = 0;
             limits.pairing_locked_until = None;
         }
@@ -650,9 +657,16 @@ impl RemoteApprovalRuntime {
         if !self.is_enabled() {
             return Err(PairError::Disabled);
         }
-        let now = Instant::now();
-        {
+        let normalized = normalize_pairing_code(raw_code);
+        let candidate_hash: [u8; 32] = Sha256::digest(normalized.as_bytes()).into();
+
+        // Serialize lockout check, code verification, consumption, and failure
+        // recording under `pending_pairing -> limits` so parallel pairing
+        // guesses cannot slip past `PAIRING_FAIL_LIMIT` or race with lockout.
+        let local_note = {
+            let mut guard = self.pending_pairing.lock().unwrap();
             let mut limits = self.limits.lock().unwrap();
+            let now = Instant::now();
             if let Some(until) = limits.pairing_locked_until
                 && until > now
             {
@@ -666,24 +680,28 @@ impl RemoteApprovalRuntime {
                 limits.pairing_locked_until = None;
                 limits.pairing_failures = 0;
             }
-        }
-        let normalized = normalize_pairing_code(raw_code);
-        let candidate_hash: [u8; 32] = Sha256::digest(normalized.as_bytes()).into();
-
-        let local_note = {
-            let mut guard = self.pending_pairing.lock().unwrap();
             if guard.as_ref().is_some_and(|p| p.expires_at <= now) {
                 *guard = None;
             }
-            let Some(pending) = guard.as_ref() else {
-                drop(guard);
-                return Err(self.record_pairing_failure(now));
-            };
-            if pending.code_hash.ct_eq(&candidate_hash).unwrap_u8() != 1 {
-                drop(guard);
-                return Err(self.record_pairing_failure(now));
+            let matched = guard
+                .as_ref()
+                .is_some_and(|pending| pending.code_hash.ct_eq(&candidate_hash).unwrap_u8() == 1);
+            if !matched {
+                limits.pairing_failures = limits.pairing_failures.saturating_add(1);
+                if limits.pairing_failures >= PAIRING_FAIL_LIMIT {
+                    limits.pairing_locked_until = Some(now + PAIRING_LOCKOUT);
+                    // 连续失败立即销毁当前配对码，要求在 B 机重新生成
+                    *guard = None;
+                    drop(limits);
+                    drop(guard);
+                    self.emit_change();
+                    return Err(PairError::Locked(PAIRING_LOCKOUT.as_secs()));
+                }
+                return Err(PairError::InvalidCode);
             }
             let consumed = guard.take().unwrap();
+            limits.pairing_failures = 0;
+            limits.pairing_locked_until = None;
             consumed.label
         };
 
@@ -732,11 +750,6 @@ impl RemoteApprovalRuntime {
             store.devices = next;
         }
         protect_secret(&session_secret);
-        {
-            let mut limits = self.limits.lock().unwrap();
-            limits.pairing_failures = 0;
-            limits.pairing_locked_until = None;
-        }
         self.emit_change();
         let csrf_token = derive_csrf_token(&session_secret);
         Ok((
@@ -747,21 +760,6 @@ impl RemoteApprovalRuntime {
             },
             session_secret,
         ))
-    }
-
-    fn record_pairing_failure(&self, now: Instant) -> PairError {
-        let mut limits = self.limits.lock().unwrap();
-        limits.pairing_failures = limits.pairing_failures.saturating_add(1);
-        if limits.pairing_failures >= PAIRING_FAIL_LIMIT {
-            limits.pairing_locked_until = Some(now + PAIRING_LOCKOUT);
-            drop(limits);
-            // 连续失败立即销毁当前配对码，要求在 B 机重新生成
-            *self.pending_pairing.lock().unwrap() = None;
-            self.emit_change();
-            PairError::Locked(PAIRING_LOCKOUT.as_secs())
-        } else {
-            PairError::InvalidCode
-        }
     }
 
     /// 校验审批会话 Cookie（常数时间，拒绝任何非 `mas_` 令牌）。
@@ -1396,6 +1394,44 @@ mod tests {
         assert!(results.iter().all(|(_, r)| r.is_err()));
         assert!(rt.snapshot().pin_locked_until_ms.is_some());
         drop(results);
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn parallel_pairing_guesses_cannot_exceed_the_failure_limit() {
+        let home = temp_home();
+        let (rt, _) = RemoteApprovalRuntime::open(&home, true, RemoteApprovalMode::RemotePreferred);
+        let issued = rt.create_pairing_code("race-test").unwrap();
+
+        // Fire PAIRING_FAIL_LIMIT wrong guesses concurrently followed by the
+        // real code: once the failure limit is reached the pending code must
+        // already be destroyed and locked before any later attempt checks it.
+        let wrong_count = PAIRING_FAIL_LIMIT as usize;
+        let barrier = Arc::new(std::sync::Barrier::new(wrong_count));
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let handles: Vec<_> = (0..wrong_count)
+            .map(|i| {
+                let rt = Arc::clone(&rt);
+                let barrier = Arc::clone(&barrier);
+                let results = Arc::clone(&results);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let guess = format!("WRNG-{i:04}");
+                    let res = rt.redeem_pairing_code(&guess, Some("Attacker"), None, |_| {});
+                    results.lock().unwrap().push(res.is_err());
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(results.lock().unwrap().iter().all(|&is_err| is_err));
+        assert!(rt.snapshot().pending_pairing.is_none());
+        assert!(matches!(
+            rt.redeem_pairing_code(&issued.code, Some("LateValid"), None, |_| {}),
+            Err(PairError::Locked(_))
+        ));
 
         let _ = std::fs::remove_dir_all(home);
     }

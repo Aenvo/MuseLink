@@ -104,6 +104,11 @@ export default function Roots({
                   <p className="text-caption text-muted-foreground">
                     {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 Shell。命令默认运行在写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
                   </p>
+                  {snapshot.file_access?.mode === "full" && execEnabled ? (
+                    <p className="text-caption text-muted-foreground">
+                      {t("整机磁盘授权下，命令沙箱仅在具体子文件夹内运行，不可直接以盘符根目录作为工作目录。")}
+                    </p>
+                  ) : null}
                   {!snapshot.agent_enabled ? (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <span className="text-caption text-status-warning">

@@ -62,21 +62,40 @@ impl AgentLogKind {
     }
 }
 
-fn history_tail(mut file: std::fs::File) -> io::Result<Vec<u8>> {
+const MAX_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
+
+fn history_tail(file: std::fs::File) -> io::Result<Vec<u8>> {
+    history_tail_bounded(file, MAX_HISTORY_BYTES)
+}
+
+fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<Vec<u8>> {
     const CHUNK: u64 = 16 * 1024;
+    // Cap startup history reads so an existing or crafted log file containing
+    // tens of megabytes without newlines cannot inflate startup memory.
     let mut position = file.metadata()?.len();
     let mut chunks = Vec::new();
     let mut breaks = 0;
-    while position > 0 && breaks <= LOG_CACHE_LIMIT {
-        let length = position.min(CHUNK);
+    let mut read_bytes = 0u64;
+    while position > 0 && breaks <= LOG_CACHE_LIMIT && read_bytes < max_bytes {
+        let length = position.min(CHUNK).min(max_bytes - read_bytes);
         position -= length;
         let mut bytes = vec![0; length as usize];
         file.seek(SeekFrom::Start(position))?;
         file.read_exact(&mut bytes)?;
         breaks += bytes.iter().filter(|&&b| b == b'\n').count();
+        read_bytes += length;
         chunks.push(bytes);
     }
+    let hit_byte_cap = position > 0 && breaks <= LOG_CACHE_LIMIT;
     let mut bytes: Vec<_> = chunks.into_iter().rev().flatten().collect();
+    if hit_byte_cap {
+        // Drop the incomplete leading fragment if we stopped mid-line at the byte cap.
+        if let Some(first_nl) = bytes.iter().position(|&b| b == b'\n') {
+            bytes.drain(..=first_nl);
+        } else {
+            bytes.clear();
+        }
+    }
     // A trailing newline closes the last record and does not add a record.
     let end = bytes.len() - usize::from(bytes.last() == Some(&b'\n'));
     if let Some((start, _)) = bytes[..end]
@@ -91,15 +110,19 @@ fn history_tail(mut file: std::fs::File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Truncates an over-long log field, keeping a visible marker with the number
-/// of dropped characters so a clamped value is never mistaken for the original.
+/// Truncates an over-long log field in a single UTF-8 pass, keeping a visible
+/// marker with the number of dropped characters so a clamped value is never
+/// mistaken for the original.
 fn clamp_field(value: &str, max_chars: usize) -> std::borrow::Cow<'_, str> {
-    if value.chars().count() <= max_chars {
+    let mut iter = value.char_indices();
+    let Some((cut_byte, _)) = iter.nth(max_chars) else {
         return std::borrow::Cow::Borrowed(value);
-    }
-    let kept: String = value.chars().take(max_chars).collect();
-    let dropped = value.chars().count() - max_chars;
-    std::borrow::Cow::Owned(format!("{kept}...[truncated {dropped} chars]"))
+    };
+    let dropped = 1 + iter.count();
+    std::borrow::Cow::Owned(format!(
+        "{}...[truncated {dropped} chars]",
+        &value[..cut_byte]
+    ))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -229,9 +252,9 @@ impl Audit {
         let mut owned = entry.clone();
         fn clamp(slot: &mut Option<String>, max: usize) {
             if let Some(value) = slot.as_deref()
-                && value.chars().count() > max
+                && let std::borrow::Cow::Owned(clamped) = clamp_field(value, max)
             {
-                *slot = Some(clamp_field(value, max).into_owned());
+                *slot = Some(clamped);
             }
         }
         clamp(&mut owned.path, MAX_AUDIT_PATH_CHARS);
@@ -241,11 +264,15 @@ impl Audit {
         clamp(&mut owned.actor, MAX_AUDIT_SHORT_FIELD_CHARS);
         clamp(&mut owned.token_id, MAX_AUDIT_SHORT_FIELD_CHARS);
         clamp(&mut owned.error, MAX_AUDIT_SHORT_FIELD_CHARS);
-        if owned.client.chars().count() > MAX_AUDIT_SHORT_FIELD_CHARS {
-            owned.client = clamp_field(&owned.client, MAX_AUDIT_SHORT_FIELD_CHARS).into_owned();
+        if let std::borrow::Cow::Owned(clamped) =
+            clamp_field(&owned.client, MAX_AUDIT_SHORT_FIELD_CHARS)
+        {
+            owned.client = clamped;
         }
-        if owned.method.chars().count() > MAX_AUDIT_SHORT_FIELD_CHARS {
-            owned.method = clamp_field(&owned.method, MAX_AUDIT_SHORT_FIELD_CHARS).into_owned();
+        if let std::borrow::Cow::Owned(clamped) =
+            clamp_field(&owned.method, MAX_AUDIT_SHORT_FIELD_CHARS)
+        {
+            owned.method = clamped;
         }
         self.append(serde_json::to_string(&owned).unwrap_or_default());
     }
@@ -1279,5 +1306,31 @@ mod tests {
             on_disk.len()
         );
         assert!(on_disk.contains("...[truncated "));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn history_tail_caps_oversized_single_line_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "muse-audit-tail-cap-{}",
+            crate::core::token::generate()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audit.log");
+        // Write a 256 KiB single-line prefix followed by a normal JSON line,
+        // and verify `history_tail_bounded` stops at the cap and drops the
+        // partial leading fragment while keeping the complete trailing line.
+        let mut payload = vec![b'x'; 256 * 1024];
+        payload.extend_from_slice(b"\n{\"ts\":\"2026-12-10T00:00:00Z\",\"msg\":\"tail-ok\"}\n");
+        std::fs::write(&path, payload).unwrap();
+
+        let file = std::fs::File::open(&path).unwrap();
+        let bytes = history_tail_bounded(file, 64 * 1024).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("tail-ok"));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
