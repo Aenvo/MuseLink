@@ -15,6 +15,9 @@ pub(crate) const MAX_AGENT_LOGS_BYTES: usize = 32 * 1024;
 const MAX_DIAGNOSTIC_PATH_CHARS: usize = 240;
 const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 320;
 pub(crate) const MAX_AUDIT_ERROR_CHARS: usize = 160;
+const MAX_AUDIT_PATH_CHARS: usize = 4096;
+const MAX_AUDIT_SHORT_FIELD_CHARS: usize = 256;
+const MAX_RUNTIME_MESSAGE_CHARS: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,7 +91,18 @@ fn history_tail(mut file: std::fs::File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[derive(Debug, Serialize)]
+/// Truncates an over-long log field, keeping a visible marker with the number
+/// of dropped characters so a clamped value is never mistaken for the original.
+fn clamp_field(value: &str, max_chars: usize) -> std::borrow::Cow<'_, str> {
+    if value.chars().count() <= max_chars {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let kept: String = value.chars().take(max_chars).collect();
+    let dropped = value.chars().count() - max_chars;
+    std::borrow::Cow::Owned(format!("{kept}...[truncated {dropped} chars]"))
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AuditEntry {
     pub ts: String,
     pub client: String,
@@ -208,14 +222,41 @@ impl Audit {
         )
     }
     pub fn record(&self, entry: &AuditEntry) {
-        self.append(serde_json::to_string(entry).unwrap_or_default());
+        // Clamp request-controlled text before it reaches disk or the
+        // in-memory cache: an unbounded `path`/`endpoint` (megabytes are
+        // accepted in a request body) would otherwise rotate the whole log
+        // history away and inflate the cache.
+        let mut owned = entry.clone();
+        fn clamp(slot: &mut Option<String>, max: usize) {
+            if let Some(value) = slot.as_deref()
+                && value.chars().count() > max
+            {
+                *slot = Some(clamp_field(value, max).into_owned());
+            }
+        }
+        clamp(&mut owned.path, MAX_AUDIT_PATH_CHARS);
+        clamp(&mut owned.endpoint, MAX_AUDIT_PATH_CHARS);
+        clamp(&mut owned.root, MAX_AUDIT_SHORT_FIELD_CHARS);
+        clamp(&mut owned.token_name, MAX_AUDIT_SHORT_FIELD_CHARS);
+        clamp(&mut owned.actor, MAX_AUDIT_SHORT_FIELD_CHARS);
+        clamp(&mut owned.token_id, MAX_AUDIT_SHORT_FIELD_CHARS);
+        clamp(&mut owned.error, MAX_AUDIT_SHORT_FIELD_CHARS);
+        if owned.client.chars().count() > MAX_AUDIT_SHORT_FIELD_CHARS {
+            owned.client = clamp_field(&owned.client, MAX_AUDIT_SHORT_FIELD_CHARS).into_owned();
+        }
+        if owned.method.chars().count() > MAX_AUDIT_SHORT_FIELD_CHARS {
+            owned.method = clamp_field(&owned.method, MAX_AUDIT_SHORT_FIELD_CHARS).into_owned();
+        }
+        self.append(serde_json::to_string(&owned).unwrap_or_default());
     }
     pub fn runtime_entry(&self, level: &str, message: &str) {
+        let message = clamp_field(message, MAX_RUNTIME_MESSAGE_CHARS);
         self.append(
             serde_json::json!({"ts":now_iso(),"level":level,"message":message}).to_string(),
         );
     }
     pub fn runtime_event(&self, category: RuntimeLogCategory, level: &str, message: &str) {
+        let message = clamp_field(message, MAX_RUNTIME_MESSAGE_CHARS);
         self.append(
             serde_json::json!({
                 "ts": now_iso(),
@@ -1187,5 +1228,56 @@ mod tests {
         assert!(!msg.contains(&token));
         assert!(!msg.contains(r"\\?\"));
         assert!(serde_json::from_str::<Value>(&exported).is_ok());
+    }
+
+    #[test]
+    fn audit_fields_are_clamped_before_they_reach_disk_or_cache() {
+        use std::io::Read as _;
+        let dir = std::env::temp_dir().join(format!(
+            "muse-audit-clamp-{}",
+            crate::core::token::generate()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, _rx) = Audit::new(dir.join("audit.log"), 1_000_000, 3);
+        let entry = AuditEntry {
+            ts: String::new(),
+            client: "c".repeat(1_000),
+            method: "POST".into(),
+            endpoint: Some("/api/write".into()),
+            authed: true,
+            root: Some("r".into()),
+            path: Some("a/".repeat(16 * 1024)),
+            code: 400,
+            bytes: None,
+            search_backend: None,
+            search_ms: None,
+            token_id: None,
+            token_name: None,
+            actor: None,
+            error: None,
+        };
+        log.record(&entry);
+        log.runtime_entry("info", &"m".repeat(64 * 1024));
+        let batch = log.recent(None, 10);
+        assert_eq!(batch.entries.len(), 2);
+        for record in &batch.entries {
+            assert!(
+                record.text.len() < 16 * 1024,
+                "cached audit line of {} bytes",
+                record.text.len()
+            );
+            assert!(record.text.contains("...[truncated "));
+        }
+        let mut on_disk = String::new();
+        std::fs::File::open(dir.join("audit.log"))
+            .unwrap()
+            .read_to_string(&mut on_disk)
+            .unwrap();
+        assert!(
+            on_disk.len() < 32 * 1024,
+            "audit file of {} bytes",
+            on_disk.len()
+        );
+        assert!(on_disk.contains("...[truncated "));
     }
 }

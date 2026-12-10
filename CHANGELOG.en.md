@@ -10,6 +10,10 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **Remote approval console and request-handling fixes**: signing out now reports a failure when the session could not be removed instead of pretending to succeed; stopping and immediately restarting polling no longer leaves two loops running; the first load retries after a network failure; the alert sound reuses one `AudioContext`; very large directory listings use less memory; oversized relative paths are rejected.
   - `remote_approval_api.rs` no longer treats `Host: [::1]:port` as HTTPS, and a failed sign-out returns `save_failed` without clearing the session cookie. `api.rs` selects list entries while enumerating (keeping memory proportional to the 5000-entry limit), drops finished windows from the unauthenticated rate-limit table, and sends `X-Content-Type-Options: nosniff` on raw read responses. `path_guard.rs` rejects relative paths longer than 32 KiB with `invalid path`.
 
+### Security
+- **Approval PIN verification is serialized, and audit-log fields are length-bounded**: PIN checks now hold a dedicated lock across the lockout check, the hash, and the failure-counter update, so parallel requests can no longer slip extra guesses past the failure limit. Audit entries clamp request-controlled fields (paths and endpoints to 4,096 characters, short fields to 256, runtime messages to 8,192) before they are written to disk or kept in the in-memory cache, so oversized request values cannot rotate the log history away or inflate memory.
+  - `remote_approval.rs` adds a `pin_verify` mutex to the approval state and a regression test that fires parallel wrong-PIN attempts. `audit.rs` clamps in `Audit::record` / `runtime_entry` / `runtime_event` with a visible `...[truncated N chars]` marker, covered by a new unit test.
+
 ## [v0.6.1] - 2026-12-09
 
 ### Added

@@ -239,6 +239,9 @@ pub(crate) struct RemoteApprovalRuntime {
     store: RwLock<StoreState>,
     pending_pairing: Mutex<Option<PendingPairing>>,
     limits: Mutex<AuthLimitState>,
+    /// Serializes PIN checks so that the failure counter and the lockout are
+    /// decided one attempt at a time (see `verify_pin_if_configured`).
+    pin_verify: Mutex<()>,
     active_connections: Mutex<HashMap<String, usize>>,
     recent_leases: Mutex<HashMap<String, Instant>>,
     on_change: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -278,6 +281,7 @@ impl RemoteApprovalRuntime {
                 }),
                 pending_pairing: Mutex::new(None),
                 limits: Mutex::new(AuthLimitState::default()),
+                pin_verify: Mutex::new(()),
                 active_connections: Mutex::new(HashMap::new()),
                 recent_leases: Mutex::new(HashMap::new()),
                 on_change: std::sync::OnceLock::new(),
@@ -506,6 +510,29 @@ impl RemoteApprovalRuntime {
         &self,
         supplied: Option<&str>,
     ) -> Result<(), PinVerifyError> {
+        if self.store.read().unwrap().pin.is_none() {
+            return Ok(());
+        }
+        let Some(raw) = supplied.map(str::trim).filter(|s| !s.is_empty()) else {
+            // A missing PIN is not a guess: report the lockout if one is
+            // active, otherwise ask for the PIN, without touching the counter.
+            let now = Instant::now();
+            let limits = self.limits.lock().unwrap();
+            return Err(
+                if limits.pin_locked_until.is_some_and(|until| until > now) {
+                    PinVerifyError::Locked
+                } else {
+                    PinVerifyError::Missing
+                },
+            );
+        };
+        // The slow hash below used to run between the lockout check and the
+        // failure update, so a burst of parallel requests could all pass the
+        // check and try far more than PIN_FAIL_LIMIT candidates. Holding this
+        // lock for the whole attempt makes every guess see the result of the
+        // previous one. The stored PIN and the clock are read after the lock is
+        // taken, so a queued attempt never uses a stale hash or lockout state.
+        let _attempt = self.pin_verify.lock().unwrap_or_else(|e| e.into_inner());
         let pin_entry = {
             let store = self.store.read().unwrap();
             let Some(pin) = store.pin.as_ref() else {
@@ -525,9 +552,6 @@ impl RemoteApprovalRuntime {
                 limits.pin_failures = 0;
             }
         }
-        let Some(raw) = supplied.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err(PinVerifyError::Missing);
-        };
         let (candidate, _) = hash_pin(&pin_entry.salt_bytes, raw);
         if pin_entry.digest.ct_eq(&candidate).unwrap_u8() == 1 {
             let mut limits = self.limits.lock().unwrap();
@@ -1319,6 +1343,59 @@ mod tests {
         // B 机清除 PIN 立即解锁
         rt.clear_pin().unwrap();
         assert!(rt.verify_pin_if_configured(None).is_ok());
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn parallel_pin_guesses_cannot_exceed_the_failure_limit() {
+        let home = temp_home();
+        let (rt, _) = RemoteApprovalRuntime::open(&home, true, RemoteApprovalMode::RemotePreferred);
+        rt.set_pin("4821").unwrap();
+
+        // 24 simultaneous guesses, the last one correct. Before the attempts
+        // were serialized all of them passed the lockout check together, so
+        // the correct guess succeeded although the limit is 5 failures.
+        let attempts = 24usize;
+        let barrier = Arc::new(std::sync::Barrier::new(attempts));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let handles: Vec<_> = (0..attempts)
+            .map(|i| {
+                let rt = Arc::clone(&rt);
+                let barrier = Arc::clone(&barrier);
+                let order = Arc::clone(&order);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    // Give the wrong guesses a head start so the correct one
+                    // is certain to arrive after the fifth failure.
+                    let guess = if i + 1 == attempts {
+                        std::thread::sleep(Duration::from_millis(300));
+                        "4821".to_owned()
+                    } else {
+                        format!("{:04}", 1000 + i)
+                    };
+                    let result = rt.verify_pin_if_configured(Some(&guess));
+                    order.lock().unwrap().push((guess, result));
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let results = order.lock().unwrap();
+        let invalid = results
+            .iter()
+            .filter(|(_, r)| *r == Err(PinVerifyError::Invalid))
+            .count();
+        let locked = results
+            .iter()
+            .filter(|(_, r)| *r == Err(PinVerifyError::Locked))
+            .count();
+        assert_eq!(invalid, (PIN_FAIL_LIMIT - 1) as usize);
+        assert_eq!(locked, attempts - invalid);
+        assert!(results.iter().all(|(_, r)| r.is_err()));
+        assert!(rt.snapshot().pin_locked_until_ms.is_some());
+        drop(results);
 
         let _ = std::fs::remove_dir_all(home);
     }
