@@ -1035,6 +1035,20 @@
       card.append(expected);
     }
 
+    const needsPin = Boolean(appState && appState.has_pin);
+    let pinInput = null;
+    if (needsPin) {
+      const pinRow = document.createElement("div");
+      pinRow.className = "approval-pin-row";
+      pinInput = document.createElement("input");
+      pinInput.type = "password";
+      pinInput.className = "input";
+      pinInput.placeholder = d.pinPlaceholder;
+      pinInput.autocomplete = "off";
+      pinRow.append(pinInput);
+      card.append(pinRow);
+    }
+
     const actions = document.createElement("div");
     actions.className = "approval-actions";
     for (const [decision, label, style] of [
@@ -1045,7 +1059,9 @@
       button.type = "button";
       button.className = `btn ${style}`;
       button.textContent = label;
-      button.addEventListener("click", () => handleDecide(item.id, decision, null, card, true));
+      button.addEventListener("click", () =>
+        handleDecide(item.id, decision, decision === "allow_once" && pinInput ? pinInput.value : null, card, true)
+      );
       actions.append(button);
     }
     card.append(actions);

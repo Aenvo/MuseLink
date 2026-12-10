@@ -2857,6 +2857,7 @@ impl ServiceController {
                 return Err(error);
             }
         }
+        self.computer_use.release_drivers().await;
         let access = self.access.clone();
         let _ = tokio::task::spawn_blocking(move || access.suspend_index_for_update()).await;
         Ok(())

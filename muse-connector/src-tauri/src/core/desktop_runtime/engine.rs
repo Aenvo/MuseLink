@@ -388,12 +388,12 @@ impl WindowPin {
         self.matches_window() && platform::has_marker(self.handle, &self.marker)
     }
 
-    pub(super) fn title_matches(&self) -> bool {
+    pub(super) fn current_title(&self) -> String {
         #[cfg(all(test, windows, target_arch = "x86_64"))]
         if self.marker.is_empty() {
-            return true;
+            return self.window.title.clone();
         }
-        self.window.has_current_title()
+        platform::window_title(self.handle).unwrap_or_else(|| self.window.title.clone())
     }
 
     #[cfg(any(test, all(windows, target_arch = "x86_64")))]

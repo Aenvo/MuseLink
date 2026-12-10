@@ -148,7 +148,7 @@ impl Actions {
         let proposal = entry.proposal.as_ref()?;
         let reference = session.refs.get(&proposal.reference)?;
         let active = session.active.as_ref()?;
-        if !reference.target.is_live() || !active.target.title_matches() {
+        if !reference.target.is_live() || !active.target.is_live() {
             return None;
         }
         let window = &active.target.window;
@@ -157,7 +157,7 @@ impl Actions {
             requester: session.principal.display_label(),
             token_hint: session.principal.token_hint.clone(),
             application: window.app_name.clone(),
-            window_title: window.title.clone(),
+            window_title: active.target.current_title(),
             window_handle: window.id.clone(),
             process_id: window.pid,
             control: reference.name.escape_debug().to_string(),
@@ -380,7 +380,7 @@ impl DesktopRuntime {
             self.close_action(session, "target_changed", actor);
             return Err(error);
         }
-        if !reference.target.is_live() || !active.target.title_matches() {
+        if !reference.target.is_live() || !active.target.is_live() {
             self.close_action(session, "target_changed", actor);
             return Err(STALE);
         }
@@ -571,7 +571,7 @@ impl DesktopRuntime {
         reference: &Reference,
         cancelled: watch::Receiver<bool>,
     ) -> DesktopResult<()> {
-        if !active.target.title_matches() || !reference.target.is_live() {
+        if !active.target.is_live() || !reference.target.is_live() {
             return Err(STALE);
         }
         // These are read-only checks. Reuse one adapter/process while keeping
@@ -610,7 +610,7 @@ impl DesktopRuntime {
         self.require_input_desktop(&mut state)?;
         let session = state.current_mut(id)?;
         let active = session.active.as_ref().ok_or(DesktopError::INACTIVE)?;
-        if !target.is_live() || !active.target.title_matches() {
+        if !target.is_live() || !active.target.is_live() {
             return Err(STALE);
         }
         let entry = session.actions.get(approval_id)?;

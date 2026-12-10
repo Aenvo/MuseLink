@@ -690,6 +690,8 @@ async fn watch_change(receiver: &mut Option<tokio::sync::watch::Receiver<u64>>) 
 #[serde(deny_unknown_fields)]
 struct DecideDesktopAction {
     decision: String,
+    #[serde(default)]
+    pin: Option<String>,
 }
 
 async fn api_decide_desktop_action(
@@ -723,6 +725,30 @@ async fn api_decide_desktop_action(
         );
     };
     let actor = format!("remote_web:{}:{}", device.device_id, device.label);
+    let remote = state.remote_approval().unwrap();
+    if allow
+        && remote.has_pin()
+        && desktop
+            .pending_action()
+            .is_some_and(|action| action.id == id)
+    {
+        if let Err(err) = remote.verify_pin_if_configured(payload.pin.as_deref()) {
+            record_audit(
+                &state,
+                "POST",
+                "/approval/api/desktop-actions/decide",
+                true,
+                Some(format!("pin_failed:{id}")),
+                if err == PinVerifyError::Locked {
+                    429
+                } else {
+                    403
+                },
+                Some(actor),
+            );
+            return pin_error_response(err);
+        }
+    }
     let valid_device = || {
         authenticate_mutation(&state, &parts.headers)
             .is_ok_and(|current| current.device_id == device.device_id)

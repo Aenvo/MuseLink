@@ -217,12 +217,15 @@ pub(super) async fn observe(
             drop(initialization);
             #[cfg(test)]
             let _timing = super::timing::Span::new("cua.read_window");
+            let title_before = pin.current_title();
             send(&mut input, window_request(2, pid, hwnd)).await?;
+            let reply = receive(&mut output, 2).await?;
+            let title_after = pin.current_title();
             let first = project(
-                receive(&mut output, 2).await?,
+                reply,
                 pid,
                 hwnd,
-                &pin.window.title,
+                &[title_before.as_str(), title_after.as_str()],
                 pin.is_chromium(),
             );
             // One more read in the same owned process may observe a renderer
@@ -232,17 +235,20 @@ pub(super) async fn observe(
                 if *retry_cancelled.borrow() {
                     return Err(DesktopError::INTERRUPTED);
                 }
-                if !pin.is_live() || !pin.title_matches() {
+                if !pin.is_live() {
                     return Err(DesktopError::WINDOW_CHANGED);
                 }
                 #[cfg(test)]
                 let _retry = super::timing::Span::new("cua.read_window_retry");
+                let retry_before = pin.current_title();
                 send(&mut input, window_request(3, pid, hwnd)).await?;
+                let retry_reply = receive(&mut output, 3).await?;
+                let retry_after = pin.current_title();
                 project(
-                    receive(&mut output, 3).await?,
+                    retry_reply,
                     pid,
                     hwnd,
-                    &pin.window.title,
+                    &[retry_before.as_str(), retry_after.as_str()],
                     true,
                 )
             } else {
@@ -260,7 +266,7 @@ pub(super) async fn observe(
     drop(input);
     child.terminate_tree();
     let _ = child.kill().await;
-    if !pin.is_live() || !pin.title_matches() {
+    if !pin.is_live() {
         return Err(DesktopError::WINDOW_CHANGED);
     }
     result.map_err(|error| {
@@ -335,14 +341,17 @@ fn project(
     result: Value,
     pid: u32,
     hwnd: usize,
-    title: &str,
+    allowed_titles: &[&str],
     chromium: bool,
 ) -> DesktopResult<Value> {
     let data = &result["structuredContent"];
+    let title = data["window_title"]
+        .as_str()
+        .filter(|value| allowed_titles.contains(value))
+        .ok_or(COMPLETE)?;
     if result["isError"] == true
         || data["pid"] != pid
         || data["window_id"] != hwnd
-        || data["window_title"] != title
         || data["elements_complete"] != true
         || data["truncated"] != false
     {
@@ -544,34 +553,35 @@ mod tests {
     fn chromium_fallback_requires_readable_web_content_not_only_native_chrome() {
         let mut result = synthetic();
         assert_eq!(
-            project(result.clone(), 7, 42, "Fixture", true),
+            project(result.clone(), 7, 42, &["Fixture"], true),
             Err(WEB_NOT_READY)
         );
         result["structuredContent"]["elements"][0]["in_web_content"] = json!(true);
-        assert!(project(result.clone(), 7, 42, "Fixture", true).is_ok());
+        assert!(project(result.clone(), 7, 42, &["Fixture"], true).is_ok());
+        assert!(project(result.clone(), 7, 42, &["*Fixture", "Fixture"], true).is_ok());
         result["structuredContent"]["elements"][0]["is_password"] = json!(true);
         assert_eq!(
-            project(result.clone(), 7, 42, "Fixture", true),
+            project(result.clone(), 7, 42, &["Fixture"], true),
             Err(WEB_NOT_READY)
         );
         result["structuredContent"]["elements_complete"] = json!(false);
         assert_eq!(
-            project(result.clone(), 7, 42, "Fixture", true),
+            project(result.clone(), 7, 42, &["Fixture"], true),
             Err(COMPLETE)
         );
         result["structuredContent"]["elements_complete"] = json!(true);
-        assert_eq!(project(result, 7, 43, "Fixture", true), Err(COMPLETE));
+        assert_eq!(project(result, 7, 43, &["Fixture"], true), Err(COMPLETE));
     }
 
     #[test]
     fn projects_only_readable_labels_from_one_proven_root() {
         let mut result = synthetic();
         assert_eq!(
-            project(result.clone(), 7, 42, "Fixture", false).unwrap()["children"],
+            project(result.clone(), 7, 42, &["Fixture"], false).unwrap()["children"],
             json!([{ "role": "button", "name": "Export" }])
         );
         assert_eq!(
-            project(result.clone(), 7, 43, "Fixture", false),
+            project(result.clone(), 7, 43, &["Fixture"], false),
             Err(COMPLETE)
         );
 
@@ -579,6 +589,6 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({ "role": "Window", "depth": 0, "label": "Fixture" }));
-        assert_eq!(project(result, 7, 42, "Fixture", false), Err(COMPLETE));
+        assert_eq!(project(result, 7, 42, &["Fixture"], false), Err(COMPLETE));
     }
 }

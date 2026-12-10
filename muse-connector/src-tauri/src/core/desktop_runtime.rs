@@ -368,7 +368,7 @@ impl Session {
             window_title: self
                 .active
                 .as_ref()
-                .map(|active| active.target.window.title.clone()),
+                .map(|active| active.target.current_title()),
             application: self
                 .active
                 .as_ref()
@@ -417,7 +417,7 @@ pub(crate) struct DesktopRuntime {
     #[cfg(test)]
     initial_probe_ms: std::sync::atomic::AtomicU64,
     #[cfg(all(windows, target_arch = "x86_64"))]
-    cua_engine: tokio::sync::OnceCell<cua::Verified>,
+    cua_engine: tokio::sync::Mutex<Option<Arc<cua::Verified>>>,
     #[cfg(all(test, windows, target_arch = "x86_64"))]
     fixture: Mutex<Option<Arc<DesktopFixture>>>,
 }
@@ -434,7 +434,7 @@ impl DesktopRuntime {
             #[cfg(test)]
             initial_probe_ms: std::sync::atomic::AtomicU64::new(750),
             #[cfg(all(windows, target_arch = "x86_64"))]
-            cua_engine: tokio::sync::OnceCell::new(),
+            cua_engine: tokio::sync::Mutex::new(None),
             #[cfg(all(test, windows, target_arch = "x86_64"))]
             fixture: Mutex::new(None),
         })
@@ -471,7 +471,30 @@ impl DesktopRuntime {
         state.online = online;
         if !online {
             self.finish(&mut state, "connection_paused", "system");
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let Ok(mut guard) = self.cua_engine.try_lock() {
+                guard.take();
+            }
         }
+    }
+
+    /// Release cached driver file handles (e.g. before in-place Windows updates).
+    pub(crate) async fn release_drivers(&self) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            self.cua_engine.lock().await.take();
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    async fn cua_driver(&self) -> DesktopResult<Arc<cua::Verified>> {
+        let mut slot = self.cua_engine.lock().await;
+        if let Some(driver) = slot.as_ref() {
+            return Ok(driver.clone());
+        }
+        let driver = Arc::new(cua::Verified::open().await?);
+        *slot = Some(driver.clone());
+        Ok(driver)
     }
 
     pub(crate) fn reconcile(&self) {
@@ -1153,13 +1176,9 @@ impl DesktopRuntime {
         operation: &str,
     ) -> DesktopResult<Value> {
         let capture = self.capture(id, active, cancelled, operation == "observe");
-        let result = if operation == "observe" {
-            tokio::time::timeout(OBSERVATION_TIMEOUT, capture)
-                .await
-                .unwrap_or(Err(DesktopError::OBSERVATION_TIMEOUT))
-        } else {
-            capture.await
-        };
+        let result = tokio::time::timeout(OBSERVATION_TIMEOUT, capture)
+            .await
+            .unwrap_or(Err(DesktopError::OBSERVATION_TIMEOUT));
         if let Ok(session) = self.state.lock().unwrap().owned_mut(id, principal) {
             let (code, status) = match result.as_ref() {
                 Ok(_) => (200, "observed"),
@@ -1187,7 +1206,7 @@ impl DesktopRuntime {
                 self.prune(&mut state);
                 self.require_input_desktop(&mut state)?;
                 let session = state.current_mut(id)?;
-                if !active.target.is_live() || !active.target.title_matches() {
+                if !active.target.is_live() {
                     return Err(DesktopError::WINDOW_CHANGED);
                 }
                 session
@@ -1229,6 +1248,7 @@ impl DesktopRuntime {
         } else {
             "6500"
         };
+        #[cfg(all(windows, target_arch = "x86_64"))]
         let mut retried_primary = false;
         let snapshot = async {
             let initial = self
@@ -1241,8 +1261,11 @@ impl DesktopRuntime {
                     timeout_ms,
                 )
                 .await;
-            retried_primary =
-                first_chromium_read && matches!(initial, Err(SnapshotError::Incomplete));
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                retried_primary =
+                    first_chromium_read && matches!(initial, Err(SnapshotError::Incomplete));
+            }
             recover_initial_probe(first_chromium_read, initial, || {
                 self.snapshot(id, active, &active.target, "window", cancelled.clone())
             })
@@ -1250,12 +1273,7 @@ impl DesktopRuntime {
         };
         #[cfg(all(windows, target_arch = "x86_64"))]
         let snapshot = if first_chromium_read {
-            cua::prepare_during_probe(
-                snapshot,
-                self.cua_engine.get_or_try_init(cua::Verified::open),
-                cancelled.clone(),
-            )
-            .await
+            cua::prepare_during_probe(snapshot, self.cua_driver(), cancelled.clone()).await
         } else {
             snapshot.await
         };
@@ -1354,8 +1372,8 @@ impl DesktopRuntime {
     ) -> DesktopResult<Value> {
         let target = &active.target;
         let tree = async {
-            let driver = self.cua_engine.get_or_try_init(cua::Verified::open).await?;
-            cua::observe(driver, &self.home, target, cancelled, |command| {
+            let driver = self.cua_driver().await?;
+            cua::observe(&driver, &self.home, target, cancelled, |command| {
                 self.launch(id, Some(target), command)
             })
             .await
@@ -1370,7 +1388,7 @@ impl DesktopRuntime {
         self.prune(&mut state);
         self.require_input_desktop(&mut state)?;
         state.current_mut(id)?;
-        if !target.is_live() || !target.title_matches() {
+        if !target.is_live() {
             return Err(DesktopError::WINDOW_CHANGED);
         }
         Ok(json!({
@@ -1520,20 +1538,21 @@ impl DesktopRuntime {
     fn prune(&self, state: &mut State) {
         let now = Instant::now();
         state.recent.retain(|session| session.until > now);
-        let reason =
-            state.current.as_ref().and_then(|session| {
-                if self.check_grant(&session.principal).is_err() {
-                    Some("permission_revoked")
-                } else if session.until <= now {
-                    Some("expired")
-                } else if session.active.as_ref().is_some_and(|active| {
-                    !active.target.is_live() || !active.target.title_matches()
-                }) {
-                    Some("window_changed")
-                } else {
-                    None
-                }
-            });
+        let reason = state.current.as_ref().and_then(|session| {
+            if self.check_grant(&session.principal).is_err() {
+                Some("permission_revoked")
+            } else if session.until <= now {
+                Some("expired")
+            } else if session
+                .active
+                .as_ref()
+                .is_some_and(|active| !active.target.is_live())
+            {
+                Some("window_changed")
+            } else {
+                None
+            }
+        });
         if let Some(reason) = reason {
             self.finish(state, reason, "system");
         } else if let Some(session) = state.current.as_mut() {

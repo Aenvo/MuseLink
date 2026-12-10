@@ -319,7 +319,10 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
       </Button> : null}
     </header>
     {s?.computer_use_supported && (
-      <ComputerUseSession approvalBlocked={s.pending_approvals.length > 0 || !!s.pending_connection_switch} />
+      <ComputerUseSession
+        approvalBlocked={s.pending_approvals.length > 0 || !!s.pending_connection_switch}
+        remoteOnly={!!s.remote_approval?.enabled && s.remote_approval.mode === "remote_only"}
+      />
     )}
     <Tabs value={page} onValueChange={navigate} className="min-h-0 flex-1 gap-0 overflow-hidden">
       <nav className="app-shell app-navigation shrink-0" aria-label={t("主导航")}><TabsList className="grid h-10 w-full grid-cols-6">{pages.map(([value, label]) => {

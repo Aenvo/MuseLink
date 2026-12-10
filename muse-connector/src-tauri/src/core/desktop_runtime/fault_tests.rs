@@ -54,12 +54,7 @@ async fn protocol_faults_have_a_total_deadline_and_reap_all_descendants() {
         )
         .unwrap();
         std::fs::create_dir_all(harness.home.path().join("computer-use")).unwrap();
-        assert!(
-            runtime
-                .cua_engine
-                .set(cua::Verified::fault_fixture(driver))
-                .is_ok()
-        );
+        *runtime.cua_engine.lock().await = Some(Arc::new(cua::Verified::fault_fixture(driver)));
         let started = Instant::now();
         let task = tokio::spawn({
             let runtime = runtime.clone();
@@ -164,13 +159,7 @@ async fn native_hung_provider_and_cancellation_are_bounded() {
         )
         .await;
         if route != "primary" {
-            assert!(
-                runtime
-                    .cua_engine
-                    .get_or_try_init(cua::Verified::open)
-                    .await
-                    .is_ok()
-            );
+            assert!(runtime.cua_driver().await.is_ok());
             runtime
                 .state
                 .lock()

@@ -191,7 +191,7 @@ function DesktopApproval({ session }: { session: Session }) {
             </p>
           </Field>
           {mode === "control" && <p className="text-sm text-muted-foreground">{t("每项操作需要单独批准。")}</p>}
-          {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
+          {error != null && <p className="text-sm text-status-error" role="alert">{t(errorLabel(error))}</p>}
         </div>
         <DialogFooter className="flex-row flex-wrap justify-end">
           <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>{t("拒绝")}</Button>
@@ -243,7 +243,7 @@ function DesktopActionDialog({ action }: { action: DesktopAction }) {
             <dd dir="auto">{action.expected_text}</dd>
           </>}
         </dl>
-        {error != null && <p className="text-sm text-destructive" role="alert">{t(errorLabel(error))}</p>}
+        {error != null && <p className="text-sm text-status-error" role="alert">{t(errorLabel(error))}</p>}
         <DialogFooter className="flex-row flex-wrap justify-end">
           <Button variant="outline" disabled={busy} onClick={() => void decide(false)}>{t("拒绝")}</Button>
           <Button disabled={busy || action.remaining_seconds <= 0} onClick={() => void decide(true)}>
@@ -255,7 +255,13 @@ function DesktopActionDialog({ action }: { action: DesktopAction }) {
   );
 }
 
-export default function ComputerUseSession({ approvalBlocked }: { approvalBlocked: boolean }) {
+export default function ComputerUseSession({
+  approvalBlocked,
+  remoteOnly = false,
+}: {
+  approvalBlocked: boolean;
+  remoteOnly?: boolean;
+}) {
   const { t } = useLanguage();
   const [session, setSession] = useState<Session | null>(null);
   const [ending, setEnding] = useState(false);
@@ -301,7 +307,7 @@ export default function ComputerUseSession({ approvalBlocked }: { approvalBlocke
 
   return (
     <>
-    {!approvalBlocked && session.pending_action && <DesktopActionDialog key={session.pending_action.id} action={session.pending_action} />}
+    {!approvalBlocked && !remoteOnly && session.pending_action && <DesktopActionDialog key={session.pending_action.id} action={session.pending_action} />}
     <div className="app-shell flex shrink-0 items-center justify-between gap-2 border-b bg-muted/40 py-2 text-sm">
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">

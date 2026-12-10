@@ -491,6 +491,104 @@ async fn desktop_sessions_end_on_tray_pause_shutdown_restart_and_update() {
     assert_eq!(fixture.clicks(), 0);
 }
 
+#[tokio::test]
+async fn remote_desktop_action_approval_enforces_configured_pin() {
+    let (_home, controller) = temporary_controller();
+    let state = &controller.api;
+    let runtime = &controller.computer_use;
+    let fixture = DesktopFixture::install(runtime);
+    let token = issue(state, "Pinned Desktop Muse");
+    runtime.set_online(true);
+    let (session_id, _) = seed(state, &token, runtime, &fixture, true);
+    let base = format!("{SESSIONS}/{session_id}");
+    let observed = body(
+        muse(state, &token, &format!("{base}/observe"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let reference = observed["tree"]["reference"].as_str().unwrap().to_owned();
+    let browser = RemoteBrowser::pair(state).await;
+    state.remote_approval().unwrap().set_pin("246810").unwrap();
+
+    let proposed = request_click(state, &token, &base, "pin-1", &reference).await;
+    let approval = proposed["approval_id"].as_str().unwrap().to_owned();
+    let decide = |payload: Value| {
+        let state = state.clone();
+        let url = format!("/approval/api/desktop-actions/{approval}/decide");
+        let cookie = browser.cookie.clone();
+        let csrf = browser.csrf.clone();
+        async move {
+            api::router(state)
+                .oneshot(
+                    Request::post(url)
+                        .header(header::COOKIE, cookie)
+                        .header("x-muselink-csrf", csrf)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+    };
+
+    let missing = body(
+        decide(json!({"decision": "allow_once"})).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(missing["error"], "pin_required");
+    assert!(runtime.pending_action().is_some());
+
+    let wrong = body(
+        decide(json!({"decision": "allow_once", "pin": "000000"})).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(wrong["error"], "pin_invalid");
+    assert!(runtime.pending_action().is_some());
+
+    // Deny remains PIN-free.
+    body(decide(json!({"decision": "deny"})).await, StatusCode::OK).await;
+    assert!(runtime.pending_action().is_none());
+
+    // A fresh action succeeds with the correct PIN.
+    let proposed_ok = request_click(state, &token, &base, "pin-2", &reference).await;
+    let approval_ok = proposed_ok["approval_id"].as_str().unwrap().to_owned();
+    let ok_response = api::router(state.clone())
+        .oneshot(
+            Request::post(format!(
+                "/approval/api/desktop-actions/{approval_ok}/decide"
+            ))
+            .header(header::COOKIE, &browser.cookie)
+            .header("x-muselink-csrf", &browser.csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"decision": "allow_once", "pin": "246810"}).to_string(),
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    body(ok_response, StatusCode::OK).await;
+    assert!(runtime.pending_action().is_none());
+    assert_eq!(
+        body(
+            muse(
+                state,
+                &token,
+                &format!("{SESSIONS}/{session_id}/actions/{approval_ok}"),
+                None
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await["status"],
+        "approved"
+    );
+    controller.shutdown().await;
+}
+
 struct LoopbackClients {
     origin: String,
     muse: reqwest::Client,
