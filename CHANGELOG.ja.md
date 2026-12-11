@@ -16,6 +16,8 @@
   - agent-desktop 1.4.0 で、セマンティッククリック、値の設定、チェックボックス操作、所属確認済みポップアップ、操作後の再確認を行います。セッションの取り消し、操作の重複防止、機密情報を除いた監査記録に対応します。
 
 ### 不具合修正と改善
+- **デスクトップ操作のロングポーリング早期完了と更新前ドライバーハンドル解放の待機を修正**：操作状態のロングポーリングは操作後の再読み取り完了とエンジン占有解放を待ってから `complete` を返すようになり、未検証状態の早期応答や直後の観察での `409 computer_use_busy` を防止します。更新一時停止および終了時はキャンセル済み進行中ドライバータスクの完了を待ってから全ファイルハンドルを解放します。
+  - `desktop_runtime/actions.rs` に `Phase::Verifying(Receipt)` を追加し、`action_readback` 完了後に `Active`（`Arc<Engine>` ファイルロック）と `engine_job` セマフォを解放してから `Complete` へ遷移・通知するよう変更（セッション取り消し時は既知の受領結果を維持）。`desktop_runtime.rs` の `release_drivers()` で 5 秒上限付きで `engine_job` を排出し `ServiceController::shutdown` からも呼び出すようにし、回帰テスト 2 件を追加しました。
 - **デスクトップ支援のセッション継続性・リモート PIN 承認・更新時のファイルロック解放を強化**：エディターの未保存マーク等によるウィンドウタイトル変化で固定済みセッションが誤終了しないようにし、承認カードへ最新タイトルを表示します。リモート承認で PIN が有効な場合、デスクトップ操作の許可にも PIN 検証を必須化（拒否は PIN 不要）し、操作後の再読み取りにも合計 12 秒上限を適用しました。一時停止・更新前に代替ドライバーのファイルハンドルを解放して NSIS フックへ `desktop-engines/` を追加し、ダークテーマのエラー色と `remote_only` 時のローカル承認表示を修正しました。
   - `desktop_runtime` は HWND・PID・プロセス実体・`SetPropW` の 4 重バインドを維持しつつアクティブ中のタイトル完全一致終了を撤廃し、`cua.rs` は最新タイトルで照合。`cua_engine` を解放可能に変更して `ServiceController::suspend_for_update` から解放し、`remote_approval_api.rs` / `app.js` の `desktop-actions/{id}/decide` へ直列化 PIN 検証と入力欄を追加、`computer-use-session.tsx` を `text-status-error` と `remote_only` に統一しました。
 - **複雑な Chromium ウィンドウの深い階層を読み取り**。読み取り深度の上限を広げ、エディターなどのコントロールが欠落する問題を改善します。

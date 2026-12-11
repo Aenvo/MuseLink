@@ -16,6 +16,8 @@
   - 首版使用 agent-desktop 1.4.0，支持语义点击、设值、勾选、归属明确的弹层和操作后回读。支持会话撤销、动作去重与脱敏审计。
 
 ### 问题修复与体验优化
+- **修复桌面操作长轮询早醒占锁与更新前驱动句柄排空**：动作状态长轮询现等待操作后回读完成并释放引擎占用后再返回 `complete`，避免提前收到未核验结果或紧随的观察请求撞 `409 computer_use_busy`；更新暂停与退出前会先等待已取消的在途驱动任务收尾并释放全部驱动文件句柄。
+  - 在 `desktop_runtime/actions.rs` 引入 `Phase::Verifying(Receipt)`，于 `action_readback` 结束后先释放 `Active`（含主引擎 `Arc<Engine>` 文件锁）与 `engine_job` 信号量再发布 `Complete` 并唤醒等待者（会话撤销时平滑转 `Complete` 保留既知回执）；在 `desktop_runtime.rs` 的 `release_drivers()` 增加有界排空 `engine_job`（5 秒上限）并于 `ServiceController::shutdown` 同步调用，新增 2 项回归测试覆盖。
 - **加固桌面协助会话稳定性、远程 PIN 审批与更新释放**：窗口标题变更（如编辑器未保存标记）不再误断已绑定的会话并在审批卡实时展示当前标题；远程审批已启用 PIN 时批准桌面操作同步要求校验 PIN（拒绝保持免 PIN）；动作后回读纳入 12 秒总超时；暂停或更新前主动释放备用驱动文件锁并在 NSIS 钩子覆盖 `desktop-engines/`；修复弹窗错误提示在暗色主题下未使用红色语义色及 `remote_only` 下本机仍弹操作审批的问题。
   - `desktop_runtime` 保留 HWND + PID + 进程实例 + `SetPropW` 四重窗口绑定，移除会话活跃期的精确标题硬断开，并在 `cua.rs` 使用当次实时标题校验；`cua_engine` 改为可释放锁结构并在 `ServiceController::suspend_for_update` 主动释放；`remote_approval_api.rs` 与 `remote_approval_assets/app.js` 为 `desktop-actions/{id}/decide` 补齐串行 PIN 校验与输入框；`computer-use-session.tsx` 统一使用 `text-status-error` 并遵从 `remote_only` 路由。
 - **补全复杂 Chromium 窗口的嵌套内容读取**。提高受控读取深度，避免遗漏编辑器等较深层控件。

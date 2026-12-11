@@ -67,6 +67,7 @@ enum Phase {
     Pending,
     Approved,
     Running { started: bool },
+    Verifying(Receipt),
     Closed(&'static str),
     Complete(Receipt),
 }
@@ -86,7 +87,7 @@ struct Entry {
 impl Entry {
     fn blocks_writes(&self) -> bool {
         match self.phase {
-            Phase::Pending | Phase::Approved | Phase::Running { .. } => true,
+            Phase::Pending | Phase::Approved | Phase::Running { .. } | Phase::Verifying(_) => true,
             Phase::Complete(receipt) => receipt.retry == "unsafe" && self.verified.is_none(),
             Phase::Closed(_) => false,
         }
@@ -97,7 +98,7 @@ impl Entry {
             Phase::Pending => (202, "awaiting_approval", None),
             Phase::Approved => (200, "approved", None),
             Phase::Closed(reason) => (200, reason, Some(Receipt::NOT_DELIVERED)),
-            Phase::Running { .. } => (202, "running", Some(Receipt::RUNNING)),
+            Phase::Running { .. } | Phase::Verifying(_) => (202, "running", Some(Receipt::RUNNING)),
             Phase::Complete(receipt) => (200, "complete", Some(receipt)),
         };
         (
@@ -439,7 +440,7 @@ impl DesktopRuntime {
         // its final receipt remain owned by the server.
         let runtime = self.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let mut permit = Some(permit);
             #[cfg(all(test, windows, target_arch = "x86_64"))]
             {
                 let fixture = runtime.fixture.lock().unwrap().clone();
@@ -517,7 +518,10 @@ impl DesktopRuntime {
                 Receipt::NOT_DELIVERED
             };
 
-            {
+            let run_readback = started && receipt.retry == "unsafe";
+            if !run_readback {
+                drop(active);
+                permit.take();
                 let _access = runtime.access.legacy_requests.read().unwrap();
                 let mut state = runtime.state.lock().unwrap();
                 runtime.prune(&mut state);
@@ -528,9 +532,39 @@ impl DesktopRuntime {
                 }
                 entry.phase = Phase::Complete(receipt);
                 entry.reason = refusal;
-                entry.expected_text = (receipt.retry == "unsafe")
-                    .then_some(proposal.expected_text)
-                    .flatten();
+                let response = entry.response(false);
+                runtime.action_audit(
+                    session,
+                    &approval_id,
+                    "receipt",
+                    receipt.delivery,
+                    "muse",
+                    200,
+                );
+                if let Some(reason) = refusal {
+                    runtime.action_audit(session, &approval_id, "dispatch", reason, "system", 409);
+                }
+                runtime.signal_change();
+                return Ok(response);
+            }
+
+            {
+                let _access = runtime.access.legacy_requests.read().unwrap();
+                let mut state = runtime.state.lock().unwrap();
+                runtime.prune(&mut state);
+                let session = state.owned_mut(&id, &principal)?;
+                let entry = session.actions.get(&approval_id)?;
+                if !matches!(entry.phase, Phase::Running { .. }) {
+                    drop(active);
+                    permit.take();
+                    return Ok(entry.response(true));
+                }
+                // Keep status as `running` while post-action readback holds the
+                // engine semaphore so long-pollers receive verified receipts and
+                // do not race `computer_use_busy` on the next call.
+                entry.phase = Phase::Verifying(receipt);
+                entry.reason = refusal;
+                entry.expected_text = proposal.expected_text;
                 if verified_control && entry.expected_text.is_none() {
                     entry.verified = Some("control_state_confirmed");
                 }
@@ -549,16 +583,26 @@ impl DesktopRuntime {
                 if let Some(verified) = verified {
                     runtime.action_audit(session, &approval_id, "verify", verified, "system", 200);
                 }
+            }
+            let _ = runtime
+                .capture_audited(&id, &principal, &active, cancelled, "action_readback")
+                .await;
+            // Drop `active` (its `Arc<Engine>` file lock) and the engine semaphore
+            // before publishing `complete` so callers woken by `signal_change()`
+            // can immediately observe without 409 busy and `release_drivers()`
+            // observes dropped handles as soon as the semaphore frees.
+            drop(active);
+            permit.take();
+            let _access = runtime.access.legacy_requests.read().unwrap();
+            let mut state = runtime.state.lock().unwrap();
+            runtime.prune(&mut state);
+            let session = state.owned_mut(&id, &principal)?;
+            let entry = session.actions.get(&approval_id)?;
+            if let Phase::Verifying(done) = entry.phase {
+                entry.phase = Phase::Complete(done);
                 runtime.signal_change();
             }
-            if started && receipt.retry == "unsafe" {
-                let _ = runtime
-                    .capture_audited(&id, &principal, &active, cancelled, "action_readback")
-                    .await;
-            }
-            let mut state = runtime.state.lock().unwrap();
-            let session = state.owned_mut(&id, &principal)?;
-            Ok(session.actions.get(&approval_id)?.response(false))
+            Ok(entry.response(false))
         })
         .await
         .map_err(|_| DesktopError::INTERRUPTED)?
@@ -646,6 +690,14 @@ impl DesktopRuntime {
                 entry.phase = Phase::Complete(receipt);
                 ("receipt", receipt.delivery)
             }
+            Phase::Verifying(receipt) => {
+                // Dispatch receipt was already recorded; finalize without
+                // downgrading known delivery or duplicating the receipt audit.
+                entry.phase = Phase::Complete(receipt);
+                entry.proposal = None;
+                self.signal_change();
+                return;
+            }
             _ => return,
         };
         entry.reason = Some(reason);
@@ -709,8 +761,10 @@ impl DesktopRuntime {
         let Some(entry) = session.actions.entries.last_mut() else {
             return;
         };
-        let Phase::Complete(receipt) = entry.phase else {
-            return;
+        let (receipt, completed) = match entry.phase {
+            Phase::Verifying(receipt) => (receipt, false),
+            Phase::Complete(receipt) => (receipt, true),
+            _ => return,
         };
         if receipt.retry == "unsafe"
             && entry.verified.is_none()
@@ -730,7 +784,9 @@ impl DesktopRuntime {
                 "system",
                 200,
             );
-            self.signal_change();
+            if completed {
+                self.signal_change();
+            }
         }
     }
 

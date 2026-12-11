@@ -589,6 +589,146 @@ async fn remote_desktop_action_approval_enforces_configured_pin() {
     controller.shutdown().await;
 }
 
+#[tokio::test]
+async fn action_wait_status_completes_after_readback_and_releases_engine_slot() {
+    let (_home, controller) = temporary_controller();
+    let state = &controller.api;
+    let runtime = &controller.computer_use;
+    let fixture = DesktopFixture::install(runtime);
+    let token = issue(state, "Wait status Muse");
+    runtime.set_online(true);
+    let (session_id, _) = seed(state, &token, runtime, &fixture, true);
+    let base = format!("{SESSIONS}/{session_id}");
+    let observed = body(
+        muse(state, &token, &format!("{base}/observe"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let reference = observed["tree"]["reference"].as_str().unwrap().to_owned();
+    let browser = RemoteBrowser::pair(state).await;
+
+    let mut request = click("wait-after-readback", &reference);
+    request["expected_text"] = json!("Exported: 1");
+    let proposed = body(
+        muse(state, &token, &format!("{base}/actions"), Some(request)).await,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let approval_id = proposed["approval_id"].as_str().unwrap().to_owned();
+    browser.decide(state, &approval_id, "allow_once").await;
+
+    let (reached, release) = fixture.gate_next_dispatch();
+    let execute = tokio::spawn({
+        let state = state.clone();
+        let token = token.clone();
+        let path = format!("{base}/actions/{approval_id}/execute");
+        async move { muse(&state, &token, &path, Some(json!({}))).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached)
+        .await
+        .unwrap()
+        .unwrap();
+    // Simulate caller disconnect while the server finishes dispatch + readback.
+    execute.abort();
+    let _ = execute.await;
+
+    let wait_poll = tokio::spawn({
+        let state = state.clone();
+        let token = token.clone();
+        let path = format!("{base}/actions/{approval_id}?wait_ms=25000");
+        async move { muse(&state, &token, &path, None).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.send(()).unwrap();
+
+    let waited = body(
+        tokio::time::timeout(Duration::from_secs(20), wait_poll)
+            .await
+            .unwrap()
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(waited["status"], "complete");
+    assert_eq!(waited["disposition"]["delivery"], "delivered_unverified");
+    assert_eq!(waited["verification"], "expected_text_observed");
+
+    // Immediately after `wait_ms` wakes on `complete`, the engine slot must already be free.
+    let next_observe = muse(state, &token, &format!("{base}/observe"), None).await;
+    assert_eq!(next_observe.status(), StatusCode::OK);
+    controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn suspend_for_update_waits_for_inflight_engine_job_to_unwind() {
+    let (_home, controller) = temporary_controller();
+    let token = issue(&controller.api, "Update drain Muse");
+    controller.toggle(true).await.unwrap();
+    let fixture = DesktopFixture::install(&controller.computer_use);
+    let (session_id, cancelled) = seed(
+        &controller.api,
+        &token,
+        &controller.computer_use,
+        &fixture,
+        true,
+    );
+    let base = format!("{SESSIONS}/{session_id}");
+    let observed = body(
+        muse(&controller.api, &token, &format!("{base}/observe"), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let reference = observed["tree"]["reference"].as_str().unwrap().to_owned();
+    let browser = RemoteBrowser::pair(&controller.api).await;
+    let proposed = request_click(&controller.api, &token, &base, "drain-1", &reference).await;
+    let approval_id = proposed["approval_id"].as_str().unwrap().to_owned();
+    browser
+        .decide(&controller.api, &approval_id, "allow_once")
+        .await;
+
+    let (reached, release) = fixture.gate_next_dispatch();
+    let inflight = tokio::spawn({
+        let state = controller.api.clone();
+        let token = token.clone();
+        let path = format!("{base}/actions/{approval_id}/execute");
+        async move { muse(&state, &token, &path, Some(json!({}))).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut suspend = tokio::spawn({
+        let controller = controller.clone();
+        async move { controller.suspend_for_update().await }
+    });
+    // `suspend_for_update` cancels the active session immediately, yet waits for the
+    // in-flight task holding the engine semaphore/handle to finish unwinding.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !*cancelled.borrow() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut suspend)
+            .await
+            .is_err(),
+        "suspend_for_update must wait until the in-flight engine job drops its handles"
+    );
+
+    release.send(()).unwrap();
+    let suspend_result = tokio::time::timeout(Duration::from_secs(5), suspend)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(suspend_result.is_ok());
+    let receipt = body(inflight.await.unwrap(), StatusCode::OK).await;
+    assert_eq!(receipt["disposition"]["delivery"], "not_delivered");
+    controller.shutdown().await;
+}
+
 struct LoopbackClients {
     origin: String,
     muse: reqwest::Client,

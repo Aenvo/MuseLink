@@ -2904,6 +2904,7 @@ impl ServiceController {
             let mut runtime = self.runtime.lock().await;
             let _ = self.stop_locked(&mut runtime).await;
         }
+        self.computer_use.release_drivers().await;
         let access = self.access.clone();
         let _ = tokio::task::spawn_blocking(move || {
             access.clear_pending_secrets();

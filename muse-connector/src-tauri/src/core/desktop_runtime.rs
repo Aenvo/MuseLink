@@ -478,8 +478,14 @@ impl DesktopRuntime {
         }
     }
 
-    /// Release cached driver file handles (e.g. before in-place Windows updates).
+    /// Wait for any cancelled in-flight driver job to unwind and release cached
+    /// driver file handles (e.g. before in-place Windows updates or shutdown).
     pub(crate) async fn release_drivers(&self) {
+        // `set_online(false)` already cancelled any active session; draining the
+        // single-slot engine semaphore ensures cloned `Active`/`Engine` handles
+        // held by in-flight tasks have dropped before an installer overwrites
+        // `desktop-engines/`. Bound the wait so update prep cannot hang forever.
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.engine_job.acquire()).await;
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
             self.cua_engine.lock().await.take();

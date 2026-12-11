@@ -16,6 +16,8 @@
   - agent-desktop 1.4.0을 사용해 의미 기반 클릭, 값 설정, 체크박스, 소유 관계가 확인된 팝업, 작업 후 다시 읽기를 지원합니다. 세션 취소, 동작 중복 방지, 민감한 내용을 제외한 감사 기록을 제공합니다.
 
 ### 수정 및 개선
+- **데스크톱 작업 롱폴링 조기 완료 및 업데이트 전 드라이버 핸들 정리 대기 수정**: 작업 상태 롱폴링이 작업 후 다시 읽기 완료와 엔진 점유 해제를 기다린 뒤 `complete`를 반환하도록 개선해, 미검증 응답 조기 수신과 직후 관찰의 `409 computer_use_busy` 충돌을 방지합니다. 업데이트 일시 중지 및 종료 시에는 취소된 진행 중 드라이버 작업이 마무리될 때까지 기다린 뒤 모든 드라이버 파일 핸들을 해제합니다.
+  - `desktop_runtime/actions.rs`에 `Phase::Verifying(Receipt)`를 도입해 `action_readback` 종료 후 `Active`(`Arc<Engine>` 파일 잠금)와 `engine_job` 세마포어를 먼저 해제한 뒤 `Complete` 전환 및 대기자 알림을 수행하도록 변경했습니다(세션 취소 시 기존 영수증 유지). `desktop_runtime.rs`의 `release_drivers()`가 최대 5초 한도로 `engine_job`을 비우고 `ServiceController::shutdown`에서도 호출되도록 보강했으며 회귀 테스트 2건을 추가했습니다.
 - **데스크톱 지원 세션 유지, 원격 PIN 승인 및 업데이트 파일 잠금 해제 강화**: 편집기의 저장 전 표시 등 창 제목 변경으로 고정된 세션이 끊기지 않도록 개선하고 승인 카드에 실시간 제목을 표시합니다. 원격 승인 PIN이 설정된 경우 데스크톱 작업 허용에도 PIN 검증을 적용(거부는 PIN 불필요)하고, 작업 후 다시 읽기에도 12초 총 제한 시간을 적용했습니다. 일시 중지·업데이트 전 대체 드라이버 파일 핸들을 해제하고 NSIS 훅에 `desktop-engines/`를 추가했으며 다크 테마 오류 색상과 `remote_only` 로컬 승인 표시를 바로잡았습니다.
   - `desktop_runtime`은 HWND·PID·프로세스 인스턴스·`SetPropW` 4중 고정을 유지하면서 활성 중 제목 완전 일치 종료를 제거하고 `cua.rs`는 실시간 제목을 대조합니다. `cua_engine`을 해제 가능 구조로 바꿔 `ServiceController::suspend_for_update`에서 해제하고, `remote_approval_api.rs` / `app.js`의 `desktop-actions/{id}/decide`에 직렬화 PIN 검증과 입력란을 추가했으며 `computer-use-session.tsx`를 `text-status-error` 및 `remote_only`에 맞췄습니다.
 - **복잡한 Chromium 창의 중첩 콘텐츠 읽기 개선**. 제한된 읽기 깊이를 늘려 편집기처럼 깊은 단계의 컨트롤이 누락되지 않도록 합니다.
