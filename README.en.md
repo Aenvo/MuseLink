@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> ·
+  <a href="README.md">简体中文</a> · <strong>English</strong> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <br>
   <a href="https://github.com/Aenvo/MuseLink/releases/latest">Download latest</a> ·
   <a href="#quick-start">Quick start</a> · <a href="#faq">FAQ</a> · <a href="#build-from-source">Build from source</a> ·
   <a href="CHANGELOG.en.md">Changelog</a>
@@ -45,6 +46,7 @@ MuseLink is built around one idea: secure connection. It solves the problem of M
 - **Multi-Muse tokens & folder-tree scoping**: Issue separate tokens for multiple Muses on one host (stored on disk as SHA-256 hashes only), scope per-token operations and authorized folder/subfolder trees, toggle/rotate/revoke individually, sync Muse names automatically, and verify caller identity with AI-immutable Muse notes in logs and approvals.
 - **Scoped file access & fast transfer**: Authorize selected folders or local fixed drives with built-in credential and system-path protection, OS handle verification against path escape, fast indexed search, chunked large-file reads, and raw binary streaming.
 - **Sandboxed commands, cross-device remote approval & out-of-band isolation (Windows / Linux / macOS)**: Off by default; when enabled, Muse runs project commands inside a write-restricted sandbox (per-workspace SID on Windows; `bubblewrap` with automatic kernel Landlock LSM fallback on Linux; built-in Seatbelt / `sandbox-exec` on macOS) and you can optionally enable an out-of-band Remote Approval Console (`/approval`, 404 by default) from another computer or phone browser with an independent high-risk PIN, memory-only tiered timed auto-approve, and L1 emergency token disable—Muse tokens and approval sessions are strictly isolated so even a prompt-injected AI cannot self-approve or expand authorized folders.
+- **Native 4-language experience (简体中文 · English · 日本語 · 한국어)**: The desktop app, cross-device Remote Approval Console, tray & native notifications, and documentation are all natively localized; first launch automatically matches your system locale (defaulting to English otherwise) and can be switched anytime in Settings.
 
 ## App preview
 
@@ -110,7 +112,7 @@ All screenshots above are captured from MuseLink `v0.6.0`–`v0.6.3` using synth
 | Remote file tools | Let Muse search rapidly by file name, list folders, read and write files, and create folders, with chunked large-file reads and `raw=1` raw binary streaming. |
 | Controlled command execution | Off by default; when enabled, lets Muse remotely run developer tools and controlled shells (`powershell`/`cmd` on Windows, `sh`/`bash` on Linux, `zsh`/`bash`/`sh` on macOS) inside authorized project subfolders under a Windows / Linux / macOS write-restricted sandbox, 3-tier approvals, and optional cross-device remote approval & tiered timed auto-approve. |
 | Dedicated tokens | Issue separate tokens for multiple Muses under **Connection** (stored as SHA-256 hashes only with one-time reveal), scope per-token operations and folders, copy tailored setup instructions, toggle/rotate/revoke individually, sync Muse names automatically, and audit caller sources with automatic token redaction. |
-| Desktop controls | Unified **All types** log timeline merging access and runtime events with filter types (All types / File operations / Command execution / Approvals / Access logs / Runtime logs), keyword search, and default folding of repeated `health 200` probes; inspect disk usage, clear or export logs (`JSONL`/`CSV`), and manage the local file index under **Settings → Data**; supports background silent update checks, native desktop update notifications on Windows / macOS / Linux (toggleable in Settings), a tray-menu shortcut to the update dialog, synced in-app changelog/release-notes modals, silent launch at startup, configurable minimize-to-tray on close, clean child-process teardown on exit, and Simplified Chinese / English / Japanese / Korean UI. |
+| Desktop controls | Unified **All types** log timeline merging access and runtime events with filter types (All types / File operations / Command execution / Approvals / Access logs / Runtime logs), keyword search, and default folding of repeated `health 200` probes; inspect disk usage, clear or export logs (`JSONL`/`CSV`), and manage the local file index under **Settings → Data**; supports background silent update checks, native desktop update notifications on Windows / macOS / Linux (toggleable in Settings), a tray-menu shortcut to the update dialog, synced in-app changelog/release-notes modals, silent launch at startup, configurable minimize-to-tray on close, clean child-process teardown on exit, and 简体中文 / English / 日本語 / 한국어 UI. |
 
 ## Download and install
 

@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> ·
+  <strong>简体中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
+  <br>
   <a href="https://github.com/Aenvo/MuseLink/releases/latest">下载最新版</a> ·
   <a href="#使用指南">使用指南</a> · <a href="#常见问题">常见问题</a> · <a href="#从源码构建">源码构建</a> ·
   <a href="CHANGELOG.md">更新日志</a>
@@ -45,6 +46,7 @@ MuseLink 的定位是安全连接：解决 Muse 碰不到本地电脑的问题�
 - **多 Muse 独立令牌与树形分权**：单台电脑可为多个 Muse 分别签发独立专用令牌（磁盘仅保存 SHA-256 哈希），按令牌独立限定操作开关与树形子目录范围，支持单令牌启停/轮换/撤销与 Muse 名称自动同步，日志与审批弹窗清晰标注来源与 Muse 备注。
 - **细粒度授权与高速传输**：支持指定文件夹或本机固定磁盘授权，默认保护凭证与敏感系统路径，经内核句柄校验防逃逸，支持快速索引搜索、大文件分片与原生二进制直传。
 - **沙箱命令、跨设备远程审批与带外零信任隔离（Windows / Linux / macOS）**：默认关闭；按需开启后可在写受限沙箱（Windows 独立工作区 SID，Linux 优先 `bubblewrap` 隔离并自动回退内核 Landlock LSM，macOS 内置 Seatbelt / `sandbox-exec`）内运行项目命令，并可开启完全带外隔离的跨设备独立审批台（`/approval`，默认 404），在手机或另一台电脑浏览器实时审批、设置独立高风险确认密码（PIN）、按需开启仅存内存的分档限时免审批，或 L1 一键紧急停用令牌——Muse 令牌与审批凭证严格单向隔离，即使 AI 遭遇 Prompt Injection 也无法自批或扩大授权目录。
+- **原生四语体验（简体中文 · English · 日本語 · 한국어）**：桌面客户端、跨设备远程审批台、托盘与系统通知以及文档均原生支持四种语言；首次启动自动匹配系统语言（其他语言环境默认英文），也可随时在设置中切换。
 
 ## 界面预览
 
