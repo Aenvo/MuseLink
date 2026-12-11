@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import FileAccessPanel from "@/components/file-access-panel";
 import RemoteApprovalPanel from "@/components/remote-approval-panel";
+import RevokeTimedGrantsDialog, { formatTimedRemaining } from "@/components/revoke-timed-grants-dialog";
+import RunningJobsPopover from "@/components/running-jobs-popover";
 import TimedGrantDialog from "@/components/timed-grant-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,18 +12,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import type { Confirmation } from "@/components/feedback";
-import type { BridgeModel } from "@/lib/use-bridge";
+import type { BridgeModel, RevokeTimedOutcome } from "@/lib/use-bridge";
 
 const SESSIONS_PAGE_SIZE = 6;
-
-function formatRemaining(msLeft: number) {
-  const totalSec = Math.max(0, Math.ceil(msLeft / 1000));
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(h)}:${pad(m)}:${pad(s)}`;
-}
 
 export default function Roots({
   bridge,
@@ -41,6 +35,8 @@ export default function Roots({
 }) {
   const { t } = useLanguage();
   const [timedOpen, setTimedOpen] = useState(false);
+  const [revokeOpen, setRevokeOpen] = useState(false);
+  const [revokePreselect, setRevokePreselect] = useState<string[] | null>(null);
   const [sessionPage, setSessionPage] = useState(1);
   const [now, setNow] = useState(() => Date.now());
   const snapshot = bridge.snapshot;
@@ -69,8 +65,11 @@ export default function Roots({
     (safeSessionPage - 1) * SESSIONS_PAGE_SIZE,
     safeSessionPage * SESSIONS_PAGE_SIZE,
   );
-  const hasExecTokens = snapshot.agent_tokens.some((tok) => tok.enabled && tok.effective_exec);
+  const execTokens = snapshot.agent_tokens.filter((tok) => tok.enabled && tok.effective_exec);
+  const hasExecTokens = execTokens.length > 0;
   const hasActiveTimedGrants = timedGrants.length > 0;
+  const activeGrantTokenIds = new Set(timedGrants.map((g) => g.token_id));
+  const hasRemainingUngrantedTokens = hasActiveTimedGrants && execTokens.some((tok) => !activeGrantTokenIds.has(tok.id));
 
   return (
     <div className="page-stack">
@@ -224,7 +223,7 @@ export default function Roots({
               {execEnabled ? (
                 <>
                   <Separator />
-                  <div className="flex flex-col gap-5">
+                  <div id="auto-exec-section" tabIndex={-1} className="flex scroll-mt-4 flex-col gap-5 focus-visible:outline-none">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -247,12 +246,8 @@ export default function Roots({
                           if (next) {
                             setTimedOpen(true);
                           } else {
-                            void bridge.run(
-                              t("正在收回限时免审批"),
-                              "revoke_all_timed_auto_approve",
-                              { abortRunning: true },
-                              t("已收回限时免审批并中止运行中命令"),
-                            );
+                            setRevokePreselect(null);
+                            setRevokeOpen(true);
                           }
                         }}
                       />
@@ -290,26 +285,57 @@ export default function Roots({
                               </span>
                               <span className="text-xs text-foreground/90">·</span>
                               <span className="text-xs tabular-nums text-foreground/90">
-                                {t("剩余 {0}", formatRemaining(grant.expires_at_ms - now))}
+                                {t("剩余 {0}", formatTimedRemaining(grant.expires_at_ms - now, t))}
                               </span>
                             </div>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() =>
-                                void bridge.run(
-                                  t("正在收回限时免审批"),
-                                  "revoke_timed_auto_approve",
-                                  { tokenId: grant.token_id, abortRunning: true },
-                                  t("已收回限时免审批并中止运行中命令"),
-                                )
-                              }
-                            >
-                              {t("收回授权")}
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-3">
+                              {grant.running_jobs > 0 ? (
+                                <RunningJobsPopover grant={grant} now={now} busy={busy} bridge={bridge} />
+                              ) : null}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (grant.running_jobs > 0 || grant.active_sessions > 0) {
+                                    setRevokePreselect([grant.token_id]);
+                                    setRevokeOpen(true);
+                                  } else {
+                                    void bridge
+                                      .run<RevokeTimedOutcome>(
+                                        t("正在收回限时免审批"),
+                                        "revoke_timed_auto_approve_batch",
+                                        {
+                                          tokenIds: [grant.token_id],
+                                          abortRunning: false,
+                                          clearSessions: false,
+                                        },
+                                      )
+                                      .then((res) => {
+                                        if (res.ok) {
+                                          toast.success(t("已收回限时免审批"));
+                                        }
+                                      });
+                                  }
+                                }}
+                              >
+                                {t("收回授权")}
+                              </Button>
+                            </div>
                           </div>
                         ))}
+                        {hasRemainingUngrantedTokens ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            className="w-full border-dashed"
+                            onClick={() => setTimedOpen(true)}
+                          >
+                            {t("+ 为其他 Muse 开启")}
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -329,6 +355,12 @@ export default function Roots({
       ) : null}
 
       <TimedGrantDialog open={timedOpen} onOpenChange={setTimedOpen} bridge={bridge} />
+      <RevokeTimedGrantsDialog
+        open={revokeOpen}
+        onOpenChange={setRevokeOpen}
+        bridge={bridge}
+        preselectedIds={revokePreselect}
+      />
     </div>
   );
 }

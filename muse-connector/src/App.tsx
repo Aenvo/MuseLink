@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Toaster } from "@/components/ui/sonner";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/status-badge";
 import { ConfirmAction, Notice, type Confirmation } from "@/components/feedback";
@@ -16,6 +16,7 @@ import ApprovalDialog from "@/components/approval-dialog";
 import ComputerUseSession from "@/components/computer-use-session";
 import ConnectionSwitchDialog from "@/components/connection-switch-dialog";
 import ChangelogDialog from "@/components/changelog-dialog";
+import RevokeTimedGrantsDialog, { formatTimedRemaining } from "@/components/revoke-timed-grants-dialog";
 import UpdateNotice from "@/components/update-notice";
 import { useBridge, type BridgeModel, type TunnelStatus } from "@/lib/use-bridge";
 import { useUpdater } from "@/lib/use-updater";
@@ -66,6 +67,8 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [changelogModal, setChangelogModal] = useState<"all" | "release" | null>(null);
   const [bannerNow, setBannerNow] = useState(() => Date.now());
+  const [revokeBannerOpen, setRevokeBannerOpen] = useState(false);
+  const [revokeBannerPreselect, setRevokeBannerPreselect] = useState<string[] | null>(null);
   const openUpdatePromptRef = useRef<() => void>(() => {});
   const updater = useUpdater(s, bridge.windowVisible, () => openUpdatePromptRef.current());
   const activeTimedGrants = s?.timed_grants ?? [];
@@ -261,54 +264,159 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const presentation = connectionPresentation(t, s, busy);
   const needsAttention = !!s?.connection_configured && !s.setup_error && (presentation.tone === "warning" || presentation.tone === "error");
   const showConnectionControl = !!s && (!paused || s.connection_configured && !guiding);
-  const leadTimedGrant = activeTimedGrants.find((g) => g.tier === "full") ?? activeTimedGrants[0] ?? null;
-  const formatBannerTime = (msLeft: number) => {
-    const totalSec = Math.max(0, Math.ceil(msLeft / 1000));
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const sec = totalSec % 60;
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${pad(h)}:${pad(m)}:${pad(sec)}`;
-  };
+  const bannerGroups = (["full", "sandbox"] as const)
+    .map((tier) => ({
+      tier,
+      grants: activeTimedGrants
+        .filter((g) => g.tier === tier)
+        .sort((a, b) => a.expires_at_ms - b.expires_at_ms),
+    }))
+    .filter((group) => group.grants.length > 0);
   return <TooltipProvider><main className="flex h-full flex-col overflow-hidden" style={{ "--setup-guide-space": `${guideSpace}px` } as CSSProperties}>
-    {leadTimedGrant ? (
-      <div
-        role="alert"
-        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium ${
-          leadTimedGrant.tier === "full"
-            ? "border-status-error/30 bg-banner-full-bg text-banner-full-fg"
-            : "border-status-warning/30 bg-banner-sandbox-bg text-banner-sandbox-fg"
-        }`}
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <AlertTriangle className="size-4 shrink-0" />
-          <span>
-            {leadTimedGrant.tier === "full"
-              ? t("完全放行进行中：{0}", leadTimedGrant.token_label)
-              : t("沙箱内免审批进行中：{0}", leadTimedGrant.token_label)}
-          </span>
-          <span className="rounded-full bg-black/30 px-2 py-0.5 font-mono tabular-nums">
-            {formatBannerTime(leadTimedGrant.expires_at_ms - bannerNow)}
-          </span>
-        </div>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 border-white/35 bg-black/30 px-2.5 text-xs text-white hover:bg-black/50 hover:text-white"
-          disabled={!!busy}
-          onClick={() =>
-            void bridge.run(
-              t("正在收回限时免审批"),
-              "revoke_all_timed_auto_approve",
-              { abortRunning: true },
-              t("已收回限时免审批并中止运行中命令"),
-            )
-          }
+    {bannerGroups.map(({ tier, grants }) => {
+      const leadGrant = grants[0];
+      const isMulti = grants.length > 1;
+      const groupRunningJobs = grants.reduce((sum, g) => sum + g.running_jobs, 0);
+      const groupRunningMuseCount = grants.filter((g) => g.running_jobs > 0).length;
+      const remainingText = formatTimedRemaining(leadGrant.expires_at_ms - bannerNow, t);
+      const multiTemplate = isMulti
+        ? (tier === "full"
+          ? t("完全放行状态：{0} 等 {1} 个 Muse", "\u0000", grants.length)
+          : t("沙箱内免审批状态：{0} 等 {1} 个 Muse", "\u0000", grants.length))
+        : null;
+      const [multiBefore, multiAfter] = multiTemplate ? multiTemplate.split("\u0000") : ["", ""];
+      const singleTemplate = !isMulti
+        ? (tier === "full"
+          ? t("完全放行状态：{0}", "\u0000")
+          : t("沙箱内免审批状态：{0}", "\u0000"))
+        : null;
+      const [singleBefore, singleAfter] = singleTemplate ? singleTemplate.split("\u0000") : ["", ""];
+      return (
+        <div
+          key={tier}
+          role="alert"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium ${
+            tier === "full"
+              ? "border-status-error/30 bg-banner-full-bg text-banner-full-fg"
+              : "border-status-warning/30 bg-banner-sandbox-bg text-banner-sandbox-fg"
+          }`}
         >
-          {t("收回授权并中止")}
-        </Button>
-      </div>
-    ) : null}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span className="inline-flex min-w-0 items-center">
+              {isMulti ? (
+                <>
+                  <span className="whitespace-pre">{multiBefore}</span>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={() => navigate("roots", "auto-exec-section")}
+                        className="inline-block max-w-36 cursor-pointer truncate border-b border-current/80 pb-px leading-4 align-bottom transition-colors hover:border-current focus-visible:outline-none"
+                      >
+                        {leadGrant.token_label}
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="bottom"
+                      align="start"
+                      sideOffset={8}
+                      className="w-80 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+                      arrowClassName="bg-popover fill-popover"
+                    >
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2 border-b border-border pb-2 text-xs">
+                          <span className="font-medium text-muted-foreground">
+                            {t("已授权的 Muse（{0}）", grants.length)}
+                          </span>
+                          {groupRunningMuseCount > 0 ? (
+                            <span className="font-medium text-status-warning tabular-nums">
+                              {t("{0} 个执行中", groupRunningMuseCount)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          {grants.map((grant) => (
+                            <div
+                              key={grant.grant_id}
+                              className="flex flex-col gap-1 rounded-lg border border-border/80 bg-muted/45 px-2.5 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="truncate text-xs font-medium text-foreground">
+                                    {grant.token_label}
+                                  </span>
+                                  <Badge
+                                    variant={grant.tier === "full" ? "danger" : "warning"}
+                                    className="px-1.5 py-0 text-[10px] leading-4"
+                                  >
+                                    {grant.tier === "full" ? t("完全放行") : t("沙箱内免审批")}
+                                  </Badge>
+                                </div>
+                                {grant.running_jobs > 0 ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-status-warning tabular-nums">
+                                    <span className="size-1.5 rounded-full bg-status-warning" aria-hidden="true" />
+                                    {t("执行中 · {0}", grant.running_jobs)}
+                                  </span>
+                                ) : (
+                                  <span className="shrink-0 text-[11px] text-muted-foreground">{t("空闲")}</span>
+                                )}
+                              </div>
+                              <div className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {t("剩余 {0}", formatTimedRemaining(grant.expires_at_ms - bannerNow, t))}
+                              </div>
+                              {grant.running_preview ? (
+                                <div className="truncate font-mono text-[11px] text-muted-foreground/85">
+                                  {grant.running_preview}
+                                </div>
+                              ) : null}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </TooltipContent>
+                  </Tooltip>
+                  <span className="whitespace-pre">{multiAfter}</span>
+                </>
+              ) : (
+                <>
+                  <span className="whitespace-pre">{singleBefore}</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate("roots", "auto-exec-section")}
+                    className="inline-block max-w-44 cursor-pointer truncate border-b border-current/80 pb-px leading-4 align-bottom transition-colors hover:border-current focus-visible:outline-none"
+                    title={leadGrant.token_label}
+                  >
+                    {leadGrant.token_label}
+                  </button>
+                  <span className="whitespace-pre">{singleAfter}</span>
+                </>
+              )}
+            </span>
+            <span className="rounded-full bg-black/30 px-2 py-0.5 font-mono tabular-nums">
+              {isMulti ? t("最早结束 · {0}", remainingText) : remainingText}
+            </span>
+            {groupRunningJobs > 0 ? (
+              <span className="rounded-full bg-black/30 px-2 py-0.5 tabular-nums">
+                {t("命令执行中 · {0}", groupRunningJobs)}
+              </span>
+            ) : null}
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 border-white/35 bg-black/30 px-2.5 text-xs text-white hover:bg-black/50 hover:text-white"
+            disabled={!!busy}
+            onClick={() => {
+              setRevokeBannerPreselect(grants.map((g) => g.token_id));
+              setRevokeBannerOpen(true);
+            }}
+          >
+            {t("收回授权")}
+          </Button>
+        </div>
+      );
+    })}
     <header className="app-shell app-header flex shrink-0 items-center justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3"><h1 className="text-xl leading-7 font-semibold">{t("MuseLink")}</h1>{s ? <Badge variant="outline">{s.profile === "development" ? t("开发隔离") : `v${s.version}`}</Badge> : null}</div>
@@ -405,6 +513,12 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
     }} />
     <ApprovalDialog bridge={bridge} />
     <ConnectionSwitchDialog bridge={bridge} />
+    <RevokeTimedGrantsDialog
+      open={revokeBannerOpen}
+      onOpenChange={setRevokeBannerOpen}
+      bridge={bridge}
+      preselectedIds={revokeBannerPreselect}
+    />
   </main><Toaster theme="dark" richColors={false} containerAriaLabel={t("通知")}
     position={guideVisible ? "top-left" : "bottom-right"}
     toastOptions={{ className: guideVisible ? "setup-guide-toast" : undefined, closeButtonAriaLabel: t("关闭") }} closeButton /></TooltipProvider>;

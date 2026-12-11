@@ -1,8 +1,8 @@
 {
   "name": "muse-connector",
   "private": true,
-  "version": "0.6.2",
-  "description": "MuseLink desktop UI for securely connecting multiple Muses to Windows, Linux, and macOS via Tailnet-only Serve or encrypted HTTPS tunnels, with per-Muse folder-tree tokens, OS-handle file isolation, native write-restricted command sandboxes (Windows SID / Linux bubblewrap+Landlock / macOS Seatbelt), and out-of-band cross-device remote approval with PIN.",
+  "version": "0.6.3",
+  "description": "MuseLink desktop UI for securely connecting Muse to Windows, Linux, and macOS via Muse's official custom connector (no Muse account credentials) — per-Muse folder-tree tokens, OS-handle file isolation, native write-restricted command sandboxes, and out-of-band remote approval with PIN.",
   "license": "MIT",
   "homepage": "https://github.com/Aenvo/MuseLink",
   "repository": {

@@ -147,6 +147,9 @@
             </button>
           </div>
           <div id="timed-list" class="stack-sm"></div>
+          <div id="timed-add-row" class="hidden">
+            <button id="timed-add-btn" class="btn btn-outline btn-sm timed-add-btn" type="button"></button>
+          </div>
         </section>
 
         <!-- Active 4h Sessions -->
@@ -200,10 +203,19 @@
       </div>
 
       <div class="modal-body">
-        <label class="field">
-          <span id="tm-token-label" class="field-label"></span>
+        <div class="field">
+          <div class="field-head-row">
+            <span id="tm-token-label" class="field-label"></span>
+            <div id="tm-token-toolbar" class="check-toolbar-actions hidden">
+              <button id="tm-select-ungranted-btn" class="link-btn" type="button"></button>
+              <span id="tm-selected-count" class="muted tiny"></span>
+            </div>
+          </div>
           <select id="tm-token-select" class="input select-input"></select>
-        </label>
+          <div id="tm-token-checklist" class="check-list-box hidden"></div>
+          <p id="tm-full-single-hint" class="muted tiny hidden"></p>
+          <p id="tm-overwrite-hint" class="warn-hint tiny hidden"></p>
+        </div>
 
         <div class="field">
           <span id="tm-tier-label" class="field-label"></span>
@@ -220,10 +232,15 @@
             <button type="button" class="preset-btn" data-sec="1800" id="tm-preset-1800"></button>
             <button type="button" class="preset-btn" data-sec="3600" id="tm-preset-3600"></button>
             <button type="button" class="preset-btn" data-sec="custom" id="tm-custom-btn"></button>
+            <button type="button" class="preset-btn" data-sec="custom_days" id="tm-custom-days-btn"></button>
           </div>
           <div id="tm-custom-wrap" class="custom-hours hidden">
             <input id="tm-hours-input" class="input input-mono" type="number" min="1" max="24" step="1" value="2" />
             <span id="tm-hours-unit" class="muted small"></span>
+          </div>
+          <div id="tm-custom-days-wrap" class="custom-hours hidden">
+            <input id="tm-days-input" class="input input-mono" type="number" min="1" max="7" step="1" value="3" />
+            <span id="tm-days-unit" class="muted small"></span>
           </div>
         </div>
 
@@ -284,6 +301,64 @@
       <div class="modal-actions">
         <button id="tm-cancel-btn" class="btn btn-secondary" type="button"></button>
         <button id="tm-confirm-btn" class="btn btn-warn-confirm" type="button" disabled></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Revoke Timed Auto-Approve Modal (multi-select with live running status) -->
+  <div id="revoke-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rm-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-row">
+          <div class="modal-title-left">
+            <svg id="rm-warn-svg" class="modal-warn-icon warn-amber" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path>
+              <path d="M12 9v4"></path>
+              <path d="M12 17h.01"></path>
+            </svg>
+            <h2 id="rm-title"></h2>
+          </div>
+          <button id="rm-close-btn" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+        <p id="rm-lead" class="modal-lead"></p>
+      </div>
+
+      <div class="modal-body">
+        <div class="field">
+          <div class="field-head-row">
+            <span id="rm-list-label" class="field-label"></span>
+            <div class="check-toolbar-actions">
+              <button id="rm-toggle-all-btn" class="link-btn" type="button"></button>
+              <button id="rm-select-running-btn" class="link-btn hidden" type="button"></button>
+              <span id="rm-selected-count" class="muted tiny"></span>
+            </div>
+          </div>
+          <div id="rm-grant-list" class="check-list-box"></div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="rm-abort-checkbox" class="ack-checkbox tier-full" type="checkbox" checked />
+          <span id="rm-abort-label"></span>
+        </label>
+
+        <label id="rm-sessions-row" class="checkbox-row hidden">
+          <input id="rm-sessions-checkbox" class="ack-checkbox" type="checkbox" checked />
+          <span id="rm-sessions-label"></span>
+        </label>
+
+        <div id="rm-warning-box" class="revoke-warn-box hidden"></div>
+        <div id="rm-error" class="alert alert-danger hidden"></div>
+      </div>
+
+      <div class="modal-actions modal-actions-flex">
+        <button id="rm-cancel-btn" class="btn btn-secondary" type="button"></button>
+        <button id="rm-pick-all-btn" class="btn btn-outline hidden" type="button"></button>
+        <button id="rm-confirm-btn" class="btn btn-danger-confirm" type="button" disabled></button>
       </div>
     </div>
   </div>

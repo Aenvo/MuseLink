@@ -36,6 +36,17 @@
 - **承認ダイアログの表示順**。このデバイスで接続切り替えの確認中は、切り替えのダイアログを先に表示します。確認画面を閉じると、保留中のデスクトップ承認が再表示されます。
 - **Windows デスクトップ支援用ドライバーを同梱**。通常のコントロール取得がタイムアウトした際は、承認済みウィンドウのラベルを読み取り専用で取得できます。
 
+## [v0.6.3] - 2026-12-10
+
+### 新機能
+- **複数 Muse トークンの同時期限付き自動承認・複数選択付与／取り消し・実行中コマンドの個別制御に対応**（[#52](https://github.com/Aenvo/MuseLink/issues/52)）：デスクトップ版とリモート承認コンソール（`/approval`）の双方で、複数の Muse トークンがそれぞれ独立した期限付き自動承認を同時に保持できるようになりました（単一トークン時は従来どおりシンプル表示、複数トークン時はサンドボックス層の一括選択付与や他 Muse への追加に対応し、完全許可は引き続き 1 トークンずつの付与に限定）。デスクトップ上部バナーはレベル別にグループ表示して対象箇所へ直接ジャンプでき、有効一覧の実行中インジケーターにホバーすると詳細ポップオーバーからコマンド全文コピー・作業ディレクトリ・経過時間確認および単体／トークン単位の中断が可能で、取り消し時は統合複数選択ダイアログから選択取り消しまたは一括取り消し確認を行えます。
+  - `core/exec_runtime.rs`・`service.rs`・`lib.rs`・`core/remote_approval_api.rs` に原子的複数付与（`grant_timed_auto_approve_batch`）・選択取り消し（`RevokeTimedOutcome` を返す `revoke_timed_grants`）・実行中ジョブ中断コマンド（`abort_exec_job`／`abort_running_exec_jobs`）を追加し、`TimedGrantView` に `running_jobs`・`running_preview`・`running_job_items`・`active_sessions` とデスクトップ向け実行状態通知を追加。一括取り消し時に未付与トークンの手動実行ジョブを誤中断しないよう修正し、上書き（`replaced_grant`）・自然失効（`timed_grant_expired`）・権限変更時の監査記録を補完しました。
+  - `src/components/revoke-timed-grants-dialog.tsx`・`src/components/running-jobs-popover.tsx`・`src/components/ui/popover.tsx` を新設し、`timed-grant-dialog.tsx`・`roots.tsx`・`App.tsx`・`tray.rs`・`remote_approval_assets/{index.html,app.js,app.css}` および 4 言語 UI 文言を同期しました。
+- **サンドボックス内期限付き自動承認（レベル 2）に最大 7 日間の日数指定を追加（メモリ限定・非永続を維持）**（[#52](https://github.com/Aenvo/MuseLink/issues/52)）：「時間指定（1–24 時間）」の後ろにレベル 2 専用の「日数指定（1–7 日）」を追加し、24 時間超は 5 秒カウントダウン・日数再入力および設定済みリモート PIN 照合を必須としました。完全許可（レベル 3）は 24 時間上限を厳守し、すべてメモリ限定（再起動・更新・一時停止・トークン停止で即消去）を維持したうえ、単調クロック＋壁時計の二重期限検証と自動期限クリーンアップによりスリープ時の期限延長や `00:00:00` 残留を解消しました。
+  - `core/exec_runtime.rs` で上限を `MAX_TIMED_GRANT_SANDBOX_SECS`（7 日）と `MAX_TIMED_GRANT_FULL_SECS`（24 時間）に分離し、`TimedGrantTier::requires_remote_pin`・二重期限チェック・非同期期限監視タスクを追加。複数日カウントダウン表示と `SECURITY.md`・4 言語 `README*.md` を同期しました。
+- **ログ画面とエクスポートダイアログで単一 Muse 単位の絞り込み・個別エクスポート・照合状態表示に対応**（[#52](https://github.com/Aenvo/MuseLink/issues/52)）：「ログ」画面のフィルターバーと刷新した「ログをエクスポート」ダイアログの双方で、特定の Muse ごとに記録を絞り込んで個別出力できるようになりました（選択中の Muse を自動引き継ぎしてファイル名へ付与、CSV に `token_id` 列を追加、形式選択を JSONL / CSV カードと出力ファイル名プレビューへ改善し、ポーリングに伴うちらつきを解消して照合完了までエクスポートボタンを無効化）。詳細ダイアログでは Muse 名と操作元を分けて表示し、期限付き自動承認の自然失効も分かりやすく表示します。
+  - `src/pages/logs.tsx` と `src/components/log-export-dialog.tsx` で `buildLogTokenOptions` および `token_id`／`token_name` フィルターを共通化し、`/internal/timed-grant-expired` の表示・承認分類、バックグラウンドスナップショット更新による再読込ちらつき修正、デバウンス照合状態表示および実行ログ併用時の案内を追加しました。
+
 ## [v0.6.2] - 2026-12-10
 
 ### 新機能

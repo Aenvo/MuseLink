@@ -16,6 +16,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Notice } from "@/components/feedback";
 import LogExportDialog, {
+  buildLogTokenOptions,
   filterLogRows,
   isApprovalEntry,
   isSteadyHealthProbe,
@@ -162,6 +163,16 @@ function formatDisplaySummary(entry: ParsedLog, foldedHealthCount: number, t: Re
     const detail = entry.object?.path ? String(entry.object.path) : "";
     return `${token}${t("限时免审批变更")} ${detail}`.trim();
   }
+  if (endpoint === "/internal/timed-grant-expired") {
+    const token = entry.object?.token_name ? `[${String(entry.object.token_name)}] ` : "";
+    const detail = entry.object?.path ? String(entry.object.path) : "";
+    return `${token}${t("限时免审批已到期")} ${detail}`.trim();
+  }
+  if (endpoint === "/internal/exec-abort") {
+    const token = entry.object?.token_name ? `[${String(entry.object.token_name)}] ` : "";
+    const detail = entry.object?.path ? String(entry.object.path) : "";
+    return `${token}${t("手动中止命令")} ${detail}`.trim();
+  }
   if (endpoint.startsWith("/approval/api/approvals/decide")) {
     const detail = entry.object?.path ? String(entry.object.path) : "";
     const actor = entry.object?.actor ? ` (${String(entry.object.actor)})` : "";
@@ -245,8 +256,8 @@ function buildDetailFields(entry: ParsedLog, t: ReturnType<typeof useLanguage>["
 
   const tokenName = typeof obj.token_name === "string" && obj.token_name.trim() ? obj.token_name.trim() : null;
   const actor = typeof obj.actor === "string" && obj.actor.trim() ? obj.actor.trim() : null;
-  if (tokenName) items.push({ label: t("来源"), value: tokenName });
-  else if (actor) items.push({ label: t("来源"), value: actor });
+  if (tokenName) items.push({ label: t("Muse"), value: tokenName });
+  if (actor) items.push({ label: t("操作方"), value: actor, mono: true });
 
   const method = typeof obj.method === "string" && obj.method.trim() ? obj.method.trim() : null;
   const endpoint = typeof obj.endpoint === "string" && obj.endpoint.trim() ? obj.endpoint.trim() : null;
@@ -309,11 +320,17 @@ const LogTableRow = memo(function LogTableRow({
       </TableCell>
       <TableCell className="w-[1%] whitespace-nowrap">
         <div className="flex items-center gap-1.5">
-          {resultVariant ? (
-            <Badge variant={resultVariant}>{resultLabel}</Badge>
-          ) : (
-            <span className="text-caption tabular-nums text-muted-foreground">{resultLabel}</span>
-          )}
+          <span
+            className={`text-caption tabular-nums ${
+              resultVariant === "danger"
+                ? "text-danger-foreground"
+                : resultVariant === "warning"
+                  ? "text-warning-foreground"
+                  : "text-muted-foreground"
+            }`}
+          >
+            {resultLabel}
+          </span>
           {foldedHealthCount > 1 ? <Badge variant="secondary">×{foldedHealthCount}</Badge> : null}
         </div>
       </TableCell>
@@ -348,6 +365,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query.toLocaleLowerCase());
   const [resultFilter, setResultFilter] = useState("all");
+  const [tokenFilter, setTokenFilter] = useState("all");
   const [windowMinutes, setWindowMinutes] = useState("all");
   const [frozen, setFrozen] = useState<LogEntries | null>(null);
   const [detail, setDetail] = useState<ParsedLog | null>(null);
@@ -365,15 +383,24 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   }, [copied]);
   useEffect(() => {
     setPage(1);
-  }, [scope, search, windowMinutes, resultFilter, collapseHealth, pageSize]);
+  }, [scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth, pageSize]);
   const activeRecords = frozen ?? feed.records;
+  const tokenOptions = useMemo(
+    () => buildLogTokenOptions(bridge.snapshot?.agent_tokens, activeRecords.audit),
+    [bridge.snapshot?.agent_tokens, activeRecords.audit],
+  );
+  useEffect(() => {
+    if (tokenFilter !== "all" && !tokenOptions.some(opt => opt.value === tokenFilter)) {
+      setTokenFilter("all");
+    }
+  }, [tokenFilter, tokenOptions]);
   const source = useMemo(() => {
     if (scope === "all") return mergeCombinedLogs(activeRecords.audit, activeRecords.runtime);
     if (scope === "runtime") return activeRecords.runtime;
     return activeRecords.audit;
   }, [activeRecords, scope]);
   const rows = useMemo<DisplayLogRow[]>(() => {
-    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, Date.now()).reverse();
+    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, Date.now(), tokenFilter).reverse();
     const shouldFoldHealth = collapseHealth && (scope === "all" || scope === "audit");
     if (!shouldFoldHealth) {
       return filtered.map(entry => ({
@@ -404,7 +431,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
       }
     }
     return grouped;
-  }, [source, scope, search, windowMinutes, resultFilter, collapseHealth]);
+  }, [source, scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth]);
   const newCount = useMemo(() => {
     if (!frozen) return 0;
     const countKind = (kind: LogKind) => {
@@ -459,7 +486,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-3 min-[600px]:grid-cols-[auto_auto_auto_minmax(0,1fr)]">
+        <div className="grid grid-cols-2 gap-3 min-[760px]:grid-cols-[auto_auto_auto_auto_minmax(0,1fr)]">
           <Select value={windowMinutes} onValueChange={setWindowMinutes}>
             <SelectTrigger id="log-time" aria-label={t("时间范围")} className="w-full min-[600px]:w-auto">
               <SelectValue />
@@ -504,7 +531,22 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
               </SelectGroup>
             </SelectContent>
           </Select>
-          <div className="col-span-2 flex items-center gap-2 min-[600px]:col-span-1">
+          {tokenOptions.length > 0 ? (
+            <Select value={tokenFilter} onValueChange={setTokenFilter}>
+              <SelectTrigger id="log-token" aria-label={t("按 Muse 筛选")} className="w-full min-[760px]:w-auto">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value="all">{t("全部 Muse")}</SelectItem>
+                  {tokenOptions.map(opt => (
+                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          ) : null}
+          <div className="col-span-2 flex items-center gap-2 min-[760px]:col-span-1">
             <div className="relative min-w-0 flex-1">
               <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -689,6 +731,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
       initialResult={resultFilter}
       initialWindow={windowMinutes}
       initialQuery={query}
+      initialTokenFilter={tokenFilter}
     />
   </div>;
 }

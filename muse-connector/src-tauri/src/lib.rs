@@ -351,7 +351,7 @@ fn clear_remote_approval_pin(state: tauri::State<'_, Services>) -> Result<(), St
     state.clear_remote_approval_pin()
 }
 #[tauri::command]
-fn grant_timed_auto_approve(
+async fn grant_timed_auto_approve(
     token_id: String,
     tier: core::exec_runtime::TimedGrantTier,
     duration_sec: u64,
@@ -360,16 +360,48 @@ fn grant_timed_auto_approve(
     state.grant_timed_auto_approve(&token_id, tier, duration_sec)
 }
 #[tauri::command]
-fn revoke_timed_auto_approve(
+async fn grant_timed_auto_approve_batch(
+    token_ids: Vec<String>,
+    tier: core::exec_runtime::TimedGrantTier,
+    duration_sec: u64,
+    state: tauri::State<'_, Services>,
+) -> Result<Vec<core::exec_runtime::TimedGrantView>, String> {
+    state.grant_timed_auto_approve_batch(&token_ids, tier, duration_sec)
+}
+#[tauri::command]
+async fn revoke_timed_auto_approve(
     token_id: String,
     abort_running: bool,
     state: tauri::State<'_, Services>,
-) -> bool {
-    state.revoke_timed_auto_approve(&token_id, abort_running)
+) -> Result<bool, String> {
+    Ok(state.revoke_timed_auto_approve(&token_id, abort_running))
 }
 #[tauri::command]
-fn revoke_all_timed_auto_approve(abort_running: bool, state: tauri::State<'_, Services>) -> usize {
-    state.revoke_all_timed_auto_approve(abort_running)
+async fn revoke_timed_auto_approve_batch(
+    token_ids: Option<Vec<String>>,
+    abort_running: bool,
+    clear_sessions: bool,
+    state: tauri::State<'_, Services>,
+) -> Result<core::exec_runtime::RevokeTimedOutcome, String> {
+    Ok(state.revoke_timed_auto_approve_batch(token_ids.as_deref(), abort_running, clear_sessions))
+}
+#[tauri::command]
+async fn revoke_all_timed_auto_approve(
+    abort_running: bool,
+    state: tauri::State<'_, Services>,
+) -> Result<usize, String> {
+    Ok(state.revoke_all_timed_auto_approve(abort_running))
+}
+#[tauri::command]
+async fn abort_exec_job(job_id: String, state: tauri::State<'_, Services>) -> Result<bool, String> {
+    Ok(state.abort_exec_job(&job_id))
+}
+#[tauri::command]
+async fn abort_running_exec_jobs(
+    token_id: String,
+    state: tauri::State<'_, Services>,
+) -> Result<usize, String> {
+    Ok(state.abort_running_exec_jobs(&token_id))
 }
 #[tauri::command]
 fn open_legacy_token(
@@ -2260,8 +2292,12 @@ pub fn run() {
             set_remote_approval_pin,
             clear_remote_approval_pin,
             grant_timed_auto_approve,
+            grant_timed_auto_approve_batch,
             revoke_timed_auto_approve,
+            revoke_timed_auto_approve_batch,
             revoke_all_timed_auto_approve,
+            abort_exec_job,
+            abort_running_exec_jobs,
             open_legacy_token,
             copy_secret_text,
             copy_pending_agent_token,

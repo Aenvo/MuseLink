@@ -10,7 +10,7 @@ use crate::core::{
     config::BridgeConfig,
     exec_runtime::{
         ApprovalActor, ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime,
-        RecentExecView, SessionGrantView, TimedGrantTier, TimedGrantView,
+        RecentExecView, RevokeTimedOutcome, SessionGrantView, TimedGrantTier, TimedGrantView,
     },
     remote_approval::{
         IssuedPairingCode, RemoteApprovalMode, RemoteApprovalRuntime, RemoteApprovalSnapshot,
@@ -2734,57 +2734,127 @@ impl ServiceController {
         tier: TimedGrantTier,
         duration_sec: u64,
     ) -> Result<TimedGrantView, String> {
-        let view = self.exec.grant_timed_auto_approve(
-            token_id,
+        let mut views =
+            self.grant_timed_auto_approve_batch(&[token_id.to_owned()], tier, duration_sec)?;
+        Ok(views.remove(0))
+    }
+
+    pub fn grant_timed_auto_approve_batch(
+        &self,
+        token_ids: &[String],
+        tier: TimedGrantTier,
+        duration_sec: u64,
+    ) -> Result<Vec<TimedGrantView>, String> {
+        let views = self.exec.grant_timed_auto_approve_batch(
+            token_ids,
             tier,
             duration_sec,
             ApprovalActor::LocalDesktop,
         )?;
-        self.logs.runtime_entry(
-            "warning",
-            &msgf(
-                "已为 {} 开启限时免审批（档位：{}，时长：{} 秒，仅存内存）",
+        for view in &views {
+            self.logs.runtime_entry(
+                "warning",
+                &msgf(
+                    "已为 {} 开启限时免审批（档位：{}，时长：{} 秒，仅存内存）",
                     "Enabled timed approval-free access for {} (tier: {}, duration: {} seconds, in memory only)",
                     "{} に時間制限付き自動承認を有効にしました（レベル: {}、期間: {} 秒、メモリ内のみ保持）",
                     "{}에 시간 제한 자동 승인을 활성화했습니다(등급: {}, 기간: {}초, 메모리 전용)",
                     &[&view.token_label, &tier.as_str(), &duration_sec],
-            ),
-        );
+                ),
+            );
+        }
         self.status.send_modify(|_| {});
-        Ok(view)
+        Ok(views)
+    }
+
+    pub fn revoke_timed_auto_approve_batch(
+        &self,
+        token_ids: Option<&[String]>,
+        abort_running: bool,
+        clear_sessions: bool,
+    ) -> RevokeTimedOutcome {
+        let outcome = self.exec.revoke_timed_grants(
+            token_ids,
+            abort_running,
+            clear_sessions,
+            ApprovalActor::LocalDesktop,
+        );
+        if outcome.revoked_grants > 0 || outcome.aborted_jobs > 0 || outcome.cleared_sessions > 0 {
+            if outcome.aborted_jobs > 0 {
+                self.logs.runtime_entry(
+                    "info",
+                    &msgf(
+                        "已收回 {} 项限时免审批授权并中止 {} 个运行中任务",
+                        "Revoked {} timed approval-free grant(s) and aborted {} running job(s)",
+                        "{} 件の時間制限付き自動承認を取り消し、実行中のジョブ {} 件を中止しました",
+                        "시간 제한 자동 승인 {}건을 회수하고 실행 중인 작업 {}건을 중단했습니다",
+                        &[&outcome.revoked_grants, &outcome.aborted_jobs],
+                    ),
+                );
+            } else {
+                self.logs.runtime_entry(
+                    "info",
+                    &msgf(
+                        "已收回 {} 项限时免审批授权",
+                        "Revoked {} timed approval-free grant(s)",
+                        "{} 件の時間制限付き自動承認を取り消しました",
+                        "시간 제한 자동 승인 {}건을 회수했습니다",
+                        &[&outcome.revoked_grants],
+                    ),
+                );
+            }
+            self.status.send_modify(|_| {});
+        }
+        outcome
     }
 
     pub fn revoke_timed_auto_approve(&self, token_id: &str, abort_running: bool) -> bool {
-        let changed =
-            self.exec
-                .revoke_timed_grant(token_id, abort_running, ApprovalActor::LocalDesktop);
-        if changed {
+        let res = self.revoke_timed_auto_approve_batch(
+            Some(&[token_id.to_owned()]),
+            abort_running,
+            false,
+        );
+        res.revoked_grants > 0 || res.aborted_jobs > 0
+    }
+
+    pub fn revoke_all_timed_auto_approve(&self, abort_running: bool) -> usize {
+        self.revoke_timed_auto_approve_batch(None, abort_running, false)
+            .revoked_grants
+    }
+
+    pub fn abort_exec_job(&self, job_id: &str) -> bool {
+        let aborted = self
+            .exec
+            .abort_running_job(job_id, ApprovalActor::LocalDesktop);
+        if aborted {
             self.logs.runtime_entry(
                 "info",
-                &msg(
-                    "已收回指定令牌的限时免审批授权",
-                    "Revoked the timed approval-free grant for the specified token",
-                    "指定されたトークンの時間制限付き自動承認を取り消しました",
-                    "지정한 토큰의 시간 제한 자동 승인 권한을 회수했습니다",
+                &msgf(
+                    "已手动中止运行中命令任务 {}",
+                    "Aborted running command job {}",
+                    "実行中のコマンドジョブ {} を手動で中止しました",
+                    "실행 중인 명령 작업 {}을(를) 수동으로 중단했습니다",
+                    &[&job_id],
                 ),
             );
             self.status.send_modify(|_| {});
         }
-        changed
+        aborted
     }
 
-    pub fn revoke_all_timed_auto_approve(&self, abort_running: bool) -> usize {
+    pub fn abort_running_exec_jobs(&self, token_id: &str) -> usize {
         let count = self
             .exec
-            .revoke_all_timed_grants(abort_running, ApprovalActor::LocalDesktop);
+            .abort_running_jobs_for_token(token_id, ApprovalActor::LocalDesktop);
         if count > 0 {
             self.logs.runtime_entry(
                 "info",
-                &msg(
-                    "已收回全部限时免审批授权并中止运行中任务",
-                    "Revoked all timed approval-free grants and aborted running jobs",
-                    "すべての時間制限付き自動承認を取り消し、実行中のジョブを中止しました",
-                    "모든 시간 제한 자동 승인 권한을 회수하고 실행 중인 작업을 중단했습니다",
+                &msgf(
+                    "已手动中止 {} 个运行中命令任务",
+                    "Aborted {} running command job(s)",
+                    "実行中のコマンドジョブ {} 件を手動で中止しました",
+                    "실행 중인 명령 작업 {}건을 수동으로 중단했습니다",
+                    &[&count],
                 ),
             );
             self.status.send_modify(|_| {});
@@ -6434,6 +6504,254 @@ mod tests {
         .unwrap();
 
         // 3) Pause / restart clears all timed grants (memory-only)
+        controller.shutdown().await;
+        drop(controller);
+
+        let reopened = ServiceController::open_inner(profile.clone(), Some(0));
+        assert!(reopened.snapshot().timed_grants.is_empty());
+        reopened.shutdown().await;
+        drop(reopened);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn concurrent_per_token_timed_grants_seven_day_cap_and_selective_revoke() {
+        use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::core::exec_runtime::TimedGrantTier;
+        use crate::core::remote_approval::RemoteApprovalMode;
+        use reqwest::header::COOKIE;
+
+        let profile = profile();
+        let home = profile.home.clone();
+        profile.initialize_development().unwrap();
+        let proj = home.join("files/multi-muse");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                search: GrantScope::Folders,
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..AccessPolicy::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller
+            .set_remote_approval_config(true, RemoteApprovalMode::Both)
+            .await
+            .unwrap();
+        controller.set_remote_approval_pin("9527").unwrap();
+
+        let make_token = |note: &str| AgentTokenDraft {
+            note: note.into(),
+            scopes: AgentTokenScopes {
+                search: true,
+                read: true,
+                write: true,
+                exec: true,
+                computer_use: false,
+            },
+            roots: None,
+        };
+        let tok_a = controller
+            .create_agent_token(make_token("muse-a"))
+            .await
+            .unwrap();
+        let tok_b = controller
+            .create_agent_token(make_token("muse-b"))
+            .await
+            .unwrap();
+        let tok_c = controller
+            .create_agent_token(make_token("muse-c"))
+            .await
+            .unwrap();
+
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+
+        // 1) Duration caps & Tier 3 single-token floor
+        assert!(
+            controller
+                .grant_timed_auto_approve_batch(
+                    &[tok_a.token.id.clone()],
+                    TimedGrantTier::Sandbox,
+                    7 * 86400 + 1,
+                )
+                .is_err()
+        );
+        assert!(
+            controller
+                .grant_timed_auto_approve_batch(
+                    &[tok_a.token.id.clone()],
+                    TimedGrantTier::Full,
+                    24 * 3600 + 1,
+                )
+                .is_err()
+        );
+        assert!(
+            controller
+                .grant_timed_auto_approve_batch(
+                    &[tok_a.token.id.clone(), tok_b.token.id.clone()],
+                    TimedGrantTier::Full,
+                    1800,
+                )
+                .is_err()
+        );
+
+        // 2) Batch grant Tier 2 up to 7 days for Muse A and Muse B concurrently
+        let granted = controller
+            .grant_timed_auto_approve_batch(
+                &[tok_a.token.id.clone(), tok_b.token.id.clone()],
+                TimedGrantTier::Sandbox,
+                7 * 86400,
+            )
+            .unwrap();
+        assert_eq!(granted.len(), 2);
+        assert_eq!(controller.snapshot().timed_grants.len(), 2);
+
+        // 3) Remote approval console: Tier 2 > 24h requires configured PIN; <= 24h does not
+        let pairing = controller.create_remote_pairing_code("QA-Phone").unwrap();
+        let pair_resp = client
+            .post(format!("{origin}/approval/api/pair"))
+            .json(&json!({ "code": pairing.code, "label": "QA-Phone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_resp.status(), 200);
+        let cookie_pair = pair_resp
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let pair_body: Value = pair_resp.json().await.unwrap();
+        let csrf = pair_body["csrf_token"].as_str().unwrap().to_owned();
+
+        // Tier 2 > 24h without PIN -> 403 pin_required
+        let no_pin = client
+            .post(format!("{origin}/approval/api/timed-grants"))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({
+                "token_ids": [tok_a.token.id, tok_b.token.id],
+                "tier": "sandbox",
+                "duration_sec": 3 * 86400,
+                "confirmed": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_pin.status(), 403);
+        let no_pin_body: Value = no_pin.json().await.unwrap();
+        assert_eq!(no_pin_body["error"], "pin_required");
+
+        // Tier 2 > 24h with valid PIN -> 200
+        let with_pin = client
+            .post(format!("{origin}/approval/api/timed-grants"))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({
+                "token_ids": [tok_a.token.id, tok_b.token.id],
+                "tier": "sandbox",
+                "duration_sec": 3 * 86400,
+                "confirmed": true,
+                "pin": "9527",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(with_pin.status(), 200);
+
+        // 4) Selective revoke removes only Muse A and leaves Muse B intact
+        let rev_a = controller.revoke_timed_auto_approve_batch(
+            Some(&[tok_a.token.id.clone()]),
+            false,
+            false,
+        );
+        assert_eq!(rev_a.revoked_grants, 1);
+        let remaining = controller.snapshot().timed_grants;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].token_id, tok_b.token.id);
+
+        // 5) Revoking all timed grants does NOT abort an unrelated token's (Muse C) running job
+        let (shell_mode, sleep_cmd) = if cfg!(windows) {
+            ("cmd", "ping -n 4 127.0.0.1 >nul")
+        } else {
+            ("sh", "sleep 2")
+        };
+        let submit_c: Value = client
+            .post(format!("{origin}/agent/v1/exec?wait_ms=0"))
+            .bearer_auth(&tok_c.secret)
+            .json(&json!({
+                "root": "work",
+                "cwd": "multi-muse",
+                "mode": shell_mode,
+                "command": sleep_cmd,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(submit_c["status"], "awaiting_approval");
+        let job_c_id = submit_c["job_id"].as_str().unwrap().to_owned();
+        let apr_c_id = controller.snapshot().pending_approvals[0].id.clone();
+        controller
+            .resolve_exec_approval(&apr_c_id, ApprovalDecision::AllowOnce)
+            .unwrap();
+
+        let rev_all = controller.revoke_timed_auto_approve_batch(None, true, false);
+        assert_eq!(rev_all.revoked_grants, 1);
+        assert_eq!(rev_all.aborted_jobs, 0);
+        assert!(controller.snapshot().timed_grants.is_empty());
+
+        let job_c_after = controller
+            .exec
+            .get_job_for(&tok_c.token.id, &job_c_id)
+            .unwrap();
+        assert_ne!(
+            job_c_after.status,
+            crate::core::exec_runtime::ExecJobStatus::Cancelled
+        );
+
+        // Wait for Muse C job to finish cleanly before teardown
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while controller
+                .exec
+                .get_job_for(&tok_c.token.id, &job_c_id)
+                .is_some_and(|job| job.duration_ms.is_none())
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // 6) Memory-only across restart even for 7-day sandbox grant
+        controller
+            .grant_timed_auto_approve_batch(
+                &[tok_a.token.id.clone()],
+                TimedGrantTier::Sandbox,
+                7 * 86400,
+            )
+            .unwrap();
+        assert_eq!(controller.snapshot().timed_grants.len(), 1);
         controller.shutdown().await;
         drop(controller);
 

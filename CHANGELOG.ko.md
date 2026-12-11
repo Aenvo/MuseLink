@@ -36,6 +36,17 @@
 - **승인 창 표시 순서**. 이 기기에서 연결 변경을 확인하는 동안에는 연결 변경 창이 먼저 표시됩니다. 창을 닫으면 대기 중인 데스크톱 승인 요청이 다시 표시됩니다.
 - **Windows 데스크톱 지원 드라이버 내장**. 컨트롤 트리 요청 시간이 초과되면 승인된 창의 컨트롤 이름을 읽기 전용으로 받아 볼 수 있습니다.
 
+## [v0.6.3] - 2026-12-10
+
+### 추가됨
+- **다중 Muse 토큰 동시 시간 제한 자동 승인, 다중 선택 부여·회수 및 실행 중 명령 실시간 제어 지원**([#52](https://github.com/Aenvo/MuseLink/issues/52)): 데스크톱 앱과 원격 승인 콘솔(`/approval`) 모두에서 여러 Muse 토큰이 각자 독립적인 시간 제한 자동 승인을 동시에 유지할 수 있습니다(단일 토큰 환경은 기존 간결한 토글을 유지하고, 다중 토큰 환경에서는 2단계 샌드박스 일괄 다중 선택 부여 및 추가 부여를 지원하며 3단계 전체 허용은 토큰별 개별 활성화 유지). 데스크톱 상단 배너는 단계별로 그룹 표시되고 클릭 시 해당 설정으로 바로 이동하며, 활성 항목의 실행 중 표시 위에 마우스를 올리면 팝오버에서 전체 명령 복사·작업 디렉터리·경과 시간 확인 및 개별/토큰 전체 실행 중 명령 중단이 가능하고, 회수 시 통합 다중 선택 모달에서 선택 회수 또는 전체 회수 확인과 함께 실행 중인 작업 중단 및 4시간 세션 초기화를 제어할 수 있습니다.
+  - `core/exec_runtime.rs`, `service.rs`, `lib.rs`, `core/remote_approval_api.rs`에 원자적 일괄 부여(`grant_timed_auto_approve_batch`), 선택 회수(`RevokeTimedOutcome`을 반환하는 `revoke_timed_grants`), 실행 중 명령 중단 명령(`abort_exec_job`, `abort_running_exec_jobs`)을 추가하고 `TimedGrantView`에 `running_jobs`·`running_preview`·`running_job_items`·`active_sessions`와 데스크톱 작업 상태 알림을 확장했습니다. 전체 회수 시 자동 승인이 없는 다른 토큰의 수동 실행 작업을 잘못 중단하지 않도록 수정했으며, 갱신(`replaced_grant`)·자연 만료(`timed_grant_expired`)·권한 변경 회수 감사 로그를 보완했습니다.
+  - `src/components/revoke-timed-grants-dialog.tsx`, `src/components/running-jobs-popover.tsx`, `src/components/ui/popover.tsx`를 추가하고 `timed-grant-dialog.tsx`, `roots.tsx`, `App.tsx`, `tray.rs`, `remote_approval_assets/{index.html,app.js,app.css}` 및 4개 언어 문구를 동기화했습니다.
+- **2단계 샌드박스 시간 제한 자동 승인에 최대 7일 직접 입력 추가 및 메모리 전용 경계 유지**([#52](https://github.com/Aenvo/MuseLink/issues/52)): 「직접 입력(시간)」 뒤에 2단계 전용 「직접 입력(일, 1–7일)」을 추가했으며 24시간 초과 시 5초 카운트다운·일수 숫자 재입력 및 설정된 원격 PIN 검증을 필수로 적용합니다. 3단계 전체 허용은 최대 24시간 상한을 유지하고 모든 권한은 계속 메모리 전용(재시작·업데이트·연결 일시 중지·토큰 비활성화 시 즉시 초기화)으로 유지되며, 단조 시계+시스템 시계 이중 만료 검증과 자동 만료 감시기로 절전 연장 및 `00:00:00` 잔류 현상을 방지합니다.
+  - `core/exec_runtime.rs`에서 상한을 `MAX_TIMED_GRANT_SANDBOX_SECS`(7일)와 `MAX_TIMED_GRANT_FULL_SECS`(24시간)로 분리하고 `TimedGrantTier::requires_remote_pin`, 이중 시계 만료 검사 및 비동기 만료 감시기를 추가했으며 데스크톱·웹 다일 카운트다운 표시, `SECURITY.md` 및 4개 언어 `README*.md`를 동기화했습니다.
+- **로그 화면 및 내보내기 대화상자에서 단일 Muse별 필터링·개별 내보내기 및 일치 상태 표시 지원**([#52](https://github.com/Aenvo/MuseLink/issues/52)): 「로그」 화면 필터 바와 새로 다듬은 「로그 내보내기」 대화상자 모두에서 특정 Muse의 기록만 골라 개별 내보내기할 수 있습니다(현재 선택한 Muse를 자동 인계해 기본 파일명에 반영하고 CSV에 `token_id` 열을 추가했으며, 형식 선택을 JSONL / CSV 카드와 파일명 미리보기로 개선하고 백그라운드 폴링 깜빡임을 제거해 일치 완료 전 내보내기 버튼을 비활성화). 상세 창에서 Muse와 작업 주체를 분리 표시하며 시간 제한 자동 승인 자연 만료도 읽기 쉽게 표시합니다.
+  - `src/pages/logs.tsx`와 `src/components/log-export-dialog.tsx`에서 `buildLogTokenOptions` 및 `token_id`/`token_name` 필터를 공용화하고 `/internal/timed-grant-expired` 요약·승인 분류, 백그라운드 스냅샷 갱신에 따른 재로딩 깜빡임 수정, 디바운스 일치 완료 상태 표시 및 런타임 로그 조합 안내를 추가했습니다.
+
 ## [v0.6.2] - 2026-12-10
 
 ### 추가됨

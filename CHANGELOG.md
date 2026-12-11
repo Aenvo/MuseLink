@@ -36,6 +36,17 @@
 - **审批弹窗衔接**。本机等待连接切换确认时优先显示切换弹窗。确认结束后，仍待处理的桌面审批会重新显示。
 - **Windows 桌面协助驱动内置**。安装版和便携版自带所需驱动。常规控件读取超时后，可补充获批窗口的只读控件标签。
 
+## [v0.6.3] - 2026-12-10
+
+### 新增功能
+- **多 Muse 令牌并发限时免审批、多选放权 / 收回与运行中命令实时管控**（[#52](https://github.com/Aenvo/MuseLink/issues/52)）：桌面端与远程审批控制台（`/approval`）现支持多个 Muse 令牌同时持有各自独立的限时免审批（单令牌保持极简开关，多令牌自动切换为紧凑勾选列表，支持沙箱档位一键批量放权与增量追加，完全放行仍限逐个令牌单独开启）。桌面端顶部横幅按档位独立分组并支持点击跳转定位；活跃授权行支持悬停查看运行中命令详情（含完整命令复制、工作目录、已运行计时）并单独中止某条或全部运行中任务；收回时通过统一多选弹窗按需收回所选或收回全部并可选中止运行中任务与 4 小时会话。
+  - 后端 `core/exec_runtime.rs`、`service.rs`、`lib.rs` 与 `core/remote_approval_api.rs` 新增原子批量放权 `grant_timed_auto_approve_batch`、选择性收回 `revoke_timed_grants`（返回 `RevokeTimedOutcome` 真实计数）以及运行中任务精准中止命令 `abort_exec_job` / `abort_running_exec_jobs`；扩展 `TimedGrantView` 实时附带 `running_jobs`、`running_preview`、`running_job_items` 与 `active_sessions` 并在任务启停时同步通知桌面端；修复全部收回时误中止未开免审批令牌的运行中任务的问题，同时补齐覆盖替换（`replaced_grant`）、自然到期（`timed_grant_expired`）与权限变更清除的完整审计记录。
+  - 前端新增 `src/components/revoke-timed-grants-dialog.tsx`、`src/components/running-jobs-popover.tsx`、`src/components/ui/popover.tsx`，并同步升级 `src/components/timed-grant-dialog.tsx`、`src/pages/roots.tsx`、`src/App.tsx`、`src-tauri/src/tray.rs` 及远程审批台 `remote_approval_assets/{index.html,app.js,app.css}` 与四语文案。
+- **沙箱内限时免审批（档位 2）新增自定义天数上限至 7 天，并坚守零持久化底线**（[#52](https://github.com/Aenvo/MuseLink/issues/52)）：在「自定义小时（1–24）」之后为沙箱内免审批新增「自定义天数（1–7 天）」，超过 24 小时强制 5 秒冷却、手打天数二次确认并在远程审批台已设 PIN 时同步校验 PIN；完全放行（档位 3）仍严格封顶 24 小时，全部授权仍仅存内存（重启/更新/暂停连接/停用令牌立即清空），并采用单调时钟与挂钟双校验配合到期唤醒彻底杜绝休眠延寿与倒计时归零残留。
+  - 在 `core/exec_runtime.rs` 将上限拆分为 `MAX_TIMED_GRANT_SANDBOX_SECS`（7 天）与 `MAX_TIMED_GRANT_FULL_SECS`（24 小时），新增 `TimedGrantTier::requires_remote_pin` 与双时钟过期判断及异步到期唤醒器，在桌面端与远程审批台支持多天倒计时显示，并同步更新 `SECURITY.md` 与四语 `README*.md`。
+- **日志页与导出弹窗新增按 Muse 来源筛选、独立导出与匹配完成状态反馈**（[#52](https://github.com/Aenvo/MuseLink/issues/52)）：在「日志」页筛选栏与重构后的「导出日志」弹窗中均支持按单个 Muse 筛选并独立导出（自动继承当前选中的 Muse 并在导出文件名中标注来源，CSV 同步附带 `token_id` 列，导出格式切换升级为 JSONL / CSV 双卡片与实时文件名预览，检索匹配未完成前导出按钮置灰且消除轮询闪烁），详情弹窗分别展示 Muse 名称与操作方并友好呈现限时免审批自然到期事件。
+  - 在 `src/pages/logs.tsx` 与 `src/components/log-export-dialog.tsx` 抽出共用 `buildLogTokenOptions` 与基于 `token_id` / `token_name` 的过滤逻辑，新增 `/internal/timed-grant-expired` 摘要与审批分类归集，修复导出弹窗随后台快照轮询重复重载导致的闪烁，并新增防抖匹配状态与系统级运行日志筛选提示。
+
 ## [v0.6.2] - 2026-12-10
 
 ### 新增功能

@@ -33,8 +33,44 @@
       pageSummary: "第 {0}/{1} 页 · 共 {2} 条",
       timedTitle: "允许 Muse 自动执行",
       timedBadge: "无需审批",
-      timedSub: "远程期间可为单个 Muse 令牌临时放宽审批。",
+      timedSub: "远程期间可为指定 Muse 令牌临时放宽审批（支持多令牌并发）。",
       timedEmpty: "当前未开启任何自动执行授权。",
+      timedAddOther: "+ 为其他 Muse 开启",
+      timedRunningBadge: "运行中 · {0}",
+      timedIdleBadge: "空闲",
+      timedDaysShort: "{0}天",
+      bannerMultiSuffix: "等 {0} 个令牌",
+      bannerKillBtn: "收回授权",
+      tmLeadMultiSandbox: "已选的 {0} 个 Muse 令牌将在限定时间内同时自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。",
+      tmSelectUngranted: "全选未授权",
+      tmSelectAll: "全选",
+      tmClearSelection: "清空",
+      tmSelectedCount: "已选 {0}/{1}",
+      tmActiveTag: "已开启 · {0}",
+      tmFullSingleHint: "完全放行仅支持逐个 Muse 令牌单独开启。",
+      tmOverwriteHint: "其中 {0} 个 Muse 已有授权，确认后将按本次设置更新。",
+      tmCustomDaysBtn: "自定义天数",
+      tmDaysUnit: "天（1–7，上限 7 天）",
+      tmLongDaysConfirmLabel: "超过 24 小时的沙箱免审批需二次确认：请输入天数数字「{0}」",
+      rmTitle: "收回限时免审批",
+      rmLead: "勾选要收回免审批权限的 Muse；正在运行的命令可按需一并中止。",
+      rmListLabel: "活跃的限时免审批",
+      rmToggleAll: "全选",
+      rmUnselectAll: "取消全选",
+      rmSelectRunning: "仅选运行中",
+      rmAbortLabel: "同时中止所选 Muse 正在运行的命令（将中止 {0} 个命令）",
+      rmAbortLabelIdle: "同时中止所选 Muse 正在运行的命令（所选当前无运行中命令）",
+      rmSessionsLabel: "同时清空所选 Muse 的 4 小时项目会话授权（共 {0} 项）",
+      rmWarnAllAbort: "将收回全部 {0} 个 Muse 的限时免审批，并立即中止其 {1} 个运行中命令。",
+      rmWarnAllIdle: "将收回全部 {0} 个 Muse 的限时免审批，当前无运行中命令受影响。",
+      rmWarnPartialAbort: "将收回所选 {0} 个 Muse 的限时免审批，并立即中止其 {1} 个运行中命令。",
+      rmPickAllBtn: "一键收回全部",
+      rmConfirmSelected: "收回所选（{0}）",
+      rmConfirmSelectedAbort: "收回所选并中止（{0}）",
+      rmConfirmAll: "收回全部授权",
+      rmConfirmAllAbort: "收回全部并中止",
+      toastTimedOffIdle: "已收回限时免审批授权。",
+      toastTimedOffAborted: "已收回限时免审批并中止 {0} 个运行中命令。",
       sessionsTitle: "允许目录 4 小时授权",
       sessionsSub: "曾点击「允许此目录 4 小时」的沙箱内会话授权。",
       sessionsRevokeAll: "全部撤销",
@@ -63,7 +99,6 @@
       copyFailed: "复制失败，请手动选中复制。",
       bannerFull: "高风险完全免审批进行中",
       bannerSandbox: "沙箱内免审批进行中",
-      bannerKillBtn: "立即收回并中止",
       tierFullShort: "完全放行",
       tierSandboxShort: "沙箱内免审批",
       tmTitleFull: "要开启完全放行吗？",
@@ -193,8 +228,44 @@
       pageSummary: "Page {0}/{1} · {2} total",
       timedTitle: "Allow Muse Auto-Execution",
       timedBadge: "No Approval",
-      timedSub: "Temporarily relax approval for a single Muse token while remote.",
+      timedSub: "Temporarily relax approval for selected Muse tokens while remote (concurrent per token).",
       timedEmpty: "No active auto-execution grants.",
+      timedAddOther: "+ Add Another Muse",
+      timedRunningBadge: "Running · {0}",
+      timedIdleBadge: "Idle",
+      timedDaysShort: "{0}d",
+      bannerMultiSuffix: "+{0} more",
+      bannerKillBtn: "Revoke",
+      tmLeadMultiSandbox: "The {0} selected Muse tokens will auto-approve low/medium sandboxed commands for the selected duration; high-risk and unsandboxed commands still require manual approval.",
+      tmSelectUngranted: "Select ungranted",
+      tmSelectAll: "Select all",
+      tmClearSelection: "Clear",
+      tmSelectedCount: "{0}/{1} selected",
+      tmActiveTag: "Active · {0}",
+      tmFullSingleHint: "Full auto-approve can only be enabled for one Muse token at a time.",
+      tmOverwriteHint: "{0} selected Muse(s) already have active grants and will be updated.",
+      tmCustomDaysBtn: "Custom Days",
+      tmDaysUnit: "days (1–7 max)",
+      tmLongDaysConfirmLabel: "Sandbox auto-approve over 24h requires confirmation: type \"{0}\"",
+      rmTitle: "Revoke Timed Auto-Approve",
+      rmLead: "Select the Muse tokens to revoke. Running commands can optionally be aborted together.",
+      rmListLabel: "Active Timed Grants",
+      rmToggleAll: "Select all",
+      rmUnselectAll: "Unselect all",
+      rmSelectRunning: "Running only",
+      rmAbortLabel: "Also abort running commands for selected Muse(s) ({0} running)",
+      rmAbortLabelIdle: "Also abort running commands for selected Muse(s) (none running)",
+      rmSessionsLabel: "Also clear 4-hour folder sessions for selected Muse(s) ({0} active)",
+      rmWarnAllAbort: "This will revoke all {0} timed grants and immediately abort {1} running command(s).",
+      rmWarnAllIdle: "This will revoke all {0} timed grants. No running commands are affected.",
+      rmWarnPartialAbort: "This will revoke {0} selected timed grant(s) and immediately abort {1} running command(s).",
+      rmPickAllBtn: "Revoke All",
+      rmConfirmSelected: "Revoke Selected ({0})",
+      rmConfirmSelectedAbort: "Revoke & Abort ({0})",
+      rmConfirmAll: "Revoke All Grants",
+      rmConfirmAllAbort: "Revoke All & Abort",
+      toastTimedOffIdle: "Timed auto-approve revoked.",
+      toastTimedOffAborted: "Timed auto-approve revoked and {0} running command(s) aborted.",
       sessionsTitle: "4-Hour Folder Grants",
       sessionsSub: "Sandboxed directory sessions approved via \"Allow Folder 4h\".",
       sessionsRevokeAll: "Revoke All",
@@ -223,7 +294,6 @@
       copyFailed: "Copy failed. Please copy manually.",
       bannerFull: "Full Auto-Approve Active",
       bannerSandbox: "Sandbox Auto-Approve Active",
-      bannerKillBtn: "Revoke & Abort Now",
       tierFullShort: "Full Access",
       tierSandboxShort: "Sandbox Auto",
       tmTitleFull: "Enable Full Auto-Approve?",
@@ -353,8 +423,44 @@
       pageSummary: "{0}/{1} ページ · 全 {2} 件",
       timedTitle: "Muse 自動実行を許可",
       timedBadge: "承認不要",
-      timedSub: "リモート操作中、特定の Muse トークンに対して一時的に承認を緩和できます。",
+      timedSub: "リモート操作中、指定した Muse トークンごとに一時的に承認を緩和できます（複数同時対応）。",
       timedEmpty: "現在有効な自動実行許可はありません。",
+      timedAddOther: "+ 他の Muse に追加",
+      timedRunningBadge: "実行中 · {0}",
+      timedIdleBadge: "待機中",
+      timedDaysShort: "{0}日",
+      bannerMultiSuffix: "ほか {0} 件",
+      bannerKillBtn: "許可を取り消す",
+      tmLeadMultiSandbox: "選択した {0} 件の Muse トークンは指定時間内、サンドボックス内の中低リスクコマンドを自動許可します。高リスク・非サンドボックスは引き続き手動確認が必要です。",
+      tmSelectUngranted: "未許可を全選択",
+      tmSelectAll: "すべて選択",
+      tmClearSelection: "クリア",
+      tmSelectedCount: "{0}/{1} 選択",
+      tmActiveTag: "有効 · {0}",
+      tmFullSingleHint: "完全許可は Muse トークンごとに 1 つずつ有効にする必要があります。",
+      tmOverwriteHint: "選択中の {0} 件は既に有効で、この設定で更新されます。",
+      tmCustomDaysBtn: "日数指定",
+      tmDaysUnit: "日（1–7、上限 7 日）",
+      tmLongDaysConfirmLabel: "24 時間を超えるサンドボックス自動承認は追加確認が必要です：日数「{0}」を入力してください",
+      rmTitle: "期限付き自動承認を取り消す",
+      rmLead: "自動承認を取り消す Muse を選択してください。実行中のコマンドもまとめて中断できます。",
+      rmListLabel: "有効な期限付き自動承認",
+      rmToggleAll: "すべて選択",
+      rmUnselectAll: "選択解除",
+      rmSelectRunning: "実行中のみ",
+      rmAbortLabel: "選択した Muse の実行中コマンドも中断する（{0} 件実行中）",
+      rmAbortLabelIdle: "選択した Muse の実行中コマンドも中断する（実行中なし）",
+      rmSessionsLabel: "選択した Muse の 4 時間フォルダ許可もクリアする（計 {0} 件）",
+      rmWarnAllAbort: "全 {0} 件の自動承認を取り消し、実行中のコマンド {1} 件を直ちに中断します。",
+      rmWarnAllIdle: "全 {0} 件の自動承認を取り消します。実行中のコマンドはありません。",
+      rmWarnPartialAbort: "選択した {0} 件の自動承認を取り消し、実行中のコマンド {1} 件を直ちに中断します。",
+      rmPickAllBtn: "すべて取り消す",
+      rmConfirmSelected: "選択を取り消す（{0}）",
+      rmConfirmSelectedAbort: "選択を取り消して中断（{0}）",
+      rmConfirmAll: "すべて取り消す",
+      rmConfirmAllAbort: "すべて取り消して中断",
+      toastTimedOffIdle: "期限付き自動承認を取り消しました。",
+      toastTimedOffAborted: "期限付き自動承認を取り消し、実行中のコマンド {0} 件を中断しました。",
       sessionsTitle: "フォルダ 4 時間許可",
       sessionsSub: "「このフォルダを 4 時間許可」で付与されたサンドボックス内セッションです。",
       sessionsRevokeAll: "すべて取消",
@@ -383,7 +489,6 @@
       copyFailed: "コピーに失敗しました。手動でコピーしてください。",
       bannerFull: "完全許可が有効です",
       bannerSandbox: "サンドボックス自動承認が有効です",
-      bannerKillBtn: "今すぐ取り消して中断",
       tierFullShort: "完全許可",
       tierSandboxShort: "サンドボックス自動",
       tmTitleFull: "完全許可を有効にしますか？",
@@ -513,8 +618,44 @@
       pageSummary: "{0}/{1} 페이지 · 총 {2}건",
       timedTitle: "Muse 자동 실행 허용",
       timedBadge: "승인 불필요",
-      timedSub: "원격 작업 중 단일 Muse 토큰의 승인을 일시 완화할 수 있습니다.",
+      timedSub: "원격 작업 중 지정한 Muse 토큰별로 승인을 일시 완화할 수 있습니다(다중 동시 지원).",
       timedEmpty: "활성화된 자동 실행 권한이 없습니다.",
+      timedAddOther: "+ 다른 Muse 추가",
+      timedRunningBadge: "실행 중 · {0}",
+      timedIdleBadge: "유휴",
+      timedDaysShort: "{0}일",
+      bannerMultiSuffix: "외 {0}개",
+      bannerKillBtn: "권한 회수",
+      tmLeadMultiSandbox: "선택한 {0}개의 Muse 토큰이 지정 시간 동안 샌드박스 내 중·저위험 명령을 동시에 자동 승인합니다. 고위험·비샌드박스는 계속 수동 확인이 필요합니다.",
+      tmSelectUngranted: "미허용 전체 선택",
+      tmSelectAll: "전체 선택",
+      tmClearSelection: "선택 해제",
+      tmSelectedCount: "{0}/{1} 선택됨",
+      tmActiveTag: "활성 · {0}",
+      tmFullSingleHint: "전체 허용은 Muse 토큰마다 하나씩만 활성화할 수 있습니다.",
+      tmOverwriteHint: "선택한 항목 중 {0}개는 이미 활성 상태이며 이번 설정으로 갱신됩니다.",
+      tmCustomDaysBtn: "직접 입력(일)",
+      tmDaysUnit: "일 (1–7, 최대 7일)",
+      tmLongDaysConfirmLabel: "24시간 초과 샌드박스 자동 승인은 추가 확인이 필요합니다: 일수 숫자 \"{0}\" 입력",
+      rmTitle: "시간 제한 자동 승인 회수",
+      rmLead: "자동 승인을 회수할 Muse를 선택하세요. 실행 중인 명령도 함께 중단할 수 있습니다.",
+      rmListLabel: "활성 시간 제한 자동 승인",
+      rmToggleAll: "전체 선택",
+      rmUnselectAll: "선택 해제",
+      rmSelectRunning: "실행 중만 선택",
+      rmAbortLabel: "선택한 Muse의 실행 중인 명령도 함께 중단 ({0}건 실행 중)",
+      rmAbortLabelIdle: "선택한 Muse의 실행 중인 명령도 함께 중단 (실행 중인 명령 없음)",
+      rmSessionsLabel: "선택한 Muse의 4시간 폴더 세션도 함께 초기화 (총 {0}건)",
+      rmWarnAllAbort: "전체 {0}개 Muse의 자동 승인을 회수하고 실행 중인 명령 {1}건을 즉시 중단합니다.",
+      rmWarnAllIdle: "전체 {0}개 Muse의 자동 승인을 회수합니다. 실행 중인 명령은 없습니다.",
+      rmWarnPartialAbort: "선택한 {0}개 Muse의 자동 승인을 회수하고 실행 중인 명령 {1}건을 즉시 중단합니다.",
+      rmPickAllBtn: "모두 회수",
+      rmConfirmSelected: "선택 회수 ({0})",
+      rmConfirmSelectedAbort: "선택 회수 및 중단 ({0})",
+      rmConfirmAll: "모든 권한 회수",
+      rmConfirmAllAbort: "모두 회수 및 중단",
+      toastTimedOffIdle: "시간 제한 자동 승인을 회수했습니다.",
+      toastTimedOffAborted: "시간 제한 자동 승인을 회수하고 실행 중인 명령 {0}건을 중단했습니다.",
       sessionsTitle: "폴더 4시간 허용",
       sessionsSub: "「이 폴더 4시간 허용」으로 부여된 샌드박스 내 세션 권한입니다.",
       sessionsRevokeAll: "모두 철회",
@@ -543,7 +684,6 @@
       copyFailed: "복사에 실패했습니다. 직접 복사해 주세요.",
       bannerFull: "전체 자동 허용 활성 중",
       bannerSandbox: "샌드박스 자동 허용 활성 중",
-      bannerKillBtn: "즉시 회수 및 중단",
       tierFullShort: "전체 허용",
       tierSandboxShort: "샌드박스 자동",
       tmTitleFull: "전체 허용을 켜시겠습니까?",
@@ -677,6 +817,11 @@
   let modalPreset = "1800";
   let modalCountdownTimer = null;
   let modalCountdownLeft = 0;
+  let modalSelectedTokens = new Set();
+
+  // Revoke modal state
+  let revokeSelectedTokens = new Set();
+  let revokeSubmitting = false;
 
   const $ = (id) => document.getElementById(id);
 
@@ -739,10 +884,15 @@
 
   function formatDuration(msLeft, forceHours) {
     const totalSec = Math.max(0, Math.ceil(msLeft / 1000));
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const s = totalSec % 60;
+    const days = Math.floor(totalSec / 86400);
+    const remSec = totalSec % 86400;
+    const h = Math.floor(remSec / 3600);
+    const m = Math.floor((remSec % 3600) / 60);
+    const s = remSec % 60;
     const pad = (n) => String(n).padStart(2, "0");
+    if (days > 0) {
+      return `${t().timedDaysShort.replace("{0}", String(days))} ${pad(h)}:${pad(m)}:${pad(s)}`;
+    }
     return forceHours || h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
   }
 
@@ -916,7 +1066,11 @@
     $("revoke-sessions-btn").textContent = d.sessionsRevokeAll;
     $("tokens-title").textContent = d.tokensTitle;
     $("tokens-sub").textContent = d.tokensSub;
+    $("timed-add-btn").textContent = d.timedAddOther;
     updateModalCopy();
+    if (!$("revoke-modal-backdrop").classList.contains("hidden")) {
+      renderRevokeModal();
+    }
   }
 
   function setConnBadge(status) {
@@ -972,7 +1126,10 @@
     const info = document.createElement("div");
     info.className = "timed-banner-info";
     const title = document.createElement("span");
-    title.textContent = `⚠ ${hasFull ? d.bannerFull : d.bannerSandbox} · ${leadGrant.token_label}`;
+    const extraSuffix = grants.length > 1
+      ? ` · ${d.bannerMultiSuffix.replace("{0}", String(lang === "zh-CN" ? grants.length : grants.length - 1))}`
+      : "";
+    title.textContent = `⚠ ${hasFull ? d.bannerFull : d.bannerSandbox} · ${leadGrant.token_label}${extraSuffix}`;
     const timer = document.createElement("span");
     timer.className = "banner-timer";
     timer.dataset.expiresAt = String(leadGrant.expires_at_ms);
@@ -984,7 +1141,7 @@
     killBtn.type = "button";
     killBtn.className = "btn-banner-kill";
     killBtn.textContent = d.bannerKillBtn;
-    killBtn.addEventListener("click", () => handleRevokeTimed(null));
+    killBtn.addEventListener("click", () => openRevokeModal(null));
 
     banner.append(info, killBtn);
   }
@@ -1258,12 +1415,21 @@
     container.textContent = "";
 
     const sw = $("timed-switch");
-    const hasExecTokens = ((appState && appState.tokens) || []).some((tok) => tok.enabled && tok.effective_exec);
+    const execTokens = ((appState && appState.tokens) || []).filter((tok) => tok.enabled && tok.effective_exec);
+    const hasExecTokens = execTokens.length > 0;
     const hasActive = list.length > 0;
     sw.setAttribute("aria-checked", hasActive ? "true" : "false");
     sw.disabled = !hasActive && (!appState || !appState.exec_enabled || !hasExecTokens);
 
+    const activeIds = new Set(list.map((g) => g.token_id));
+    const hasRemainingUngranted = hasActive && execTokens.some((tok) => !activeIds.has(tok.id));
+    $("timed-add-row").classList.toggle("hidden", !hasRemainingUngranted);
+    $("timed-add-btn").textContent = d.timedAddOther;
+
     if (!hasActive) {
+      if (!$("revoke-modal-backdrop").classList.contains("hidden")) {
+        closeRevokeModal();
+      }
       return;
     }
 
@@ -1295,14 +1461,31 @@
 
       left.append(label, tierText, dot, timer);
 
+      if ((g.running_jobs || 0) > 0) {
+        const runChip = document.createElement("span");
+        runChip.className = "status-chip status-chip-running";
+        runChip.textContent = d.timedRunningBadge.replace("{0}", String(g.running_jobs));
+        left.append(runChip);
+      }
+
       const revokeBtn = document.createElement("button");
       revokeBtn.type = "button";
       revokeBtn.className = "btn btn-ghost btn-sm";
       revokeBtn.textContent = d.btnRevoke;
-      revokeBtn.addEventListener("click", () => handleRevokeTimed(g.token_id));
+      revokeBtn.addEventListener("click", () => {
+        if ((g.running_jobs || 0) > 0 || (g.active_sessions || 0) > 0) {
+          openRevokeModal([g.token_id]);
+        } else {
+          void handleRevokeTimed([g.token_id], false, false, revokeBtn);
+        }
+      });
 
       row.append(left, revokeBtn);
       container.append(row);
+    }
+
+    if (!$("revoke-modal-backdrop").classList.contains("hidden")) {
+      renderRevokeModal();
     }
   }
 
@@ -1683,16 +1866,217 @@
     }
   }
 
-  async function handleRevokeTimed(tokenId) {
+  async function handleRevokeTimed(tokenIds, abortRunning, clearSessions, triggerBtn) {
+    if (triggerBtn) triggerBtn.disabled = true;
     try {
-      const res = await apiPost("/approval/api/timed-grants/revoke", {
-        token_id: tokenId,
-        abort_running: true,
-      });
+      const payload = {
+        abort_running: Boolean(abortRunning),
+        clear_sessions: Boolean(clearSessions),
+      };
+      if (Array.isArray(tokenIds) && tokenIds.length > 0) {
+        payload.token_ids = tokenIds;
+      }
+      const res = await apiPost("/approval/api/timed-grants/revoke", payload);
       if (res.state) applyState(res.state);
-      showToast(t().toastTimedOff);
+      const aborted = (res.outcome && res.outcome.aborted_jobs) || 0;
+      showToast(
+        aborted > 0
+          ? t().toastTimedOffAborted.replace("{0}", String(aborted))
+          : t().toastTimedOffIdle
+      );
+      return true;
     } catch (err) {
       showToast(errorMessage(err.code));
+      return false;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  function openRevokeModal(preselectedIds) {
+    const grants = (appState && appState.timed_grants) || [];
+    if (grants.length === 0) return;
+    if (Array.isArray(preselectedIds) && preselectedIds.length > 0) {
+      revokeSelectedTokens = new Set(preselectedIds.filter((id) => grants.some((g) => g.token_id === id)));
+    } else {
+      revokeSelectedTokens = new Set(grants.map((g) => g.token_id));
+    }
+    $("rm-abort-checkbox").checked = true;
+    $("rm-sessions-checkbox").checked = true;
+    $("rm-error").classList.add("hidden");
+    $("revoke-modal-backdrop").classList.remove("hidden");
+    renderRevokeModal();
+  }
+
+  function closeRevokeModal() {
+    $("revoke-modal-backdrop").classList.add("hidden");
+  }
+
+  function renderRevokeModal() {
+    const d = t();
+    const grants = (appState && appState.timed_grants) || [];
+    const validIds = new Set(grants.map((g) => g.token_id));
+    for (const id of Array.from(revokeSelectedTokens)) {
+      if (!validIds.has(id)) revokeSelectedTokens.delete(id);
+    }
+
+    $("rm-title").textContent = d.rmTitle;
+    $("rm-lead").textContent = d.rmLead;
+    $("rm-list-label").textContent = d.rmListLabel;
+    $("rm-cancel-btn").textContent = d.tmCancel;
+
+    const allSelected = grants.length > 0 && revokeSelectedTokens.size === grants.length;
+    $("rm-toggle-all-btn").textContent = allSelected ? d.rmUnselectAll : d.rmToggleAll;
+
+    const runningGrants = grants.filter((g) => (g.running_jobs || 0) > 0);
+    const hasMixedRunning = runningGrants.length > 0 && runningGrants.length < grants.length;
+    $("rm-select-running-btn").classList.toggle("hidden", !hasMixedRunning);
+    $("rm-select-running-btn").textContent = d.rmSelectRunning;
+    $("rm-selected-count").textContent = d.tmSelectedCount
+      .replace("{0}", String(revokeSelectedTokens.size))
+      .replace("{1}", String(grants.length));
+
+    const listEl = $("rm-grant-list");
+    listEl.textContent = "";
+    for (const g of grants) {
+      const checked = revokeSelectedTokens.has(g.token_id);
+      const item = document.createElement("label");
+      item.className = `check-item ${checked ? "is-selected" : ""}`;
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = `ack-checkbox ${g.tier === "full" ? "tier-full" : ""}`;
+      cb.checked = checked;
+      cb.addEventListener("change", () => {
+        if (cb.checked) revokeSelectedTokens.add(g.token_id);
+        else revokeSelectedTokens.delete(g.token_id);
+        renderRevokeModal();
+      });
+
+      const main = document.createElement("div");
+      main.className = "check-item-main";
+
+      const top = document.createElement("div");
+      top.className = "check-item-top";
+
+      const title = document.createElement("span");
+      title.className = "check-item-title";
+      title.textContent = g.token_label;
+
+      const statusChip = document.createElement("span");
+      if ((g.running_jobs || 0) > 0) {
+        statusChip.className = "status-chip status-chip-running";
+        statusChip.textContent = d.timedRunningBadge.replace("{0}", String(g.running_jobs));
+      } else {
+        statusChip.className = "status-chip status-chip-idle";
+        statusChip.textContent = d.timedIdleBadge;
+      }
+
+      top.append(title, statusChip);
+
+      const meta = document.createElement("div");
+      meta.className = "check-item-meta";
+
+      const tierChip = document.createElement("span");
+      tierChip.className = `status-chip ${g.tier === "full" ? "status-chip-full" : "status-chip-sandbox"}`;
+      tierChip.textContent = g.tier === "full" ? d.tierFullShort : d.tierSandboxShort;
+
+      const timer = document.createElement("span");
+      timer.dataset.expiresAt = String(g.expires_at_ms);
+      timer.dataset.forceHours = "1";
+      timer.dataset.prefix = d.expiresIn;
+      timer.textContent = `${d.expiresIn} ${formatDuration(g.expires_at_ms - Date.now(), true)}`;
+
+      meta.append(tierChip, timer);
+      main.append(top, meta);
+
+      if (g.running_preview) {
+        const cmd = document.createElement("div");
+        cmd.className = "check-item-cmd";
+        cmd.textContent = g.running_preview;
+        main.append(cmd);
+      }
+
+      item.append(cb, main);
+      listEl.append(item);
+    }
+
+    const selectedGrants = grants.filter((g) => revokeSelectedTokens.has(g.token_id));
+    const selectedRunning = selectedGrants.reduce((acc, g) => acc + (g.running_jobs || 0), 0);
+    const selectedSessions = selectedGrants.reduce((acc, g) => acc + (g.active_sessions || 0), 0);
+    const abortChecked = $("rm-abort-checkbox").checked;
+
+    $("rm-abort-label").textContent = selectedRunning > 0
+      ? d.rmAbortLabel.replace("{0}", String(selectedRunning))
+      : d.rmAbortLabelIdle;
+    $("rm-sessions-row").classList.toggle("hidden", selectedSessions <= 0);
+    if (selectedSessions > 0) {
+      $("rm-sessions-label").textContent = d.rmSessionsLabel.replace("{0}", String(selectedSessions));
+    }
+
+    const warnBox = $("rm-warning-box");
+    const willAbort = abortChecked && selectedRunning > 0;
+    if (selectedGrants.length === 0) {
+      warnBox.classList.add("hidden");
+    } else if (allSelected) {
+      warnBox.classList.remove("hidden");
+      warnBox.classList.toggle("tone-warn", !willAbort);
+      warnBox.textContent = willAbort
+        ? d.rmWarnAllAbort
+            .replace("{0}", String(selectedGrants.length))
+            .replace("{1}", String(selectedRunning))
+        : d.rmWarnAllIdle.replace("{0}", String(selectedGrants.length));
+    } else if (willAbort) {
+      warnBox.classList.remove("hidden");
+      warnBox.classList.remove("tone-warn");
+      warnBox.textContent = d.rmWarnPartialAbort
+        .replace("{0}", String(selectedGrants.length))
+        .replace("{1}", String(selectedRunning));
+    } else {
+      warnBox.classList.add("hidden");
+    }
+
+    const pickAllBtn = $("rm-pick-all-btn");
+    pickAllBtn.classList.toggle("hidden", grants.length <= 1 || allSelected);
+    pickAllBtn.textContent = d.rmPickAllBtn;
+
+    const confirmBtn = $("rm-confirm-btn");
+    confirmBtn.disabled = selectedGrants.length === 0 || revokeSubmitting;
+    confirmBtn.className = `btn ${willAbort || allSelected ? "btn-danger-confirm" : "btn-warn-confirm"}`;
+    if (allSelected) {
+      confirmBtn.textContent = willAbort ? d.rmConfirmAllAbort : d.rmConfirmAll;
+    } else {
+      confirmBtn.textContent = (willAbort ? d.rmConfirmSelectedAbort : d.rmConfirmSelected)
+        .replace("{0}", String(selectedGrants.length));
+    }
+
+    const warnSvg = $("rm-warn-svg");
+    warnSvg.classList.toggle("warn-red", willAbort || allSelected);
+    warnSvg.classList.toggle("warn-amber", !(willAbort || allSelected));
+  }
+
+  async function submitRevokeModal() {
+    const grants = (appState && appState.timed_grants) || [];
+    const selectedIds = grants.filter((g) => revokeSelectedTokens.has(g.token_id)).map((g) => g.token_id);
+    if (selectedIds.length === 0 || revokeSubmitting) return;
+    const allSelected = selectedIds.length === grants.length;
+    const abortRunning = $("rm-abort-checkbox").checked;
+    const selectedSessions = grants
+      .filter((g) => revokeSelectedTokens.has(g.token_id))
+      .reduce((acc, g) => acc + (g.active_sessions || 0), 0);
+    const clearSessions = selectedSessions > 0 && $("rm-sessions-checkbox").checked;
+
+    revokeSubmitting = true;
+    renderRevokeModal();
+    $("rm-error").classList.add("hidden");
+    try {
+      const ok = await handleRevokeTimed(allSelected ? null : selectedIds, abortRunning, clearSessions);
+      if (ok) closeRevokeModal();
+    } finally {
+      revokeSubmitting = false;
+      if (!$("revoke-modal-backdrop").classList.contains("hidden")) {
+        renderRevokeModal();
+      }
     }
   }
 
@@ -1718,12 +2102,141 @@
   }
 
   // ---- Timed Grant Modal (matches MuseLink desktop TimedGrantDialog) ----
+  function getExecTokens() {
+    return ((appState && appState.tokens) || []).filter((tok) => tok.enabled && tok.effective_exec);
+  }
+
+  function getSelectedGrantTokenIds() {
+    const tokens = getExecTokens();
+    if (tokens.length <= 1) {
+      const val = $("tm-token-select").value;
+      return val ? [val] : [];
+    }
+    return tokens.filter((tok) => modalSelectedTokens.has(tok.id)).map((tok) => tok.id);
+  }
+
   function getSelectedDurationSec() {
     if (modalPreset === "custom") {
       const h = Math.max(1, Math.min(24, parseInt($("tm-hours-input").value || "1", 10) || 1));
       return h * 3600;
     }
+    if (modalPreset === "custom_days" && modalTier === "sandbox") {
+      const days = Math.max(1, Math.min(7, parseInt($("tm-days-input").value || "1", 10) || 1));
+      return days * 86400;
+    }
     return parseInt(modalPreset, 10) || 1800;
+  }
+
+  function getLongConfirmExpected() {
+    const durSec = getSelectedDurationSec();
+    if (modalTier === "full" && durSec > 4 * 3600) {
+      return { required: true, kind: "hours", expected: String(Math.round(durSec / 3600)) };
+    }
+    if (modalTier === "sandbox" && durSec > 24 * 3600) {
+      return { required: true, kind: "days", expected: String(Math.round(durSec / 86400)) };
+    }
+    return { required: false, kind: "none", expected: "" };
+  }
+
+  function renderModalTokenPicker() {
+    const d = t();
+    const tokens = getExecTokens();
+    const grantsByToken = new Map(((appState && appState.timed_grants) || []).map((g) => [g.token_id, g]));
+    const isMulti = tokens.length > 1;
+    const isFull = modalTier === "full";
+
+    $("tm-token-select").classList.toggle("hidden", isMulti);
+    $("tm-token-checklist").classList.toggle("hidden", !isMulti);
+    $("tm-token-toolbar").classList.toggle("hidden", !isMulti);
+    $("tm-full-single-hint").classList.toggle("hidden", !(isMulti && isFull));
+    $("tm-full-single-hint").textContent = d.tmFullSingleHint;
+
+    if (!isMulti) {
+      $("tm-overwrite-hint").classList.toggle("hidden", !grantsByToken.has($("tm-token-select").value));
+      $("tm-overwrite-hint").textContent = d.tmOverwriteHint.replace("{0}", "1");
+      return;
+    }
+
+    if (isFull && modalSelectedTokens.size > 1) {
+      const first = tokens.find((tok) => modalSelectedTokens.has(tok.id));
+      modalSelectedTokens = new Set(first ? [first.id] : []);
+    }
+
+    const ungranted = tokens.filter((tok) => !grantsByToken.has(tok.id));
+    const toolbarBtn = $("tm-select-ungranted-btn");
+    toolbarBtn.classList.toggle("hidden", isFull);
+    if (!isFull) {
+      if (ungranted.length > 0 && ungranted.some((tok) => !modalSelectedTokens.has(tok.id))) {
+        toolbarBtn.textContent = d.tmSelectUngranted;
+        toolbarBtn.dataset.mode = "ungranted";
+      } else if (modalSelectedTokens.size < tokens.length) {
+        toolbarBtn.textContent = d.tmSelectAll;
+        toolbarBtn.dataset.mode = "all";
+      } else {
+        toolbarBtn.textContent = d.tmClearSelection;
+        toolbarBtn.dataset.mode = "clear";
+      }
+    }
+
+    $("tm-selected-count").textContent = d.tmSelectedCount
+      .replace("{0}", String(modalSelectedTokens.size))
+      .replace("{1}", String(tokens.length));
+
+    const box = $("tm-token-checklist");
+    box.textContent = "";
+    for (const tok of tokens) {
+      const checked = modalSelectedTokens.has(tok.id);
+      const activeGrant = grantsByToken.get(tok.id);
+      const row = document.createElement("label");
+      row.className = `check-item ${checked ? "is-selected" : ""}`;
+
+      const input = document.createElement("input");
+      input.type = isFull ? "radio" : "checkbox";
+      input.name = "tm-token-choice";
+      input.className = `ack-checkbox ${isFull ? "tier-full" : ""}`;
+      input.checked = checked;
+      input.addEventListener("change", () => {
+        if (isFull) {
+          modalSelectedTokens = new Set([tok.id]);
+        } else if (input.checked) {
+          modalSelectedTokens.add(tok.id);
+        } else {
+          modalSelectedTokens.delete(tok.id);
+        }
+        updateModalCopy();
+      });
+
+      const main = document.createElement("div");
+      main.className = "check-item-main";
+
+      const top = document.createElement("div");
+      top.className = "check-item-top";
+
+      const title = document.createElement("span");
+      title.className = "check-item-title";
+      title.textContent = `${tok.display_name} (${tok.token_hint})`;
+      top.append(title);
+
+      if (activeGrant) {
+        const chip = document.createElement("span");
+        chip.className = `status-chip ${activeGrant.tier === "full" ? "status-chip-full" : "status-chip-sandbox"}`;
+        chip.textContent = d.tmActiveTag.replace(
+          "{0}",
+          activeGrant.tier === "full" ? d.tierFullShort : d.tierSandboxShort
+        );
+        top.append(chip);
+      }
+
+      main.append(top);
+      row.append(input, main);
+      box.append(row);
+    }
+
+    const overwriteCount = getSelectedGrantTokenIds().filter((id) => grantsByToken.has(id)).length;
+    $("tm-overwrite-hint").classList.toggle("hidden", overwriteCount === 0);
+    if (overwriteCount > 0) {
+      $("tm-overwrite-hint").textContent = d.tmOverwriteHint.replace("{0}", String(overwriteCount));
+    }
   }
 
   function renderAckLabel(isFull) {
@@ -1764,8 +2277,16 @@
   function updateModalCopy() {
     const d = t();
     const isFull = modalTier === "full";
+    if (isFull && modalPreset === "custom_days") {
+      modalPreset = "1800";
+    }
+    const selectedIds = getSelectedGrantTokenIds();
     $("tm-title").textContent = isFull ? d.tmTitleFull : d.tmTitleSandbox;
-    $("tm-lead").textContent = isFull ? d.tmLeadFull : d.tmLeadSandbox;
+    $("tm-lead").textContent = isFull
+      ? d.tmLeadFull
+      : selectedIds.length > 1
+        ? d.tmLeadMultiSandbox.replace("{0}", String(selectedIds.length))
+        : d.tmLeadSandbox;
     $("tm-token-label").textContent = d.tmTokenLabel;
     $("tm-tier-label").textContent = d.tmTierLabel;
     $("tm-tier-sandbox").textContent = d.tmTierSandbox;
@@ -1775,7 +2296,10 @@
     $("tm-preset-1800").textContent = d.tmPreset30;
     $("tm-preset-3600").textContent = d.tmPreset60;
     $("tm-custom-btn").textContent = d.tmCustomBtn;
+    $("tm-custom-days-btn").textContent = d.tmCustomDaysBtn;
+    $("tm-custom-days-btn").classList.toggle("hidden", isFull);
     $("tm-hours-unit").textContent = d.tmHoursUnit;
+    $("tm-days-unit").textContent = d.tmDaysUnit;
     $("tm-cap1-title").textContent = isFull ? d.tmCap1TitleFull : d.tmCap1TitleSandbox;
     $("tm-cap1-desc").textContent = isFull ? d.tmCap1DescFull : d.tmCap1DescSandbox;
     $("tm-cap2-title").textContent = isFull ? d.tmCap2TitleFull : d.tmCap2TitleSandbox;
@@ -1798,19 +2322,24 @@
     $("tm-tier-full").className = `seg-btn ${isFull ? "active" : ""}`;
 
     $("tm-custom-wrap").classList.toggle("hidden", modalPreset !== "custom");
-    const durHours = Math.round(getSelectedDurationSec() / 3600);
-    const needsLongConfirm = isFull && getSelectedDurationSec() > 4 * 3600;
-    $("tm-long-confirm-field").classList.toggle("hidden", !needsLongConfirm);
-    if (needsLongConfirm) {
-      $("tm-long-confirm-label").textContent = d.tmLongConfirmLabel.replace("{0}", String(durHours));
-      $("tm-long-confirm-input").placeholder = d.tmLongConfirmPlaceholder.replace("{0}", String(durHours));
+    $("tm-custom-days-wrap").classList.toggle("hidden", isFull || modalPreset !== "custom_days");
+
+    const durSec = getSelectedDurationSec();
+    const longConfirm = getLongConfirmExpected();
+    $("tm-long-confirm-field").classList.toggle("hidden", !longConfirm.required);
+    if (longConfirm.required) {
+      const tpl = longConfirm.kind === "days" ? d.tmLongDaysConfirmLabel : d.tmLongConfirmLabel;
+      $("tm-long-confirm-label").textContent = tpl.replace("{0}", longConfirm.expected);
+      $("tm-long-confirm-input").placeholder = d.tmLongConfirmPlaceholder.replace("{0}", longConfirm.expected);
     }
-    $("tm-pin-field").classList.toggle("hidden", !(isFull && appState && appState.has_pin));
+    const needsPin = Boolean(appState && appState.has_pin && (isFull || durSec > 24 * 3600));
+    $("tm-pin-field").classList.toggle("hidden", !needsPin);
 
     document.querySelectorAll("#tm-preset-row .preset-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.sec === modalPreset);
     });
 
+    renderModalTokenPicker();
     renderAckLabel(isFull);
     updateModalConfirmState();
   }
@@ -1818,7 +2347,7 @@
   function startModalCountdownIfNeeded() {
     clearInterval(modalCountdownTimer);
     const durSec = getSelectedDurationSec();
-    modalCountdownLeft = modalTier === "full" ? 5 : durSec > 3600 ? 3 : 0;
+    modalCountdownLeft = modalTier === "full" || durSec > 24 * 3600 ? 5 : durSec > 3600 ? 3 : 0;
     updateModalConfirmState();
     if (modalCountdownLeft > 0) {
       modalCountdownTimer = setInterval(() => {
@@ -1833,16 +2362,15 @@
     const d = t();
     const isFull = modalTier === "full";
     const ack = $("tm-ack-checkbox").checked;
-    const tokId = $("tm-token-select").value;
+    const tokenIds = getSelectedGrantTokenIds();
     const durSec = getSelectedDurationSec();
-    const needsLongConfirm = isFull && durSec > 4 * 3600;
-    const expectedHours = String(Math.round(durSec / 3600));
-    const longConfirmOk = !needsLongConfirm || $("tm-long-confirm-input").value.trim() === expectedHours;
-    const needsPin = Boolean(isFull && appState && appState.has_pin);
+    const longConfirm = getLongConfirmExpected();
+    const longConfirmOk = !longConfirm.required || $("tm-long-confirm-input").value.trim() === longConfirm.expected;
+    const needsPin = Boolean(appState && appState.has_pin && (isFull || durSec > 24 * 3600));
     const pinOk = !needsPin || $("tm-pin-input").value.trim().length > 0;
     const btn = $("tm-confirm-btn");
     btn.className = `btn ${isFull ? "btn-danger-confirm" : "btn-warn-confirm"}`;
-    btn.disabled = !ack || !tokId || !longConfirmOk || !pinOk || modalCountdownLeft > 0;
+    btn.disabled = !ack || tokenIds.length === 0 || !longConfirmOk || !pinOk || modalCountdownLeft > 0;
     btn.textContent = "";
     btn.append(
       createWarnIcon(),
@@ -1855,22 +2383,27 @@
   }
 
   function openTimedModal() {
-    const tokens = ((appState && appState.tokens) || []).filter((tok) => tok.enabled && tok.effective_exec);
+    const tokens = getExecTokens();
     const select = $("tm-token-select");
     select.textContent = "";
     if (tokens.length === 0) {
       showToast(t().tmNoExecToken);
       return;
     }
+    const activeIds = new Set(((appState && appState.timed_grants) || []).map((g) => g.token_id));
+    const preferred = tokens.find((tok) => !activeIds.has(tok.id)) || tokens[0];
     for (const tok of tokens) {
       const opt = document.createElement("option");
       opt.value = tok.id;
       opt.textContent = `${tok.display_name} (${tok.token_hint})`;
       select.append(opt);
     }
+    select.value = preferred.id;
+    modalSelectedTokens = new Set([preferred.id]);
     modalTier = "sandbox";
     modalPreset = "1800";
     $("tm-hours-input").value = "2";
+    $("tm-days-input").value = "3";
     $("tm-long-confirm-input").value = "";
     $("tm-ack-checkbox").checked = false;
     $("tm-pin-input").value = "";
@@ -1886,7 +2419,8 @@
   }
 
   async function submitTimedModal() {
-    const tokenId = $("tm-token-select").value;
+    const tokenIds = getSelectedGrantTokenIds();
+    if (tokenIds.length === 0) return;
     const durationSec = getSelectedDurationSec();
     const pin = $("tm-pin-input").value.trim();
     const errEl = $("tm-error");
@@ -1894,7 +2428,7 @@
     $("tm-confirm-btn").disabled = true;
     try {
       const res = await apiPost("/approval/api/timed-grants", {
-        token_id: tokenId,
+        token_ids: tokenIds,
         tier: modalTier,
         duration_sec: durationSec,
         confirmed: true,
@@ -2161,11 +2695,12 @@
   $("timed-switch").addEventListener("click", () => {
     const list = (appState && appState.timed_grants) || [];
     if (list.length > 0) {
-      void handleRevokeTimed(null);
+      openRevokeModal(null);
     } else {
       openTimedModal();
     }
   });
+  $("timed-add-btn").addEventListener("click", openTimedModal);
 
   $("revoke-sessions-btn").addEventListener("click", () => void handleRevokeSessions(null, null));
   $("tm-close-btn").addEventListener("click", closeTimedModal);
@@ -2174,12 +2709,29 @@
   $("timed-modal-backdrop").addEventListener("click", (e) => {
     if (e.target === $("timed-modal-backdrop")) closeTimedModal();
   });
+  $("tm-select-ungranted-btn").addEventListener("click", () => {
+    const tokens = getExecTokens();
+    const activeIds = new Set(((appState && appState.timed_grants) || []).map((g) => g.token_id));
+    const mode = $("tm-select-ungranted-btn").dataset.mode;
+    if (mode === "ungranted") {
+      modalSelectedTokens = new Set(tokens.filter((tok) => !activeIds.has(tok.id)).map((tok) => tok.id));
+    } else if (mode === "all") {
+      modalSelectedTokens = new Set(tokens.map((tok) => tok.id));
+    } else {
+      modalSelectedTokens = new Set();
+    }
+    updateModalCopy();
+  });
 
   $("tm-tier-group").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-tier]");
     if (!btn || btn.dataset.tier === modalTier) return;
     modalTier = btn.dataset.tier;
+    if (modalTier === "full" && modalPreset === "custom_days") {
+      modalPreset = "1800";
+    }
     $("tm-ack-checkbox").checked = false;
+    $("tm-long-confirm-input").value = "";
     updateModalCopy();
     startModalCountdownIfNeeded();
   });
@@ -2188,6 +2740,7 @@
     const btn = e.target.closest("[data-sec]");
     if (!btn || btn.dataset.sec === modalPreset) return;
     modalPreset = btn.dataset.sec;
+    $("tm-long-confirm-input").value = "";
     updateModalCopy();
     startModalCountdownIfNeeded();
   });
@@ -2197,10 +2750,46 @@
     updateModalCopy();
     startModalCountdownIfNeeded();
   });
+  $("tm-days-input").addEventListener("input", () => {
+    $("tm-long-confirm-input").value = "";
+    updateModalCopy();
+    startModalCountdownIfNeeded();
+  });
   $("tm-long-confirm-input").addEventListener("input", updateModalConfirmState);
   $("tm-ack-checkbox").addEventListener("change", updateModalConfirmState);
   $("tm-pin-input").addEventListener("input", updateModalConfirmState);
-  $("tm-token-select").addEventListener("change", updateModalConfirmState);
+  $("tm-token-select").addEventListener("change", updateModalCopy);
+
+  // Revoke modal listeners
+  $("rm-close-btn").addEventListener("click", closeRevokeModal);
+  $("rm-cancel-btn").addEventListener("click", closeRevokeModal);
+  $("rm-confirm-btn").addEventListener("click", submitRevokeModal);
+  $("revoke-modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("revoke-modal-backdrop")) closeRevokeModal();
+  });
+  $("rm-toggle-all-btn").addEventListener("click", () => {
+    const grants = (appState && appState.timed_grants) || [];
+    if (revokeSelectedTokens.size === grants.length) {
+      revokeSelectedTokens = new Set();
+    } else {
+      revokeSelectedTokens = new Set(grants.map((g) => g.token_id));
+    }
+    renderRevokeModal();
+  });
+  $("rm-select-running-btn").addEventListener("click", () => {
+    const grants = (appState && appState.timed_grants) || [];
+    revokeSelectedTokens = new Set(
+      grants.filter((g) => (g.running_jobs || 0) > 0).map((g) => g.token_id)
+    );
+    renderRevokeModal();
+  });
+  $("rm-pick-all-btn").addEventListener("click", () => {
+    const grants = (appState && appState.timed_grants) || [];
+    revokeSelectedTokens = new Set(grants.map((g) => g.token_id));
+    renderRevokeModal();
+  });
+  $("rm-abort-checkbox").addEventListener("change", renderRevokeModal);
+  $("rm-sessions-checkbox").addEventListener("change", renderRevokeModal);
 
   bootstrap();
 })();
