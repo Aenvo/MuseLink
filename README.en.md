@@ -153,7 +153,7 @@ File indexing starts in the background after you first save permissions (Windows
 
 **Replacing a shared folder.** Add the new folder and verify the save before removing the old one. Keep at least one drive selected when closing the drive list. Switching to an empty folder list, cancelling the picker or a failed save leaves the previous scope in effect. You can restore the saved selection.
 
-**Log filters and exports** cover up to 1,000 recent entries each for access and runtime logs. At startup MuseLink reads at most the last 16 MiB of each current log file, so fewer entries may be available. If a read fails, retry or select a category that loaded successfully. If your previous Muse is missing, choose a source again.
+**Log exports** default to the latest 1,000 entries per type. Turn on “Include local history” to search retained logs and archives with your current filters. If a read fails, retry or confirm an export of available entries, including those still in memory. Each export is limited to 16 MiB. Narrow the filters for larger sets.
 
 ## Access and connection boundaries
 

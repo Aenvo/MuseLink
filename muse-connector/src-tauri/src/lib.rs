@@ -123,6 +123,33 @@ fn get_logs(
     }
 }
 #[tauri::command]
+async fn read_export_logs(
+    kind: String,
+    history: bool,
+    state: tauri::State<'_, Services>,
+) -> Result<core::audit::LogBatch, String> {
+    let controller = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
+        "audit" => Ok(controller.api.audit().export_snapshot(history)),
+        "runtime" => Ok(controller.logs.export_snapshot(history)),
+        _ => Err(profile::msg(
+            "未知日志类型",
+            "Unknown log type",
+            "不明なログ種別です",
+            "알 수 없는 로그 유형입니다",
+        )),
+    })
+    .await
+    .map_err(|_| {
+        profile::msg(
+            "无法读取日志。",
+            "Could not read logs.",
+            "ログを読み込めませんでした。",
+            "로그를 읽지 못했습니다.",
+        )
+    })?
+}
+#[tauri::command]
 async fn toggle_connection(
     enable: bool,
     state: tauri::State<'_, Services>,
@@ -1056,10 +1083,10 @@ fn prepare_export_payload(
             index_state,
             redact_private,
         );
-        // Align with the 14 CSV columns produced by log-export-dialog.tsx:
-        // ts,kind,category,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted
+        // Align with the 15 CSV columns produced by log-export-dialog.tsx:
+        // ts,kind,category,token_id,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted
         let env_row = format!(
-            "{},environment,service,,,info,,,,,,{},,true",
+            "{},environment,service,,,,info,,,,,,{},,true",
             csv_escape_cell(&exported_at),
             csv_escape_cell(&summary),
         );
@@ -1823,13 +1850,16 @@ mod updater_tests {
         let out_raw = prepare_export_payload(&snapshot, "installed", "jsonl", &sample_jsonl, false);
         assert!(out_raw.contains("secret.example.com"));
 
-        let sample_csv = "\u{feff}ts,kind,category,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted\r\n2026-12-06T12:00:00Z,runtime,health,,,error,,,,,,failed secret.example.com,,true\r\n";
+        let sample_csv = "\u{feff}ts,kind,category,token_id,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted\r\n2026-12-06T12:00:00Z,runtime,health,,,,error,,,,,,failed secret.example.com,,true\r\n";
         let csv_out = prepare_export_payload(&snapshot, "portable", "csv", sample_csv, true);
         assert!(csv_out.starts_with('\u{feff}'));
         let csv_lines: Vec<&str> = csv_out.trim_start_matches('\u{feff}').lines().collect();
         assert_eq!(csv_lines.len(), 3);
         assert!(csv_lines[1].contains(",environment,service,"));
-        assert!(csv_lines[1].contains("install=portable"));
+        let columns: Vec<_> = csv_lines[1].split(',').collect();
+        assert_eq!(columns.len(), csv_lines[0].split(',').count());
+        assert_eq!(columns[6], "info");
+        assert!(columns[12].contains("install=portable"));
         assert!(!csv_lines[2].contains("secret.example.com"));
 
         drop(controller);
@@ -2170,6 +2200,7 @@ pub fn run() {
             get_stats,
             get_config,
             get_logs,
+            read_export_logs,
             toggle_connection,
             save_config,
             save_file_access,

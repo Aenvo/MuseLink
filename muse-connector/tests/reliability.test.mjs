@@ -265,33 +265,72 @@ async function choose(page, id, name) {
   await page.getByRole("option", { name, exact: true }).click();
 }
 
-test("export retries partial and total failures without reusing successful or late results", async t => {
-  const { page, update, calls } = await setup(t, false, { view: "export", open: false });
-  const show = async (audit, runtime = []) => {
+async function exportFixture(t) {
+  const fixture = await setup(t, false, { view: "export", open: false });
+  const { page, update } = fixture;
+  const show = async (audit, runtime = [], extra = {}) => {
     await update({ open: false });
     await page.evaluate(data => { window.batches = data; }, { audit, runtime });
-    await update({ open: true });
+    await update({ open: true, ...extra });
   };
-  const submit = page.getByRole("button", { name: /^导出 \(/ });
-  await show("reject", "reject");
-  await page.getByText(/当前范围的日志读取不完整/).waitFor();
-  assert(await submit.isDisabled());
+  const alert = page.getByRole("alertdialog");
+  const button = name => page.getByRole("button", { name, exact: true });
+  return { ...fixture, alert, show, button };
+}
+
+test("read failure discards old results, retry reads disk and total failure cannot export", async t => {
+  const { page, alert, show, button, calls } = await exportFixture(t);
   await show([log(1)]);
   await page.getByText(/匹配完成 · 共 1 条/).waitFor();
-  assert(await submit.isEnabled());
-  await show("reject", { error: "bad batch", entries: [log(2)] });
-  await page.getByText(/bad batch/).waitFor();
-  assert(await submit.isDisabled());
-  await page.evaluate(() => { window.batches.runtime = []; });
-  await page.getByRole("button", { name: "重试" }).click();
-  await page.getByText(/当前范围的日志读取不完整/).waitFor();
-  assert(await submit.isDisabled());
-  await show([log(3)], "reject");
-  assert(await submit.isDisabled());
+  await show("reject", "reject");
+  await alert.getByText(/目前没有可导出的记录/).waitFor();
+  assert.equal(await button("导出可用日志").count(), 0);
+  await page.evaluate(rows => { window.batches = { audit: rows, runtime: [] }; }, [log(2)]);
+  await button("重试").click();
+  await page.getByText(/匹配完成 · 共 1 条/).waitFor();
+  const reads = await page.evaluate(() => window.reads.slice(-2));
+  assert(reads.every(r => r.command === "read_export_logs" && !r.args.history));
+  assert.deepEqual(await calls(), []);
+});
+
+test("partial exports require consent and preserve source, query and memory-only entries", async t => {
+  const { page, alert, show, button, calls } = await exportFixture(t);
+  const unsaved = { ...log(1, "A", 403, "wanted"), persisted: false };
+  await show({ error: "disk error", entries: [unsaved, log(2, "B")] }, "reject");
+  await alert.getByText(/符合筛选条件的 2 条/).waitFor();
+  await button("返回修改").click();
+  await choose(page, "#export-token", "A");
+  await page.locator("#export-query").fill("wanted");
+  await button("导出 (1)").click();
+  await alert.getByText(/符合筛选条件的 1 条/).waitFor();
+  assert.deepEqual(await calls(), []);
+  await button("导出可用日志").click();
+  const [save] = await calls();
+  assert.equal(save.command, "export_logs");
+  assert.equal(save.args.redactPrivate, true);
+  assert.equal(JSON.parse(save.args.content).path, "wanted");
+  await show([unsaved], []);
+  await alert.getByText("部分日志仅保存在内存中").waitFor();
+});
+
+test("unrelated category failure does not block export, and save failure supports retry", async t => {
+  const { page, alert, show, button, calls } = await exportFixture(t);
+  await show([log(1)], "reject");
+  await alert.getByText("未能读取").waitFor();
+  await page.keyboard.press("Escape");
   await choose(page, "#export-scope", "访问日志");
-  await submit.click();
-  assert.equal((await calls()).length, 1);
-  await update({ open: false });
+  await page.evaluate(() => { window.failSave = true; });
+  await button("导出 (1)").click();
+  await alert.getByText("日志未能保存").waitFor();
+  await page.evaluate(() => { window.failSave = false; });
+  await button("重新保存").click();
+  await alert.waitFor({ state: "hidden" });
+  assert.equal((await calls()).length, 2);
+  await button("导出 (1)").waitFor();
+});
+
+test("late data is ignored and local history is opt-in, filterable and reversible", async t => {
+  const { page, update, show, button, alert } = await exportFixture(t);
   await page.evaluate(() => {
     window.batches = { audit: new Promise(resolve => { window.late = resolve; }), runtime: [] };
   });
@@ -300,15 +339,42 @@ test("export retries partial and total failures without reusing successful or la
   await show([]);
   await page.evaluate(old => window.late([old]), log(9));
   await page.getByText(/暂无符合条件的日志/).waitFor();
-  assert(await submit.isDisabled());
-  await show(Array.from({ length: 1001 }, (_, i) => log(i + 1)));
-  await page.getByText(/缓存不完整/).waitFor();
-  await page.getByText(/共 1000 条日志/).waitFor();
+  assert(await button("导出 (0)").isDisabled());
+  await show(Array.from({ length: 1001 }, (_, i) => log(i + 1, "A", 200, i ? "new" : "old")));
+  await button("导出 (1000)").waitFor();
+  assert.equal(await alert.count(), 0);
+  await button("加载更早的日志").click();
+  await button("导出 (1001)").waitFor();
+  await page.locator("#export-query").fill("old");
+  await button("导出 (1)").waitFor();
+  await page.locator("#export-history").click();
+  await button("导出 (0)").waitFor();
+  assert.equal(await page.locator("#export-query").inputValue(), "old");
   await show({ entries: [log(1)], truncated: true, error: null });
-  await page.getByText(/访问日志.*缓存不完整/).waitFor();
-  await show([]);
-  await page.getByText(/暂无符合条件的日志/).waitFor();
-  assert.equal(await page.getByText(/缓存不完整/).count(), 0);
+  await button("加载更早的日志").click();
+  await alert.getByText("部分可用").waitFor();
+});
+
+test("large history can be narrowed after the size dialog without submitting oversized content", async t => {
+  const { page, show, alert, button, calls } = await exportFixture(t);
+  await show([], []);
+  await page.evaluate(() => {
+    window.batches.audit = Array.from({ length: 2100 }, (_, i) => ({
+      kind: "audit", seq: i + 1, persisted: true,
+      text: JSON.stringify({ code: 200, path: i ? "x".repeat(8192) : "only-this-entry" }),
+    }));
+  });
+  await page.locator("#export-history").click();
+  await button("导出 (2100)").click();
+  await alert.getByText("导出文件过大").waitFor();
+  assert.deepEqual(await calls(), []);
+  await button("返回修改").click();
+  await page.locator("#export-query").fill("only-this-entry");
+  await button("CSV").click();
+  await button("导出 (1)").click();
+  const [exported] = await calls();
+  assert.equal(exported.args.format, "csv");
+  assert.match(exported.args.content, /only-this-entry/);
 });
 
 test("missing Muse requires explicit reselection and legacy names cannot match IDs", async t => {

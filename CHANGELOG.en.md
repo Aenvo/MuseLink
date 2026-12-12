@@ -14,8 +14,9 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **File access** shows which scope remains active when a last item is removed, a switch is incomplete or a save fails.
 - **Command execution** pauses when the sandbox check fails and shows recovery instructions while preserving your preference.
 - **Remote preferred** alerts the desktop once for outstanding requests six seconds after the last remote client disconnects.
-- **Log exports** support retries and preserve the selected Muse filter. Paused counts follow the same filters.
-  - Each opening reloads up to 1,000 access records and 1,000 runtime records. If one read fails, only a successfully loaded category can be exported separately.
+- **Log exports** can include local history and let you retry or export available entries after a read failure.
+  - Each type defaults to the latest 1,000 entries. Retrying reads from disk again without changing your filters. History includes the current file and up to three rotated files per type. Each export is limited to 16 MiB.
+  - Entries still in memory remain available. A missing Muse never broadens the filter. Paused counts respect the current filters. The CSV environment row now matches the header.
 
 ## [v0.6.3] - 2026-12-10
 

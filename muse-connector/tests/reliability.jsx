@@ -12,6 +12,7 @@ const root = createRoot(document.getElementById("root"));
 const listeners = {};
 window.isTauri = true;
 window.calls = [];
+window.reads = [];
 window.batches = { audit: [], runtime: [] };
 window.__TAURI_INTERNALS__ = {
   transformCallback: fn => fn,
@@ -21,7 +22,8 @@ window.__TAURI_INTERNALS__ = {
       return 1;
     }
     if (command === "list_local_disks") return ["drive-c", "drive-d"];
-    if (command === "get_logs") {
+    if (command === "get_logs" || command === "read_export_logs") {
+      window.reads.push({ command, args });
       const entries = await window.batches[args.kind];
       if (entries === "reject") throw new Error("read failed");
       if (!Array.isArray(entries)) return entries;
@@ -29,6 +31,7 @@ window.__TAURI_INTERNALS__ = {
     }
     if (command === "export_logs") {
       window.calls.push({ command, args });
+      if (window.failSave) throw new Error("Disk full");
       return null;
     }
     throw new Error(command);
