@@ -146,7 +146,7 @@ export default function TimedGrantDialog({
 
   const toggleToken = (id: string) => {
     if (isFull) {
-      setSelectedIds([id]);
+      setSelectedIds(prev => prev.includes(id) ? [] : [id]);
       return;
     }
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
@@ -203,7 +203,7 @@ export default function TimedGrantDialog({
             <AlertTriangle className={isFull ? "size-[18px] shrink-0 text-status-error" : "size-[18px] shrink-0 text-status-warning"} />
             <span>{isFull ? t("要开启完全放行吗？") : t("要开启沙箱内限时免审批吗？")}</span>
           </DialogTitle>
-          <DialogDescription className={isFull ? "text-caption text-status-error" : "text-caption text-muted-foreground"}>
+          <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
             {isFull
               ? t("高风险命令和沙箱外命令无需审批，可修改或删除本机文件。")
               : t("仅自动批准沙箱内的中低风险命令，其他命令仍需审批。")}
@@ -253,7 +253,7 @@ export default function TimedGrantDialog({
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <input
-                              type={isFull ? "radio" : "checkbox"}
+                              type="checkbox"
                               name="timed-grant-token"
                               checked={checked}
                               onChange={() => toggleToken(tok.id)}
@@ -391,62 +391,55 @@ export default function TimedGrantDialog({
             ) : null}
           </div>
 
-          <details>
-            <summary className="cursor-pointer text-caption text-muted-foreground">{t("权限与风险详情")}</summary>
-            <div className="flex flex-col gap-3 pt-3">
-              <div className="flex items-start gap-3">
-                <div
-                  className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
-                    isFull ? "bg-muted text-status-error" : "bg-muted text-foreground"
-                  }`}
-                >
-                  {isFull ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">
-                    {isFull ? t("跳出写受限沙箱") : t("限定在写受限沙箱内")}
-                  </div>
-                  <p className="text-caption leading-5 text-muted-foreground">
-                    {isFull
-                      ? t("允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件")
-                      : t("仅可写入授权项目和临时目录，访问敏感目录仍需确认。")}
-                  </p>
-                </div>
+          <div className="flex flex-col gap-3 rounded-2xl border border-border/80 p-4">
+            <div className="flex items-start gap-3">
+              <div className={`grant-risk-icon ${isFull ? "is-full" : "is-sandbox"}`}>
+                {isFull ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
               </div>
-
-              <div className="flex items-start gap-3">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
-                  <Terminal className="size-4" />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">
+                  {isFull ? t("跳出写受限沙箱") : t("限定在写受限沙箱内")}
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">
-                    {isFull ? t("高危命令与系统变更") : t("开发工具与只读系统诊断")}
-                  </div>
-                  <p className="text-caption leading-5 text-muted-foreground">
-                    {isFull
-                      ? t("无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码")
-                      : t("自动放行沙箱内的脚本、依赖安装及只读诊断（查事件日志、驱动、服务状态），高危修改仍需确认")}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
-                  <Globe className="size-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">
-                    {isFull ? t("网络访问与本机数据读取") : t("网络请求与高危拦截")}
-                  </div>
-                  <p className="text-caption leading-5 text-muted-foreground">
-                    {isFull
-                      ? t("命令可访问外部网络、下载并运行远端脚本，且可读取当前系统账户有权限查看的本机文件")
-                      : t("可在沙箱内发起常规依赖下载或联网请求，但远端下载即执行等高危行为仍会拦截确认")}
-                  </p>
-                </div>
+                <p className="text-caption leading-5 text-muted-foreground">
+                  {isFull
+                    ? t("允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件")
+                    : t("仅可写入授权项目和临时目录，访问敏感目录仍需确认。")}
+                </p>
               </div>
             </div>
-          </details>
+
+            <div className="flex items-start gap-3">
+              <div className="grant-risk-icon is-terminal">
+                <Terminal className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">
+                  {isFull ? t("高危命令与系统变更") : t("开发工具与只读系统诊断")}
+                </div>
+                <p className="text-caption leading-5 text-muted-foreground">
+                  {isFull
+                    ? t("无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码")
+                    : t("自动放行沙箱内的脚本、依赖安装及只读诊断（查事件日志、驱动、服务状态），高危修改仍需确认")}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <div className="grant-risk-icon is-network">
+                <Globe className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-foreground">
+                  {isFull ? t("网络访问与本机数据读取") : t("网络请求与高危拦截")}
+                </div>
+                <p className="text-caption leading-5 text-muted-foreground">
+                  {isFull
+                    ? t("命令可访问外部网络、下载并运行远端脚本，且可读取当前系统账户有权限查看的本机文件")
+                    : t("可在沙箱内发起常规依赖下载或联网请求，但远端下载即执行等高危行为仍会拦截确认")}
+                </p>
+              </div>
+            </div>
+          </div>
 
           <label className="flex cursor-pointer items-center gap-2 text-caption text-foreground">
             <input

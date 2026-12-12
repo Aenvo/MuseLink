@@ -220,3 +220,22 @@ html:hover::-webkit-scrollbar-thumb:hover, html:hover *::-webkit-scrollbar-thumb
 .grant-dialog .grant-actions {
   @apply flex-row flex-wrap justify-end gap-2;
 }
+
+/* Match the permission indicators in the remote approval risk panel. */
+.grant-risk-icon {
+  @apply flex size-8 shrink-0 items-center justify-center rounded-lg;
+}
+.grant-risk-icon.is-sandbox { @apply bg-blue-500/20 text-blue-400; }
+.grant-risk-icon.is-full { @apply bg-red-500/20 text-red-400; }
+.grant-risk-icon.is-terminal { @apply bg-zinc-400/20 text-zinc-200; }
+.grant-risk-icon.is-network { @apply bg-sky-500/20 text-sky-400; }
+
+/* Keep the native check mark and keyboard focus. Use the existing input fill when empty. */
+@media (forced-colors: none) {
+  .grant-body input[type="checkbox"]:not(:checked) {
+    appearance: none;
+    border: 0;
+    border-radius: 4px;
+    background: var(--input);
+  }
+}

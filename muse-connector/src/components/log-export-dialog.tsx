@@ -478,7 +478,7 @@ function ExportSession({
       <DialogContent className="flex max-h-[92dvh] flex-col gap-0 overflow-hidden rounded-2xl border-border bg-card p-0 sm:max-w-[520px]" showCloseButton={!exporting}>
         <DialogHeader className="gap-1 px-5 pt-5 pb-3 pr-12">
           <DialogTitle className="text-[17px] leading-6 font-bold">{t("导出日志")}</DialogTitle>
-          <DialogDescription className="text-caption">{t("包含基础环境信息，令牌始终隐藏。")}</DialogDescription>
+          <DialogDescription className="text-caption leading-[21px] text-muted-foreground">{t("包含基础环境信息，令牌始终隐藏。")}</DialogDescription>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto px-5 pt-1 pb-4">
           <Field orientation="horizontal" className="mb-3">

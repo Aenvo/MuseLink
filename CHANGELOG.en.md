@@ -7,7 +7,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 ## [Unreleased]
 
 ### Improvements
-- **Grant dialogs** keep the summary and actions in view on desktop and web. Expand the risk details as needed.
+- **Grant dialogs** show permissions and risks inline on desktop and web, with the summary and actions pinned below.
+  - Both tiers use the same checkbox. Sandbox auto-approval supports multiple selections. Full Access allows only one Muse at a time.
 - **Revoking grants** preserves running commands and project sessions by default. The result only shows relevant counts.
 - **Sandbox recovery** lets you check again and resume commands if previously enabled.
 

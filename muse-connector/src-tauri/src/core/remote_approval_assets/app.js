@@ -140,7 +140,6 @@
       errSaveFailed: "本机保存失败，会话仍有效，请重试。",
       errGeneric: "操作失败：",
       toastApproved: "已处理审批决定。",
-      tmDetails: "权限与风险详情",
       rmRevoked: "已收回 {0} 项授权",
       rmSkipped: "已跳过 {0} 项已变更或失效的授权",
       rmStopped: "已中止 {0} 个运行中命令",
@@ -328,7 +327,6 @@
       errSaveFailed: "Could not save changes on the host; session is still active. Please retry.",
       errGeneric: "Action failed: ",
       toastApproved: "Approval decision submitted.",
-      tmDetails: "Permissions and risks",
       rmRevoked: "Grants revoked: {0}",
       rmSkipped: "Changed or expired grants skipped: {0}",
       rmStopped: "Commands stopped: {0}",
@@ -516,7 +514,6 @@
       errSaveFailed: "ホスト側で保存できなかったためセッションは有効なままです。再試行してください。",
       errGeneric: "操作に失敗しました：",
       toastApproved: "承認結果を送信しました。",
-      tmDetails: "権限とリスクの詳細",
       rmRevoked: "許可を {0} 件取り消しました",
       rmSkipped: "変更または失効した許可を {0} 件スキップしました",
       rmStopped: "実行中のコマンドを {0} 件中断しました",
@@ -704,7 +701,6 @@
       errSaveFailed: "호스트에 저장하지 못해 세션이 유지되고 있습니다. 다시 시도하세요.",
       errGeneric: "작업 실패: ",
       toastApproved: "승인 결정을 전송했습니다.",
-      tmDetails: "권한 및 위험 상세 정보",
       rmRevoked: "권한 {0}개 회수",
       rmSkipped: "변경되거나 만료된 권한 {0}개 건너뜀",
       rmStopped: "실행 중인 명령 {0}개 중단",
@@ -2035,12 +2031,12 @@
       row.className = `check-item ${checked ? "is-selected" : ""}`;
 
       const input = document.createElement("input");
-      input.type = isFull ? "radio" : "checkbox";
+      input.type = "checkbox";
       input.name = "tm-token-choice";
       input.className = `ack-checkbox ${isFull ? "tier-full" : ""}`;
       input.checked = checked;
       input.addEventListener("change", () => {
-        if (isFull) {
+        if (isFull && input.checked) {
           modalSelectedTokens = new Set([tok.id]);
         } else if (input.checked) {
           modalSelectedTokens.add(tok.id);
@@ -2141,8 +2137,6 @@
     }
     $("tm-title").textContent = isFull ? d.tmTitleFull : d.tmTitleSandbox;
     $("tm-lead").textContent = isFull ? d.tmLeadFull : d.tmLeadSandbox;
-    $("tm-lead").classList.toggle("full", isFull);
-    $("tm-details-label").textContent = d.tmDetails;
     $("tm-token-label").textContent = d.tmTokenLabel;
     $("tm-tier-label").textContent = d.tmTierLabel;
     $("tm-tier-sandbox").textContent = d.tmTierSandbox;
@@ -2255,7 +2249,6 @@
   function openTimedModal() {
     const tokens = getExecTokens();
     modalIntent = null;
-    $("tm-details").open = false;
     if (tokens.length === 0) {
       showToast(t().tmNoExecToken);
       return;

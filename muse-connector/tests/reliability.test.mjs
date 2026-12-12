@@ -120,6 +120,12 @@ for (const remote of [false, true]) {
     const selected = () => choices.evaluateAll(inputs => inputs.map(input => input.checked));
     const tier = full => remote ? page.locator(full ? "#tm-tier-full" : "#tm-tier-sandbox")
       : page.getByRole("button", { name: full ? "完全放行" : "沙箱内免审批", exact: true });
+    const checkboxStyle = () => choices.first().evaluate(el => {
+      const style = getComputedStyle(el);
+      return [el.type, style.borderWidth, style.borderRadius, style.accentColor];
+    });
+    const sandbox = await checkboxStyle();
+    assert.equal(sandbox[0], "checkbox");
     // Deselect A, then choose B before A. Neither click order nor list order should decide.
     for (const index of [0, 1, 0]) await choices.nth(index).click();
     assert.deepEqual(await selected(), [true, true, false]);
@@ -132,6 +138,14 @@ for (const remote of [false, true]) {
     await update({ tokens });
     await tier(true).click();
     assert.deepEqual(await selected(), [false, false, true]);
+    await choices.first().click();
+    assert.deepEqual(await selected(), [true, false, false]);
+    const full = await checkboxStyle();
+    assert.deepEqual(full.slice(0, 3), sandbox.slice(0, 3));
+    assert.notEqual(full[3], sandbox[3]);
+    await choices.first().click();
+    assert.deepEqual(await selected(), [false, false, false]);
+    assert.deepEqual((await checkboxStyle()).slice(0, 3), ["checkbox", "0px", "4px"]);
   });
 
   test(surface + " rejects invalid durations and resets long confirmations", async t => {
@@ -188,20 +202,26 @@ for (const remote of [false, true]) {
     assert.equal(remote ? args.duration_sec : args.durationSec, 3600);
   });
 
-  test(surface + " keeps the grant decision visible when details expand", async t => {
+  test(surface + " shows risk details without a toggle and keeps grant actions visible", async t => {
     const { page } = await setup(t, remote);
     await page.setViewportSize(remote ? { width: 390, height: 690 } : { width: 480, height: 400 });
     await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
     const confirm = remote ? page.locator("#tm-confirm-btn") : page.getByRole("dialog").getByRole("button", { name: "确认开启" });
-    const details = page.getByText("权限与风险详情", { exact: true });
     const body = page.locator(remote ? "#timed-modal-backdrop .modal-body" : ".grant-body");
-    await details.click();
+    assert.equal(await body.locator("details").count(), 0);
+    const subtitle = page.locator(remote ? "#tm-lead" : '[data-slot="dialog-description"]');
+    const mutedColor = await subtitle.evaluate(el => getComputedStyle(el).color);
+    await body.getByText("限定在写受限沙箱内").waitFor();
     await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await page.getByText("网络请求与高危拦截").waitFor();
     const box = await confirm.boundingBox();
     const content = await body.boundingBox();
     assert(box.y >= content.y + content.height - 1);
     assert(box.y + box.height <= page.viewportSize().height);
+    await (remote ? page.locator("#tm-tier-full") : page.getByRole("button", { name: "完全放行", exact: true })).click();
+    await body.getByText("网络访问与本机数据读取").waitFor();
+    assert.equal(await subtitle.evaluate(el => getComputedStyle(el).color), mutedColor);
+    assert.equal(await body.locator("details").count(), 0);
   });
 
   for (const optIn of [false, true]) {

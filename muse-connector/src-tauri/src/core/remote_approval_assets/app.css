@@ -1135,16 +1135,6 @@ select,
   flex-shrink: 0;
 }
 
-#tm-details summary {
-  color: var(--muted-foreground);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-#tm-details[open] summary {
-  margin-bottom: 8px;
-}
-
 #tm-summary {
   flex-shrink: 0;
   display: -webkit-box;
@@ -1154,10 +1144,6 @@ select,
   overflow-wrap: anywhere;
   border-top: 1px solid var(--border);
   padding-top: 10px;
-}
-
-#tm-lead.full {
-  color: var(--status-error);
 }
 
 .segmented {
@@ -1832,4 +1818,14 @@ select,
   background: rgba(245, 158, 11, 0.12);
   color: var(--status-warning);
   border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+/* Keep the native check mark and keyboard focus. Use the existing input fill when empty. */
+@media (forced-colors: none) {
+  .ack-checkbox:not(:checked) {
+    appearance: none;
+    border: 0;
+    border-radius: 4px;
+    background: var(--input);
+  }
 }
