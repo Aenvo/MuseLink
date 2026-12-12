@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { Check, ChevronDown, ExternalLink, FolderOpen, Network, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { DropdownMenu } from "radix-ui";
-import type { Confirmation } from "@/components/feedback";
+import { Notice, type Confirmation } from "@/components/feedback";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardTitle } from "@/components/ui/card";
@@ -165,6 +165,17 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
   const missingDisk = showDisks && disks?.length === 0;
   const canEnableAll = saved !== null && (autoSave ? !completeScope(saved) : modeChanged || !completeScope(saved));
   const changed = !saved || accessPolicyKey(policy) !== accessPolicyKey(saved);
+  const effectiveScopeItems = saved ? [
+    ...(accessOperations.some(op => saved[op] === "all_local")
+      ? saved.disks?.map(alias => diskLabel(t, alias)) ?? [t("所有磁盘")] : []),
+    ...Object.entries(saved.roots)
+      .filter(([alias]) => accessOperations.some(op => saved[op] === "folders" && folderGrantEnabled(saved, op, alias)))
+      .map(([, path]) => path),
+    ...Object.values(saved.network_roots ?? {}),
+  ] : [];
+  const effectiveScope = effectiveScopeItems.length > 3
+    ? t("{0} 等 {1} 项", effectiveScopeItems.slice(0, 2).join(", "), effectiveScopeItems.length)
+    : effectiveScopeItems.join(", ");
   const busy = !!bridge.busy;
   const canSave = !busy && !missingFolder && !missingDisk && !diskConfirmationRequired && changed;
 
@@ -216,17 +227,22 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
       successMessage,
       reportError,
     );
-    if (!result.ok && !reportError) setError(result.error);
+    if (!result.ok) setError(result.error);
     return result;
   };
 
   const removeFolder = async (name: string) => {
-    const previousRoots = roots;
     const nextRoots = Object.fromEntries(Object.entries(roots).filter(([key]) => key !== name));
-    setRoots(nextRoots);
-    setError(null);
-    if (!autoSave || !Object.keys(nextRoots).length) return;
-    const result = await commitPolicy({
+    if (!autoSave) {
+      setRoots(nextRoots);
+      setError(null);
+      return;
+    }
+    if (!Object.keys(nextRoots).length) {
+      setError(t("最后一个文件夹仍在共享。请先添加替代文件夹，再移除此项。"));
+      return;
+    }
+    await commitPolicy({
       nextMode: mode,
       nextRoots,
       nextDisks: disksRef.current,
@@ -235,7 +251,6 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
         ? t("已移除文件夹并保存；失去授权的命令已停止")
         : t("已移除文件夹并保存"),
     });
-    if (!result.ok) setRoots(previousRoots);
   };
 
   const selectFolder = async () => {
@@ -361,12 +376,13 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
   };
 
   const removeAttachedNetworkFolder = async (name: string) => {
-    const previousNetwork = networkRoots;
     const nextNetwork = Object.fromEntries(Object.entries(networkRoots).filter(([key]) => key !== name));
-    setNetworkRoots(nextNetwork);
     setError(null);
-    if (!autoSave) return;
-    const result = await commitPolicy({
+    if (!autoSave) {
+      setNetworkRoots(nextNetwork);
+      return;
+    }
+    await commitPolicy({
       nextMode: mode,
       nextRoots: roots,
       nextNetworkRoots: nextNetwork,
@@ -374,7 +390,6 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
       enableAll: false,
       successMessage: t("已移除网络路径并保存"),
     });
-    if (!result.ok) setNetworkRoots(previousNetwork);
   };
 
   const carryFolderNetworkRoots = () => {
@@ -470,7 +485,11 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
     const currentDisks = disksRef.current;
     const savedDisks = saved.disks ?? null;
     if (sameDiskSelection(currentDisks, savedDisks)) return;
-    if (currentDisks !== null && currentDisks.length === 0) return;
+    if (currentDisks?.length === 0) {
+      updateDisks(savedDisks);
+      setError(t("未更改磁盘授权。请至少选择一个磁盘再关闭列表。"));
+      return;
+    }
     const result = await commitPolicy({
       nextMode: mode,
       nextRoots: roots,
@@ -546,6 +565,13 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
       {!autoSave && saved && changed && bridge.snapshot?.exec_enabled && (
         <p className="text-sm text-muted-foreground">{t("保存后，失去授权的命令将停止，其他项目继续运行。")}</p>
       )}
+      {effectiveScope && (changed || error) ? (
+        <Notice title={t("当前仍沿用已保存授权")} tone="warning">
+          <span className="break-all">
+            {t("当前仍生效的范围为 {0}。新设置保存成功后才会生效。", effectiveScope)}
+          </span>
+        </Notice>
+      ) : null}
       <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
         <div className="flex min-w-0 flex-col gap-3.5">
           <p className="text-sm font-medium text-foreground">{t("选择 Muse 的文件管理方式")}</p>
@@ -567,7 +593,7 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
         </div>
         <div className="flex min-w-0 flex-col gap-3.5">
           <p className="text-caption text-muted-foreground">
-            {diskConfirmationRequired
+            {autoSave && modeChanged && missingFolder ? t("请至少添加一个文件夹以完成切换，添加后将自动保存。") : diskConfirmationRequired
               ? t("切换到磁盘模式前，请确认对所选范围启用全部操作。")
               : modeChanged && !enableAllOperations && !autoSave
                 ? t("各文件夹只保留当前授权范围内的搜索、读取和写入权限。")
@@ -748,11 +774,9 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
           {missingFolder ? (
             autoSave ? (
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-caption text-muted-foreground">
-                  {modeChanged
-                    ? t("请至少添加一个文件夹以完成切换，添加后将自动保存。")
-                    : t("请至少保留一个文件夹；添加新文件夹后将自动保存。")}
-                </p>
+                {!modeChanged && <p className="text-caption text-muted-foreground">
+                  {t("请至少保留一个文件夹；添加新文件夹后将自动保存。")}
+                </p>}
                 <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={restoreSaved}>
                   {t("恢复已保存设置")}
                 </Button>

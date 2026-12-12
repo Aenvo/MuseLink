@@ -4,7 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ScrollText, Copy, Check, Pause, Play, Search, FoldVertical, UnfoldVertical, ChevronLeft, ChevronRight, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -16,11 +16,12 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Notice } from "@/components/feedback";
 import LogExportDialog, {
+  LogTokenSelectItems,
   buildLogTokenOptions,
   filterLogRows,
   isApprovalEntry,
   isSteadyHealthProbe,
-  matchesLogScope,
+  logLimit,
   mergeCombinedLogs,
   parseLog,
   type LogKind,
@@ -30,7 +31,6 @@ import LogExportDialog, {
 import { formatBytes, formatTime, type BridgeModel, type LogRecord, type LogBatch } from "@/lib/use-bridge";
 
 const kinds = ["audit", "runtime"] as const;
-const logLimit = 1000;
 const clock = { en: logClock("en"), "zh-CN": logClock("zh-CN"), ja: logClock("ja"), ko: logClock("ko") };
 const dateClock = { en: logDateClock("en"), "zh-CN": logDateClock("zh-CN"), ja: logDateClock("ja"), ko: logDateClock("ko") };
 
@@ -367,7 +367,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   const [resultFilter, setResultFilter] = useState("all");
   const [tokenFilter, setTokenFilter] = useState("all");
   const [windowMinutes, setWindowMinutes] = useState("all");
-  const [frozen, setFrozen] = useState<LogEntries | null>(null);
+  const [frozen, setFrozen] = useState<{ records: LogEntries; at: number } | null>(null);
   const [detail, setDetail] = useState<ParsedLog | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -384,23 +384,21 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   useEffect(() => {
     setPage(1);
   }, [scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth, pageSize]);
-  const activeRecords = frozen ?? feed.records;
+  const activeRecords = frozen?.records ?? feed.records;
   const tokenOptions = useMemo(
     () => buildLogTokenOptions(bridge.snapshot?.agent_tokens, activeRecords.audit),
     [bridge.snapshot?.agent_tokens, activeRecords.audit],
   );
-  useEffect(() => {
-    if (tokenFilter !== "all" && !tokenOptions.some(opt => opt.value === tokenFilter)) {
-      setTokenFilter("all");
-    }
-  }, [tokenFilter, tokenOptions]);
+  const invalidToken = tokenFilter !== "all" && !tokenOptions.some(opt => opt.value === tokenFilter);
+  const filterTime = frozen?.at;
   const source = useMemo(() => {
     if (scope === "all") return mergeCombinedLogs(activeRecords.audit, activeRecords.runtime);
     if (scope === "runtime") return activeRecords.runtime;
     return activeRecords.audit;
   }, [activeRecords, scope]);
   const rows = useMemo<DisplayLogRow[]>(() => {
-    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, Date.now(), tokenFilter).reverse();
+    if (invalidToken) return [];
+    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, filterTime ?? Date.now(), tokenFilter).reverse();
     const shouldFoldHealth = collapseHealth && (scope === "all" || scope === "audit");
     if (!shouldFoldHealth) {
       return filtered.map(entry => ({
@@ -431,17 +429,20 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
       }
     }
     return grouped;
-  }, [source, scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth]);
+  }, [source, scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth, invalidToken, filterTime]);
   const newCount = useMemo(() => {
-    if (!frozen) return 0;
+    if (!frozen || invalidToken) return 0;
+    const now = Date.now();
     const countKind = (kind: LogKind) => {
-      const lastSeq = frozen[kind][frozen[kind].length - 1]?.record.seq ?? 0;
-      return feed.records[kind].filter(entry => entry.record.seq > lastSeq && matchesLogScope(entry, scope)).length;
+      const entries = frozen.records[kind];
+      const lastSeq = entries[entries.length - 1]?.record.seq ?? 0;
+      const added = feed.records[kind].filter(entry => entry.record.seq > lastSeq);
+      return filterLogRows(added, scope, search, windowMinutes, resultFilter, now, tokenFilter).length;
     };
     if (scope === "all") return countKind("audit") + countKind("runtime");
     if (scope === "runtime") return countKind("runtime");
     return countKind("audit");
-  }, [frozen, feed.records, scope]);
+  }, [frozen, feed.records, scope, search, windowMinutes, resultFilter, tokenFilter, invalidToken]);
   const show = useCallback((entry: ParsedLog, trigger: HTMLButtonElement | null) => { detailTrigger.current = trigger; setDetail(entry); }, []);
   const showHealthToggle = scope === "all" || scope === "audit";
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -457,6 +458,16 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
     : t("已展开全部健康探测，点击折叠");
 
   return <div className="page-stack">
+    {invalidToken ? (
+      <Notice title={t("当前筛选的 Muse 已移除")} tone="warning">
+        <p>{t("该 Muse 令牌已删除且暂无相关日志，可切换为「全部 Muse」。")}</p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button type="button" size="sm" variant="outline" onClick={() => setTokenFilter("all")}>
+            {t("切换为全部 Muse")}
+          </Button>
+        </div>
+      </Notice>
+    ) : null}
     {feed.error ? <Notice title={t("日志存储需要检查")} error>{feed.error}</Notice> : null}
     <Card>
       <CardHeader>
@@ -478,12 +489,13 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
               </TooltipTrigger>
               <TooltipContent>{t("导出日志")}</TooltipContent>
             </Tooltip>
-            <Button size="sm" onClick={() => setFrozen(value => value ? null : { audit: [...feed.records.audit], runtime: [...feed.records.runtime] })}>
+            <Button size="sm" onClick={() => setFrozen(frozen ? null : { records: feed.records, at: Date.now() })}>
               {frozen ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}
               {frozen ? t("继续同步") + (newCount > 0 ? ` (${newCount})` : "") : t("暂停同步")}
             </Button>
           </div>
         </div>
+        <CardDescription>{t("访问日志和运行日志各取最近 1,000 条。时间和其他筛选仅在此范围内生效。")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <div className="grid grid-cols-2 gap-3 min-[760px]:grid-cols-[auto_auto_auto_auto_minmax(0,1fr)]">
@@ -531,18 +543,17 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
               </SelectGroup>
             </SelectContent>
           </Select>
-          {tokenOptions.length > 0 ? (
+          {tokenOptions.length > 0 || invalidToken ? (
             <Select value={tokenFilter} onValueChange={setTokenFilter}>
               <SelectTrigger id="log-token" aria-label={t("按 Muse 筛选")} className="w-full min-[760px]:w-auto">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("全部 Muse")}</SelectItem>
-                  {tokenOptions.map(opt => (
-                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
-                  ))}
-                </SelectGroup>
+                <LogTokenSelectItems
+                  tokenOptions={tokenOptions}
+                  invalidToken={invalidToken}
+                  currentValue={tokenFilter}
+                />
               </SelectContent>
             </Select>
           ) : null}

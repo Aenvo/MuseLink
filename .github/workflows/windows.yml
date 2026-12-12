@@ -84,6 +84,9 @@ jobs:
       - name: Build frontend
         run: pnpm -C muse-connector build
 
+      - name: Test desktop and remote approval UI in Chrome
+        run: pnpm -C muse-connector test:reliability
+
       - name: Run Rust tests
         run: cargo test --manifest-path muse-connector/src-tauri/Cargo.toml --locked
 

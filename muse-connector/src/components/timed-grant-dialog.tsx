@@ -57,17 +57,14 @@ export default function TimedGrantDialog({
   const isMultiMode = tokens.length > 1;
   const isFull = tier === "full";
 
-  const durationSec = useMemo(() => {
-    if (preset === "custom") {
-      const parsed = Math.max(1, Math.min(24, Math.floor(Number(customHours) || 1)));
-      return parsed * 3600;
-    }
-    if (preset === "custom_days" && tier === "sandbox") {
-      const parsed = Math.max(1, Math.min(7, Math.floor(Number(customDays) || 1)));
-      return parsed * 86400;
-    }
-    return Number(preset) || 1800;
-  }, [preset, customHours, customDays, tier]);
+  const custom = preset === "custom" || preset === "custom_days";
+  const days = preset === "custom_days";
+  const rawDuration = days ? customDays : customHours;
+  const validCustom = /^[0-9]+$/.test(rawDuration) && Number(rawDuration) >= 1
+    && Number(rawDuration) <= (days ? 7 : 24) && !(days && isFull);
+  const durationSec = custom
+    ? validCustom ? Number(rawDuration) * (days ? 86400 : 3600) : 0
+    : Number(preset);
 
   const longConfirm = useMemo(() => {
     if (isFull && durationSec > 4 * 3600) {
@@ -88,8 +85,6 @@ export default function TimedGrantDialog({
     setPreset("1800");
     setCustomHours("2");
     setCustomDays("3");
-    setLongConfirmInput("");
-    setAcknowledged(false);
     const activeSet = new Set((bridge.snapshot?.timed_grants ?? []).map((g) => g.token_id));
     const preferred = tokens.find((tok) => !activeSet.has(tok.id)) ?? tokens[0];
     setSelectedIds(preferred ? [preferred.id] : []);
@@ -98,18 +93,14 @@ export default function TimedGrantDialog({
   useEffect(() => {
     if (!open) return;
     const valid = new Set(tokens.map((tok) => tok.id));
-    setSelectedIds((prev) => {
-      const filtered = prev.filter((id) => valid.has(id));
-      if (isFull && filtered.length > 1) return [filtered[0]];
-      if (filtered.length > 0) return filtered;
-      const activeSet = new Set((bridge.snapshot?.timed_grants ?? []).map((g) => g.token_id));
-      const fallback = tokens.find((tok) => !activeSet.has(tok.id)) ?? tokens[0];
-      return fallback ? [fallback.id] : [];
-    });
-  }, [open, tokens, isFull]);
+    setSelectedIds(prev => prev.every(id => valid.has(id)) ? prev : prev.filter(id => valid.has(id)));
+  }, [open, tokens]);
 
+  const selectionKey = JSON.stringify(selectedIds);
   useEffect(() => {
     if (!open) return;
+    setAcknowledged(false);
+    setLongConfirmInput("");
     if (delaySeconds <= 0) {
       setCountdown(0);
       return;
@@ -125,7 +116,7 @@ export default function TimedGrantDialog({
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [open, delaySeconds, tier, preset, customHours, customDays]);
+  }, [open, selectionKey, delaySeconds, tier, preset, rawDuration]);
 
   const overwriteCount = useMemo(
     () => selectedIds.filter((id) => grantsByToken.has(id)).length,
@@ -166,8 +157,9 @@ export default function TimedGrantDialog({
     return t("清空");
   }, [ungrantedTokens, selectedIds, tokens.length, t]);
 
+  const canSubmit = durationSec > 0 && selectedIds.length > 0 && acknowledged && longConfirmOk && countdown === 0 && !submitting;
   const submit = async () => {
-    if (selectedIds.length === 0 || !acknowledged || !longConfirmOk || countdown > 0 || submitting) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     try {
       const res = await bridge.run(
@@ -189,7 +181,7 @@ export default function TimedGrantDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] sm:max-w-[520px] gap-4 overflow-y-auto rounded-2xl border-border bg-card p-6">
+      <DialogContent className="flex max-h-[90dvh] flex-col gap-4 overflow-hidden rounded-2xl border-border bg-card p-6 sm:max-w-[520px]">
         <DialogHeader className="gap-1.5">
           <DialogTitle className="flex items-center gap-2 text-[17px] leading-6 font-bold text-foreground">
             <AlertTriangle className={isFull ? "size-[18px] shrink-0 text-status-error" : "size-[18px] shrink-0 text-status-warning"} />
@@ -204,7 +196,7 @@ export default function TimedGrantDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-4 text-sm">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 text-sm">
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-caption font-medium text-muted-foreground">{t("Muse 令牌")}</span>
@@ -230,7 +222,7 @@ export default function TimedGrantDialog({
             ) : !isMultiMode ? (
               <Select value={selectedIds[0] ?? ""} onValueChange={(val) => setSelectedIds(val ? [val] : [])}>
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue placeholder={t("请选择 Muse")} />
                 </SelectTrigger>
                 <SelectContent>
                   {tokens.map((tok) => (
@@ -245,7 +237,7 @@ export default function TimedGrantDialog({
                 <ScrollArea
                   type="hover"
                   scrollHideDelay={150}
-                  className="[&>[data-slot=scroll-area-viewport]]:min-h-[128px] [&>[data-slot=scroll-area-viewport]]:max-h-[208px]"
+                  className="[&>[data-slot=scroll-area-viewport]]:max-h-[208px]"
                 >
                   <div className="flex flex-col gap-1.5">
                     {tokens.map((tok) => {
@@ -289,7 +281,9 @@ export default function TimedGrantDialog({
             )}
             {isMultiMode && isFull ? (
               <p className="text-xs text-muted-foreground">
-                {t("完全放行仅支持逐个 Muse 令牌单独开启。")}
+                {selectedIds.length === 0
+                  ? t("请选择一个 Muse 完全放行。")
+                  : t("完全放行仅支持逐个 Muse 令牌单独开启。")}
               </p>
             ) : null}
             {overwriteCount > 0 ? (
@@ -304,12 +298,7 @@ export default function TimedGrantDialog({
             <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-segmented-bg p-1">
               <button
                 type="button"
-                onClick={() => {
-                  if (tier === "sandbox") return;
-                  setTier("sandbox");
-                  setAcknowledged(false);
-                  setLongConfirmInput("");
-                }}
+                onClick={() => setTier("sandbox")}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   !isFull
                     ? "border border-border bg-accent text-foreground"
@@ -324,9 +313,7 @@ export default function TimedGrantDialog({
                   if (tier === "full") return;
                   setTier("full");
                   if (preset === "custom_days") setPreset("1800");
-                  setSelectedIds((prev) => (prev.length > 1 ? [prev[0]] : prev));
-                  setAcknowledged(false);
-                  setLongConfirmInput("");
+                  setSelectedIds((prev) => (prev.length > 1 ? [] : prev));
                 }}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   isFull
@@ -348,10 +335,7 @@ export default function TimedGrantDialog({
                   type="button"
                   size="sm"
                   variant={preset === String(item.sec) ? "default" : "outline"}
-                  onClick={() => {
-                    setPreset(String(item.sec));
-                    setLongConfirmInput("");
-                  }}
+                  onClick={() => setPreset(String(item.sec))}
                 >
                   {t(item.label)}
                 </Button>
@@ -360,10 +344,7 @@ export default function TimedGrantDialog({
                 type="button"
                 size="sm"
                 variant={preset === "custom" ? "default" : "outline"}
-                onClick={() => {
-                  setPreset("custom");
-                  setLongConfirmInput("");
-                }}
+                onClick={() => setPreset("custom")}
               >
                 {t("自定义小时")}
               </Button>
@@ -372,10 +353,7 @@ export default function TimedGrantDialog({
                   type="button"
                   size="sm"
                   variant={preset === "custom_days" ? "default" : "outline"}
-                  onClick={() => {
-                    setPreset("custom_days");
-                    setLongConfirmInput("");
-                  }}
+                  onClick={() => setPreset("custom_days")}
                 >
                   {t("自定义天数")}
                 </Button>
@@ -389,17 +367,10 @@ export default function TimedGrantDialog({
                   max={24}
                   step={1}
                   value={customHours}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "") {
-                      setCustomHours("");
-                      return;
-                    }
-                    const n = Math.max(1, Math.min(24, Math.floor(Number(val) || 1)));
-                    setCustomHours(String(n));
-                    setLongConfirmInput("");
-                  }}
-                  className="w-24 font-mono"
+                  aria-label={t("自定义小时")}
+                  aria-invalid={!durationSec}
+                  onChange={(e) => setCustomHours(e.target.value)}
+                  className="w-24 bg-transparent font-mono aria-invalid:border-status-error"
                 />
                 <span className="text-caption text-muted-foreground">{t("小时（1–24，上限 24 小时）")}</span>
               </div>
@@ -411,29 +382,26 @@ export default function TimedGrantDialog({
                   max={7}
                   step={1}
                   value={customDays}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "") {
-                      setCustomDays("");
-                      return;
-                    }
-                    const n = Math.max(1, Math.min(7, Math.floor(Number(val) || 1)));
-                    setCustomDays(String(n));
-                    setLongConfirmInput("");
-                  }}
-                  className="w-24 font-mono"
+                  aria-label={t("自定义天数")}
+                  aria-invalid={!durationSec}
+                  onChange={(e) => setCustomDays(e.target.value)}
+                  className="w-24 bg-transparent font-mono aria-invalid:border-status-error"
                 />
                 <span className="text-caption text-muted-foreground">{t("天（1–7，上限 7 天）")}</span>
               </div>
             ) : null}
+            {custom && !validCustom ? (
+              <p role="alert" className="text-xs text-status-warning">
+                {t("请填写范围内的整数时长。")}
+              </p>
+            ) : null}
           </div>
 
-          {/* MuseLink capability & risk breakdown */}
           <div className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-transparent p-4">
             <div className="flex items-start gap-3">
               <div
                 className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
-                  isFull ? "bg-red-500/20 text-red-400" : "bg-blue-500/20 text-blue-400"
+                  isFull ? "bg-danger-surface text-status-error" : "bg-checkbox-info/20 text-link-accent"
                 }`}
               >
                 {isFull ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
@@ -451,7 +419,7 @@ export default function TimedGrantDialog({
             </div>
 
             <div className="flex items-start gap-3">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-zinc-400/20 text-zinc-200">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-foreground">
                 <Terminal className="size-4" />
               </div>
               <div className="min-w-0">
@@ -467,7 +435,7 @@ export default function TimedGrantDialog({
             </div>
 
             <div className="flex items-start gap-3">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-checkbox-info/20 text-link-accent">
                 <Globe className="size-4" />
               </div>
               <div className="min-w-0">
@@ -517,7 +485,7 @@ export default function TimedGrantDialog({
           </label>
           {longConfirm.required ? (
             <div className="flex flex-col gap-1.5">
-              <span className={`text-caption font-medium ${isFull ? "text-status-error" : "text-status-warning"}`}>
+              <span id="long-duration-label" className={`text-caption font-medium ${isFull ? "text-status-error" : "text-status-warning"}`}>
                 {longConfirm.kind === "days"
                   ? t("超过 24 小时的沙箱免审批需二次确认：请输入天数数字「{0}」", longConfirm.expected)
                   : t("超过 4 小时的完全放行需二次确认：请输入时长数字「{0}」", longConfirm.expected)}
@@ -525,6 +493,7 @@ export default function TimedGrantDialog({
               <Input
                 type="text"
                 inputMode="numeric"
+                aria-labelledby="long-duration-label"
                 value={longConfirmInput}
                 onChange={(e) => setLongConfirmInput(e.target.value)}
                 placeholder={t("输入 {0}", longConfirm.expected)}
@@ -534,14 +503,14 @@ export default function TimedGrantDialog({
           ) : null}
         </div>
 
-        <DialogFooter className="gap-2 pt-1">
+        <DialogFooter className="shrink-0 gap-2 pt-1">
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             {t("取消")}
           </Button>
           <Button
             type="button"
             variant={isFull ? "danger" : "warning"}
-            disabled={selectedIds.length === 0 || !acknowledged || !longConfirmOk || countdown > 0 || submitting}
+            disabled={!canSubmit}
             onClick={() => void submit()}
           >
             <AlertTriangle data-icon="inline-start" className="size-4" />

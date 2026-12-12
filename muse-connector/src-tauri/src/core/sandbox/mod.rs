@@ -84,23 +84,44 @@ pub(crate) const fn platform_exec_supported() -> bool {
     cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }
 
-/// 探测当前平台可用的写受限沙箱后端。
-pub(crate) fn detect_sandbox_backend() -> SandboxBackend {
-    #[cfg(windows)]
-    {
-        SandboxBackend::WindowsRestrictedToken
-    }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_BACKEND: std::cell::Cell<Option<SandboxBackend>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keep the Linux backend and its verified executable/ABI together. A concurrent
+/// retry must not replace the result between this command's probe and launch.
+#[derive(Clone, Debug)]
+pub(crate) struct SandboxProbe {
+    pub(crate) backend: SandboxBackend,
     #[cfg(target_os = "linux")]
-    {
-        linux::detect_backend()
-    }
+    linux: linux::LinuxProbe,
+}
+
+pub(crate) fn probe_sandbox() -> SandboxProbe {
+    #[cfg(test)]
+    let test_override = TEST_BACKEND.get();
+    #[cfg(not(test))]
+    let test_override: Option<SandboxBackend> = None;
+    probe_sandbox_with_override(test_override)
+}
+
+pub(crate) fn probe_sandbox_with_override(test_override: Option<SandboxBackend>) -> SandboxProbe {
+    #[cfg(target_os = "linux")]
+    let linux = linux::probe();
+    #[cfg(target_os = "linux")]
+    let backend = linux::detect_backend(&linux);
+    #[cfg(windows)]
+    let backend = SandboxBackend::WindowsRestrictedToken;
     #[cfg(target_os = "macos")]
-    {
-        macos::detect_backend()
-    }
+    let backend = macos::detect_backend();
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        SandboxBackend::Unsupported
+    let backend = SandboxBackend::Unsupported;
+    let backend = test_override.unwrap_or(backend);
+    SandboxProbe {
+        backend,
+        #[cfg(target_os = "linux")]
+        linux,
     }
 }
 
@@ -128,9 +149,16 @@ impl SpawnedProcess {
 
 /// 按当前平台启动受控命令，返回统一进程句柄与供审计记录使用的展示命令串。
 pub(crate) fn spawn_exec(
+    probe: &SandboxProbe,
     spec: &ExecSpec,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<(SpawnedProcess, String)> {
+    if probe.backend == SandboxBackend::Unsupported {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "sandbox unavailable",
+        ));
+    }
     #[cfg(windows)]
     {
         let (inner, display_cmd) = windows::spawn_exec(spec, cancel)?;
@@ -138,7 +166,7 @@ pub(crate) fn spawn_exec(
     }
     #[cfg(target_os = "linux")]
     {
-        let (inner, display_cmd) = linux::spawn_exec(spec, cancel)?;
+        let (inner, display_cmd) = linux::spawn_exec(&probe.linux, spec, cancel)?;
         Ok((SpawnedProcess { inner }, display_cmd))
     }
     #[cfg(target_os = "macos")]
@@ -235,6 +263,28 @@ pub(crate) fn collect_unix_sensitive_dirs(muse_home: Option<&Path>, cwd: &Path) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unavailable_probe_blocks_even_explicit_unsandboxed_launches() {
+        let mut probe = probe_sandbox();
+        probe.backend = SandboxBackend::Unsupported;
+        for sandboxed in [true, false] {
+            let spec = ExecSpec {
+                command: ExecCommand::Direct {
+                    program: "nonexistent-qa-tool".into(),
+                    args: vec![],
+                },
+                cwd: PathBuf::new(),
+                temp_dir: PathBuf::new(),
+                sandboxed,
+                write_workspace: false,
+                limits: JobLimits::default(),
+                muse_home: None,
+            };
+            let err = spawn_exec(&probe, &spec, None).err().unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        }
+    }
 
     #[test]
     fn clean_env_pairs_strips_internal_and_credential_vars_cross_platform() {

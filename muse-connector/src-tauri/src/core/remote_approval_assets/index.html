@@ -138,6 +138,7 @@
             </div>
             <button
               id="timed-switch"
+              aria-labelledby="timed-title"
               class="switch"
               type="button"
               role="switch"
@@ -235,13 +236,14 @@
             <button type="button" class="preset-btn" data-sec="custom_days" id="tm-custom-days-btn"></button>
           </div>
           <div id="tm-custom-wrap" class="custom-hours hidden">
-            <input id="tm-hours-input" class="input input-mono" type="number" min="1" max="24" step="1" value="2" />
+            <input id="tm-hours-input" aria-labelledby="tm-hours-unit" class="input input-mono" type="number" min="1" max="24" step="1" value="2" />
             <span id="tm-hours-unit" class="muted small"></span>
           </div>
           <div id="tm-custom-days-wrap" class="custom-hours hidden">
-            <input id="tm-days-input" class="input input-mono" type="number" min="1" max="7" step="1" value="3" />
+            <input id="tm-days-input" aria-labelledby="tm-days-unit" class="input input-mono" type="number" min="1" max="7" step="1" value="3" />
             <span id="tm-days-unit" class="muted small"></span>
           </div>
+          <p id="tm-duration-error" role="alert" class="warn-hint tiny hidden"></p>
         </div>
 
         <!-- Structured Risk Capability Card -->
@@ -295,7 +297,7 @@
           <input id="tm-pin-input" class="input input-mono" type="password" autocomplete="off" />
         </label>
 
-        <div id="tm-error" class="alert alert-danger hidden"></div>
+        <div id="tm-error" role="alert" class="alert alert-danger hidden"></div>
       </div>
 
       <div class="modal-actions">
@@ -341,18 +343,18 @@
           <div id="rm-grant-list" class="check-list-box"></div>
         </div>
 
-        <label class="checkbox-row">
+        <label id="rm-abort-row" class="checkbox-row hidden">
           <input id="rm-abort-checkbox" class="ack-checkbox tier-full" type="checkbox" checked />
           <span id="rm-abort-label"></span>
         </label>
 
         <label id="rm-sessions-row" class="checkbox-row hidden">
-          <input id="rm-sessions-checkbox" class="ack-checkbox" type="checkbox" checked />
+          <input id="rm-sessions-checkbox" class="ack-checkbox" type="checkbox" />
           <span id="rm-sessions-label"></span>
         </label>
 
         <div id="rm-warning-box" class="revoke-warn-box hidden"></div>
-        <div id="rm-error" class="alert alert-danger hidden"></div>
+        <div id="rm-error" role="alert" class="alert alert-danger hidden"></div>
       </div>
 
       <div class="modal-actions modal-actions-flex">

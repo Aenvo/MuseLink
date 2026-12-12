@@ -249,7 +249,7 @@ export default function SetupGuide({
       search: !!policy && policy.search !== "off",
       read: !!policy && policy.read !== "off",
       write: !!policy && policy.write !== "off",
-      exec: !!snapshot.exec_supported && !!desktop.exec_enabled,
+      exec: snapshot.exec_enabled,
     };
     const scopes = defaultScopes.search || defaultScopes.read || defaultScopes.write || defaultScopes.exec
       ? defaultScopes

@@ -20,7 +20,7 @@ use subtle::ConstantTimeEq;
 use super::api::ApiState;
 use super::audit::{AuditEntry, now_iso};
 use super::exec_policy::RiskTier;
-use super::exec_runtime::{ApprovalActor, ApprovalDecision, MIN_TIMED_GRANT_SECS, TimedGrantTier};
+use super::exec_runtime::{ApprovalActor, ApprovalDecision, TimedGrantTier, TimedRevokeTarget};
 use super::remote_approval::{
     APPROVAL_COOKIE_NAME, APPROVAL_CSRF_HEADER, AuthenticatedRemoteDevice, PairError,
     PinVerifyError,
@@ -286,6 +286,8 @@ fn record_audit(
 }
 
 fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice>) -> Value {
+    // Changes during snapshot construction must wake the following poll.
+    let seq = state.exec().map_or(0, |exec| exec.event_sequence());
     let remote = state.remote_approval();
     let remote_snap = remote.map(|r| r.snapshot());
     let (host_name, language, exposure, exec_enabled) = match state.controller() {
@@ -309,15 +311,14 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         });
     };
 
-    let (seq, pending_approvals, timed_grants, sessions, recent_execs) = match state.exec() {
+    let (pending_approvals, timed_grants, sessions, recent_execs) = match state.exec() {
         Some(exec) => (
-            exec.subscribe_events().borrow().to_owned(),
             exec.pending_approvals(),
             exec.active_timed_grants(),
             exec.active_sessions(),
             exec.recent_executions(),
         ),
-        None => (0, Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
 
     let tokens: Vec<Value> = state
@@ -459,6 +460,20 @@ fn parse_poll_params(query: Option<&str>) -> (u64, u64) {
     (since, wait_ms)
 }
 
+// Subscribe before registering presence. Only ignore the single synchronous
+// change from our own first connection, never another change in that window.
+async fn wait_for_poll_change(
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    since: u64,
+    became_online: bool,
+    wait: Duration,
+) {
+    let baseline = since.wrapping_add(u64::from(became_online));
+    if since != 0 && *rx.borrow_and_update() == baseline {
+        let _ = tokio::time::timeout(wait, rx.changed()).await;
+    }
+}
+
 async fn api_poll(State(state): State<ApiState>, req: Request) -> Response {
     let auth = match authenticate_request(&state, req.headers()) {
         Ok(device) => device,
@@ -466,31 +481,16 @@ async fn api_poll(State(state): State<ApiState>, req: Request) -> Response {
     };
     let (since, wait_ms) = parse_poll_params(req.uri().query());
     let remote = state.remote_approval().unwrap().clone();
-    let before_seq = state
-        .exec()
-        .map(|exec| *exec.subscribe_events().borrow())
-        .unwrap_or(0);
-    let _active_guard = remote.register_active_client_with_grace(&auth.device_id);
-
-    if let Some(exec) = state.exec() {
-        let mut rx = exec.subscribe_events();
-        let baseline = *rx.borrow_and_update();
-        if since != 0 && before_seq <= since {
-            let _ = tokio::time::timeout(Duration::from_millis(wait_ms), async {
-                loop {
-                    if rx.changed().await.is_err() {
-                        break;
-                    }
-                    if !remote.is_enabled() || !remote.device_exists(&auth.device_id) {
-                        break;
-                    }
-                    if *rx.borrow() > baseline {
-                        break;
-                    }
-                }
-            })
-            .await;
-        }
+    let subscription = state.exec().map(|exec| exec.subscribe_events());
+    let active = remote.register_active_client_with_grace(&auth.device_id);
+    if let Some(rx) = subscription {
+        wait_for_poll_change(
+            rx,
+            since,
+            active.became_online,
+            Duration::from_millis(wait_ms),
+        )
+        .await;
     }
 
     if !remote.is_enabled() {
@@ -849,7 +849,7 @@ async fn api_grant_timed(State(state): State<ApiState>, req: Request) -> Respons
     if token_ids.is_empty() {
         return json_response(StatusCode::BAD_REQUEST, json!({"error": "token_required"}));
     }
-    if !(MIN_TIMED_GRANT_SECS..=payload.tier.max_duration_secs()).contains(&payload.duration_sec) {
+    if !payload.tier.valid_duration(payload.duration_sec) {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({"error": "invalid_duration"}),
@@ -924,11 +924,9 @@ async fn api_grant_timed(State(state): State<ApiState>, req: Request) -> Respons
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RevokeTimedRequest {
-    #[serde(default)]
-    token_id: Option<String>,
-    #[serde(default)]
-    token_ids: Vec<String>,
+    grant_ids: Vec<String>,
     #[serde(default = "default_true")]
     abort_running: bool,
     #[serde(default)]
@@ -950,35 +948,31 @@ async fn api_revoke_timed(State(state): State<ApiState>, req: Request) -> Respon
         Err(resp) => return resp,
     };
     let Some(exec) = state.exec() else {
-        return json_response(StatusCode::OK, json!({"ok": true}));
+        return json_response(StatusCode::FORBIDDEN, json!({"error": "exec_disabled"}));
     };
     let actor_label = format!("remote_web:{}:{}", device.device_id, device.label);
     let actor = ApprovalActor::RemoteWeb {
         device_id: device.device_id.clone(),
         label: device.label.clone(),
     };
-    let mut target_ids: Vec<String> = payload
-        .token_ids
-        .into_iter()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if target_ids.is_empty()
-        && let Some(tid) = payload.token_id.as_deref().map(str::trim)
-        && !tid.is_empty()
-    {
-        target_ids.push(tid.to_owned());
-    }
     let outcome = exec.revoke_timed_grants(
-        (!target_ids.is_empty()).then_some(target_ids.as_slice()),
+        TimedRevokeTarget::Selected(&payload.grant_ids),
         payload.abort_running,
         payload.clear_sessions,
         actor,
     );
-    let target_desc = if target_ids.is_empty() {
-        "all".to_owned()
+    let skipped = outcome.skipped_grants;
+    let target_desc = if payload.grant_ids.is_empty() {
+        "none".to_owned()
     } else {
-        target_ids.join(",")
+        payload
+            .grant_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .take(32)
+            .collect::<Vec<_>>()
+            .join(",")
     };
     record_audit(
         &state,
@@ -986,7 +980,7 @@ async fn api_revoke_timed(State(state): State<ApiState>, req: Request) -> Respon
         "/approval/api/timed-grants/revoke",
         true,
         Some(format!(
-            "revoke_timed:tokens={target_desc}:abort={}:clear_sessions={}:revoked={}:aborted={}",
+            "revoke_timed:grants={target_desc}:skipped={skipped}:abort={}:clear_sessions={}:revoked={}:aborted={}",
             payload.abort_running,
             payload.clear_sessions,
             outcome.revoked_grants,
@@ -1117,6 +1111,48 @@ async fn api_disable_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn poll_catches_changes_on_either_side_of_presence_registration() {
+        for online_event in [false, true] {
+            let (tx, rx) = tokio::sync::watch::channel(41_u64);
+            tx.send_modify(|n| *n += 1);
+            if online_event {
+                tx.send_modify(|n| *n += 1);
+            }
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                wait_for_poll_change(rx, 41, online_event, Duration::from_secs(10)),
+            )
+            .await
+            .unwrap();
+        }
+        let (tx, rx) = tokio::sync::watch::channel(41_u64);
+        tx.send_modify(|n| *n += 1);
+        let waiting = wait_for_poll_change(rx, 41, true, Duration::from_secs(10));
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut waiting)
+                .await
+                .is_err()
+        );
+        tx.send_modify(|n| *n += 1);
+        tokio::time::timeout(Duration::from_millis(200), waiting)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn timed_duration_rejects_non_integer_json() {
+        for invalid in [json!(null), json!(""), json!(" "), json!(-1), json!(1.5)] {
+            assert!(
+                serde_json::from_value::<TimedGrantRequest>(json!({
+                    "tier":"sandbox", "duration_sec":invalid
+                }))
+                .is_err()
+            );
+        }
+    }
 
     fn headers_with(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();

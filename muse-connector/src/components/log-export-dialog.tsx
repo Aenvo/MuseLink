@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { CheckCircle2, Download, FileSpreadsheet, FileText, Loader2, Search, X } from "lucide-react";
+import { CheckCircle2, Download, FileSpreadsheet, FileText, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { formatTokenLabel } from "@/lib/agent-setup";
+import { Notice } from "@/components/feedback";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import type { AgentTokenView, BridgeModel, LogBatch, LogRecord } from "@/lib/use-bridge";
 
+export const logLimit = 1000;
 export type LogKind = "audit" | "runtime";
 export type LogScope = "all" | "files" | "exec" | "approvals" | "audit" | "runtime";
 export type ExportScope = LogScope;
@@ -44,15 +46,16 @@ export type ParsedLog = {
 export type LogTokenOption = {
   value: string;
   label: string;
+  archived: boolean;
 };
 
 export function buildLogTokenOptions(
   agentTokens: AgentTokenView[] | undefined,
   auditEntries: ParsedLog[],
 ): LogTokenOption[] {
-  const byKey = new Map<string, string>();
+  const byKey = new Map<string, { label: string; archived: boolean }>();
   for (const tok of agentTokens ?? []) {
-    byKey.set(`id:${tok.id}`, formatTokenLabel(tok));
+    byKey.set(`id:${tok.id}`, { label: formatTokenLabel(tok), archived: false });
   }
   for (const entry of auditEntries) {
     const obj = entry.object;
@@ -61,13 +64,63 @@ export function buildLogTokenOptions(
     const tname = typeof obj.token_name === "string" && obj.token_name.trim() ? obj.token_name.trim() : "";
     if (tid) {
       if (!byKey.has(`id:${tid}`)) {
-        byKey.set(`id:${tid}`, tname || tid);
+        byKey.set(`id:${tid}`, { label: tname || tid, archived: true });
       }
     } else if (tname && !byKey.has(`name:${tname}`)) {
-      byKey.set(`name:${tname}`, tname);
+      byKey.set(`name:${tname}`, { label: tname, archived: true });
     }
   }
-  return Array.from(byKey.entries()).map(([value, label]) => ({ value, label }));
+  const counts = new Map<string, number>();
+  for (const item of byKey.values()) counts.set(item.label, (counts.get(item.label) ?? 0) + 1);
+  return Array.from(byKey.entries()).map(([value, item]) => ({
+    value,
+    label: counts.get(item.label)! > 1 && value.startsWith("id:") ? `${item.label} · ${value.slice(3)}` : item.label,
+    archived: item.archived,
+  }));
+}
+
+export function LogTokenSelectItems({
+  tokenOptions,
+  invalidToken,
+  currentValue,
+}: {
+  tokenOptions: LogTokenOption[];
+  invalidToken: boolean;
+  currentValue: string;
+}) {
+  const { t } = useLanguage();
+  const activeOptions = tokenOptions.filter(opt => !opt.archived);
+  const archivedOptions = tokenOptions.filter(opt => opt.archived);
+  return (
+    <>
+      <SelectGroup>
+        <SelectItem value="all">{t("全部 Muse")}</SelectItem>
+        {invalidToken ? (
+          <SelectItem disabled value={currentValue}>
+            {t("已移除的 Muse")}
+          </SelectItem>
+        ) : null}
+        {activeOptions.map(opt => (
+          <SelectItem key={opt.value} value={opt.value}>
+            {opt.label}
+          </SelectItem>
+        ))}
+      </SelectGroup>
+      {archivedOptions.length > 0 ? (
+        <>
+          <SelectSeparator />
+          <SelectGroup>
+            <SelectLabel>{t("已删除（历史记录）")}</SelectLabel>
+            {archivedOptions.map(opt => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </>
+      ) : null}
+    </>
+  );
 }
 
 export function isSteadyHealthProbe(entry: ParsedLog): boolean {
@@ -172,7 +225,7 @@ export function timeWindowStartMs(windowKey: string, nowMs: number): number | nu
 }
 
 export function matchesTokenFilter(entry: ParsedLog, tokenFilter: string): boolean {
-  if (!tokenFilter || tokenFilter === "all") return true;
+  if (tokenFilter === "all") return true;
   const obj = entry.object;
   if (!obj) return false;
   if (tokenFilter.startsWith("id:")) {
@@ -181,9 +234,10 @@ export function matchesTokenFilter(entry: ParsedLog, tokenFilter: string): boole
   }
   if (tokenFilter.startsWith("name:")) {
     const targetName = tokenFilter.slice(5);
-    return typeof obj.token_name === "string" && obj.token_name.trim() === targetName;
+    return !(typeof obj.token_id === "string" && obj.token_id.trim())
+      && typeof obj.token_name === "string" && obj.token_name.trim() === targetName;
   }
-  return true;
+  return false;
 }
 
 export function filterLogRows(
@@ -270,16 +324,7 @@ function defaultExportFileName(scope: ExportScope, format: ExportFormat, tokenLa
   return `muselink-logs-${scope}${musePart}-${stamp}.${format}`;
 }
 
-export default function LogExportDialog({
-  open,
-  onOpenChange,
-  bridge,
-  initialScope,
-  initialResult,
-  initialWindow,
-  initialQuery,
-  initialTokenFilter,
-}: {
+type ExportProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   bridge: BridgeModel;
@@ -288,10 +333,32 @@ export default function LogExportDialog({
   initialWindow?: string;
   initialQuery?: string;
   initialTokenFilter?: string;
-}) {
+};
+
+export default function LogExportDialog(props: ExportProps) {
+  // Each opening owns its requests, filters, and preview. Closing discards them together.
+  return props.open ? <ExportSession {...props} /> : null;
+}
+
+function ExportSession({
+  open,
+  onOpenChange,
+  bridge,
+  initialScope,
+  initialResult,
+  initialWindow,
+  initialQuery,
+  initialTokenFilter,
+}: ExportProps) {
   const { t, diagnostic } = useLanguage();
   const [records, setRecords] = useState<Record<LogKind, ParsedLog[]>>({ audit: [], runtime: [] });
-  const [loading, setLoading] = useState(false);
+  const [truncated, setTruncated] = useState<LogKind[]>([]);
+  const [request, setRequest] = useState({ history: false, fresh: false });
+  const { history } = request;
+  const [sizeExceeded, setSizeExceeded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState<Partial<Record<LogKind, string>>>({});
+  const [exportError, setExportError] = useState<string | null>(null);
   const [openedAtMs, setOpenedAtMs] = useState(() => Date.now());
   const [exportScope, setExportScope] = useState<ExportScope>(initialScope ?? "all");
   const [exportResult, setExportResult] = useState(initialResult ?? "all");
@@ -303,24 +370,10 @@ export default function LogExportDialog({
   const [redactPrivate, setRedactPrivate] = useState(true);
   const [exporting, setExporting] = useState(false);
 
-  const helpersRef = useRef({ setError: bridge.setError, diagnostic, t });
-  helpersRef.current = { setError: bridge.setError, diagnostic, t };
-  const initialRef = useRef({ initialScope, initialResult, initialWindow, initialQuery, initialTokenFilter });
-  initialRef.current = { initialScope, initialResult, initialWindow, initialQuery, initialTokenFilter };
-
   useEffect(() => {
-    if (!open) return;
-    const init = initialRef.current;
-    if (init.initialScope !== undefined) setExportScope(init.initialScope);
-    if (init.initialResult !== undefined) setExportResult(init.initialResult);
-    if (init.initialWindow !== undefined) setExportWindow(init.initialWindow);
-    if (init.initialQuery !== undefined) {
-      setExportQuery(init.initialQuery);
-      setSettledQuery(init.initialQuery);
-    }
-    if (init.initialTokenFilter !== undefined) setExportTokenFilter(init.initialTokenFilter);
-    setOpenedAtMs(Date.now());
-  }, [open]);
+    setSizeExceeded(false);
+    setExportError(null);
+  }, [exportScope, exportResult, exportWindow, settledQuery, exportTokenFilter, exportFormat, history]);
 
   useEffect(() => {
     if (!open) return;
@@ -330,55 +383,77 @@ export default function LogExportDialog({
   }, [open, exportQuery, settledQuery]);
 
   useEffect(() => {
-    if (!open || !isTauri()) return;
     let disposed = false;
-    setLoading(true);
-    void Promise.all([
-      invoke<LogBatch>("get_logs", { kind: "audit", after: null }),
-      invoke<LogBatch>("get_logs", { kind: "runtime", after: null }),
-    ]).then(([audit, runtime]) => {
+    const read = async (kind: LogKind) => {
+      if (!isTauri()) throw new Error("IPC unavailable");
+      const batch = request.fresh
+        ? await invoke<LogBatch>("read_export_logs", { kind, history })
+        : await invoke<LogBatch>("get_logs", { kind, after: null });
+      return {
+        rows: (history ? batch.entries : batch.entries.slice(-logLimit)).map(parseLog),
+        truncated: batch.truncated || (!history && batch.entries.length > logLimit),
+        error: batch.error,
+      };
+    };
+    void Promise.allSettled([read("audit"), read("runtime")]).then(([audit, runtime]) => {
       if (disposed) return;
-      setRecords({
-        audit: audit.entries.map(parseLog),
-        runtime: runtime.entries.map(parseLog),
-      });
-    }).catch(e => {
-      if (!disposed) {
-        const { setError, diagnostic: diag, t: tr } = helpersRef.current;
-        setError(tr("读取日志失败：{0}", diag(String(e))));
+      const results = { audit, runtime };
+      const next: Record<LogKind, ParsedLog[]> = { audit: [], runtime: [] };
+      const failures: Partial<Record<LogKind, string>> = {};
+      const limited: LogKind[] = [];
+      for (const kind of ["audit", "runtime"] as const) {
+        const result = results[kind];
+        if (result.status === "rejected") failures[kind] = String(result.reason);
+        else {
+          next[kind] = result.value.rows;
+          if (result.value.error != null) failures[kind] = result.value.error;
+          if (result.value.truncated) limited.push(kind);
+        }
       }
-    }).finally(() => {
-      if (!disposed) setLoading(false);
+      setRecords(next);
+      setErrors(failures);
+      setTruncated(limited);
+      setLoading(false);
     });
     return () => { disposed = true; };
-  }, [open]);
+  }, [request, history]);
+
+  const reload = (includeHistory: boolean) => {
+    setSizeExceeded(false);
+    setRecords({ audit: [], runtime: [] });
+    setErrors({});
+    setTruncated([]);
+    setExportError(null);
+    setLoading(true);
+    setOpenedAtMs(Date.now());
+    setRequest({ history: includeHistory, fresh: true });
+  };
 
   const tokenOptions = useMemo(
     () => buildLogTokenOptions(bridge.snapshot?.agent_tokens, records.audit),
     [bridge.snapshot?.agent_tokens, records.audit],
   );
 
-  useEffect(() => {
-    if (exportTokenFilter !== "all" && !loading && !tokenOptions.some(opt => opt.value === exportTokenFilter)) {
-      setExportTokenFilter("all");
-    }
-  }, [exportTokenFilter, loading, tokenOptions]);
-
   const selectedTokenLabel = useMemo(
     () => tokenOptions.find(opt => opt.value === exportTokenFilter)?.label ?? null,
     [tokenOptions, exportTokenFilter],
   );
 
+  const invalidToken = !loading && exportTokenFilter !== "all" && selectedTokenLabel === null;
+  const requiredKinds: LogKind[] = exportScope === "all" && exportTokenFilter === "all" ? ["audit", "runtime"]
+    : [exportScope === "runtime" ? "runtime" : "audit"];
+  const failedKinds = requiredKinds.filter(kind => errors[kind] !== undefined);
+  const limitedKinds = requiredKinds.filter(kind => truncated.includes(kind));
+  const showTokens = tokenOptions.length > 0 || invalidToken;
   const isQueryPending = exportQuery !== settledQuery;
   const isMatching = loading || isQueryPending;
 
+  const base = useMemo(() => exportScope === "all" && exportTokenFilter === "all"
+    ? mergeCombinedLogs(records.audit, records.runtime)
+    : exportScope === "runtime" ? records.runtime : records.audit,
+    [records, exportScope, exportTokenFilter]);
   const exportRows = useMemo(() => {
-    if (!open || loading) return [];
-    const base = exportScope === "all"
-      ? mergeCombinedLogs(records.audit, records.runtime)
-      : exportScope === "runtime"
-        ? records.runtime
-        : records.audit;
+    if (loading || invalidToken) return [];
     return filterLogRows(
       base,
       exportScope,
@@ -388,19 +463,31 @@ export default function LogExportDialog({
       openedAtMs,
       exportTokenFilter,
     );
-  }, [open, loading, exportScope, settledQuery, exportWindow, exportResult, openedAtMs, exportTokenFilter, records.audit, records.runtime]);
+  }, [base, loading, invalidToken, exportScope, settledQuery, exportWindow, exportResult, openedAtMs, exportTokenFilter]);
 
+  const hasUnsaved = useMemo(() => exportRows.some(row => !row.record.persisted), [exportRows]);
+  const incomplete = failedKinds.length > 0 || hasUnsaved || (history && limitedKinds.length > 0);
   const runtimeWithMuseSelected = exportScope === "runtime" && exportTokenFilter !== "all";
+  const canExport = !isMatching && !exporting && !runtimeWithMuseSelected && !invalidToken && exportRows.length > 0;
+  const retryOnly = incomplete && !canExport && !runtimeWithMuseSelected && !invalidToken;
+
   const previewFileName = useMemo(
     () => defaultExportFileName(exportScope, exportFormat, selectedTokenLabel),
     [exportScope, exportFormat, selectedTokenLabel, openedAtMs],
   );
 
   const runExport = async () => {
-    if (isMatching || !exportRows.length || exporting) return;
+    if (!canExport) return;
+    setSizeExceeded(false);
+    setExportError(null);
     setExporting(true);
     try {
       const content = formatExportContent(exportRows, exportFormat, exportScope === "all");
+      // Match the native IPC limit before serializing a large history snapshot.
+      if (new Blob([content]).size > 32 * 1024 * 1024) {
+        setSizeExceeded(true);
+        return;
+      }
       const defaultName = defaultExportFileName(exportScope, exportFormat, selectedTokenLabel);
       const saved = await invoke<string | null>("export_logs", { defaultName, format: exportFormat, content, redactPrivate });
       if (saved) {
@@ -412,15 +499,23 @@ export default function LogExportDialog({
         onOpenChange(false);
       }
     } catch (e) {
-      bridge.setError(t("导出日志失败：{0}", String(e)));
+      setExportError(diagnostic(String(e)));
     } finally {
       setExporting(false);
     }
   };
 
+  const readTitle = hasUnsaved && !failedKinds.length
+    ? t("部分日志仅保存在内存中")
+    : exportRows.length ? t("部分日志不可用") : t("日志读取不完整");
+  const kindLabel = (kind: LogKind) => kind === "audit" ? t("访问日志") : t("运行日志");
+  const readDetails = failedKinds
+    .map(kind => [kindLabel(kind), diagnostic(errors[kind] ?? "")].filter(Boolean).join(" · "))
+    .join("；");
+
   return (
     <Dialog open={open} onOpenChange={next => { if (!exporting) onOpenChange(next); }}>
-      <DialogContent className="max-h-[90dvh] gap-4 overflow-y-auto rounded-2xl border-border bg-card p-6 sm:max-w-[520px]">
+      <DialogContent className="flex max-h-[90dvh] flex-col gap-4 overflow-hidden rounded-2xl border-border bg-card p-6 sm:max-w-[520px]" showCloseButton={!exporting}>
         <DialogHeader className="gap-1.5">
           <DialogTitle className="text-[17px] leading-6 font-bold text-foreground">{t("导出日志")}</DialogTitle>
           <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
@@ -428,163 +523,233 @@ export default function LogExportDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          <Field className={tokenOptions.length > 0 ? undefined : "sm:col-span-2"}>
-            <FieldLabel htmlFor="export-scope">{t("日志范围")}</FieldLabel>
-            <Select value={exportScope} onValueChange={value => setExportScope(value as ExportScope)}>
-              <SelectTrigger id="export-scope" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("全部类型")}</SelectItem>
-                  <SelectItem value="files">{t("文件操作")}</SelectItem>
-                  <SelectItem value="exec">{t("命令执行")}</SelectItem>
-                  <SelectItem value="approvals">{t("审批记录")}</SelectItem>
-                  <SelectItem value="audit">{t("访问日志")}</SelectItem>
-                  <SelectItem value="runtime">{t("运行日志")}</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
-
-          {tokenOptions.length > 0 ? (
-            <Field>
-              <FieldLabel htmlFor="export-token">{t("Muse 来源")}</FieldLabel>
-              <Select value={exportTokenFilter} onValueChange={setExportTokenFilter}>
-                <SelectTrigger id="export-token" className="w-full"><SelectValue /></SelectTrigger>
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
+          <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <Field className={showTokens ? undefined : "sm:col-span-2"}>
+              <FieldLabel htmlFor="export-scope">{t("日志范围")}</FieldLabel>
+              <Select value={exportScope} onValueChange={value => setExportScope(value as ExportScope)}>
+                <SelectTrigger id="export-scope" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    <SelectItem value="all">{t("全部 Muse")}</SelectItem>
-                    {tokenOptions.map(opt => (
-                      <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
-                    ))}
+                    <SelectItem value="all">{t("全部类型")}</SelectItem>
+                    <SelectItem value="files">{t("文件操作")}</SelectItem>
+                    <SelectItem value="exec">{t("命令执行")}</SelectItem>
+                    <SelectItem value="approvals">{t("审批记录")}</SelectItem>
+                    <SelectItem value="audit">{t("访问日志")}</SelectItem>
+                    <SelectItem value="runtime">{t("运行日志")}</SelectItem>
                   </SelectGroup>
                 </SelectContent>
               </Select>
             </Field>
-          ) : null}
 
-          <Field>
-            <FieldLabel htmlFor="export-window">{t("时间范围")}</FieldLabel>
-            <Select value={exportWindow} onValueChange={setExportWindow}>
-              <SelectTrigger id="export-window" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("全部时间")}</SelectItem>
-                  <SelectItem value="5">{t("最近 5 分钟")}</SelectItem>
-                  <SelectItem value="15">{t("最近 15 分钟")}</SelectItem>
-                  <SelectItem value="60">{t("最近 1 小时")}</SelectItem>
-                  <SelectItem value="360">{t("最近 6 小时")}</SelectItem>
-                  <SelectItem value="today">{t("今天")}</SelectItem>
-                  <SelectItem value="1440">{t("最近 24 小时")}</SelectItem>
-                  <SelectItem value="10080">{t("最近 7 天")}</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
+            {showTokens ? (
+              <Field>
+                <FieldLabel htmlFor="export-token">{t("Muse 来源")}</FieldLabel>
+                <Select value={exportTokenFilter} onValueChange={setExportTokenFilter}>
+                  <SelectTrigger id="export-token" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <LogTokenSelectItems
+                      tokenOptions={tokenOptions}
+                      invalidToken={invalidToken}
+                      currentValue={exportTokenFilter}
+                    />
+                  </SelectContent>
+                </Select>
+              </Field>
+            ) : null}
 
-          <Field>
-            <FieldLabel htmlFor="export-result">{t("结果")}</FieldLabel>
-            <Select value={exportResult} onValueChange={setExportResult}>
-              <SelectTrigger id="export-result" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("所有结果")}</SelectItem>
-                  <SelectItem value="errors">{t("错误与警告")}</SelectItem>
-                  <SelectItem value="success">{t("正常记录")}</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
+            <Field>
+              <FieldLabel htmlFor="export-window">{t("时间范围")}</FieldLabel>
+              <Select value={exportWindow} onValueChange={setExportWindow}>
+                <SelectTrigger id="export-window" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">{t("全部时间")}</SelectItem>
+                    <SelectItem value="5">{t("最近 5 分钟")}</SelectItem>
+                    <SelectItem value="15">{t("最近 15 分钟")}</SelectItem>
+                    <SelectItem value="60">{t("最近 1 小时")}</SelectItem>
+                    <SelectItem value="360">{t("最近 6 小时")}</SelectItem>
+                    <SelectItem value="today">{t("今天")}</SelectItem>
+                    <SelectItem value="1440">{t("最近 24 小时")}</SelectItem>
+                    <SelectItem value="10080">{t("最近 7 天")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
 
-          <Field className="sm:col-span-2">
-            <FieldLabel htmlFor="export-query">{t("关键词（可选）")}</FieldLabel>
-            <div className="relative">
-              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                id="export-query"
-                autoComplete="off"
-                spellCheck={false}
-                className="pl-9 pr-8"
-                value={exportQuery}
-                onChange={e => setExportQuery(e.target.value)}
-                placeholder={t("查找记录…")}
-              />
-              {exportQuery ? (
+            <Field>
+              <FieldLabel htmlFor="export-result">{t("结果")}</FieldLabel>
+              <Select value={exportResult} onValueChange={setExportResult}>
+                <SelectTrigger id="export-result" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">{t("所有结果")}</SelectItem>
+                    <SelectItem value="errors">{t("错误与警告")}</SelectItem>
+                    <SelectItem value="success">{t("正常记录")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+
+            <Field className="sm:col-span-2">
+              <FieldLabel htmlFor="export-query">{t("关键词（可选）")}</FieldLabel>
+              <div className="relative">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="export-query"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="pl-9 pr-8"
+                  value={exportQuery}
+                  onChange={e => setExportQuery(e.target.value)}
+                  placeholder={t("查找记录…")}
+                />
+                {exportQuery ? (
+                  <button
+                    type="button"
+                    aria-label={t("清空")}
+                    onClick={() => setExportQuery("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            </Field>
+
+            <Field className="sm:col-span-2">
+              <FieldLabel id="export-format-label">{t("导出格式")}</FieldLabel>
+              <div className="grid grid-cols-2 gap-2" role="group" aria-labelledby="export-format-label">
                 <button
                   type="button"
-                  aria-label={t("清空")}
-                  onClick={() => setExportQuery("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  aria-pressed={exportFormat === "jsonl"}
+                  onClick={() => setExportFormat("jsonl")}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                    exportFormat === "jsonl"
+                      ? "border-ring/80 bg-accent/70 text-foreground"
+                      : "border-border bg-transparent text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                  }`}
                 >
-                  <X className="size-3.5" />
+                  <FileText className="mt-0.5 size-4 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">JSONL</div>
+                    <p className="text-xs leading-4 text-muted-foreground">
+                      {t("保留原始字段，适合排查与反馈")}
+                    </p>
+                  </div>
                 </button>
-              ) : null}
-            </div>
-          </Field>
-
-          <Field className="sm:col-span-2">
-            <FieldLabel>{t("导出格式")}</FieldLabel>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setExportFormat("jsonl")}
-                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
-                  exportFormat === "jsonl"
-                    ? "border-ring/80 bg-accent/70 text-foreground"
-                    : "border-border bg-transparent text-muted-foreground hover:bg-accent/40 hover:text-foreground"
-                }`}
-              >
-                <FileText className="mt-0.5 size-4 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">JSONL</div>
-                  <p className="text-xs leading-4 text-muted-foreground">
-                    {t("保留原始字段，适合排查与反馈")}
-                  </p>
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setExportFormat("csv")}
-                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
-                  exportFormat === "csv"
-                    ? "border-ring/80 bg-accent/70 text-foreground"
-                    : "border-border bg-transparent text-muted-foreground hover:bg-accent/40 hover:text-foreground"
-                }`}
-              >
-                <FileSpreadsheet className="mt-0.5 size-4 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">CSV</div>
-                  <p className="text-xs leading-4 text-muted-foreground">
-                    {t("表格格式，适合 Excel 直接查看")}
-                  </p>
-                </div>
-              </button>
-            </div>
-          </Field>
-
-          <div className="rounded-xl border border-border/80 px-3.5 py-3 sm:col-span-2">
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="export-redact-private">{t("脱敏本机路径与域名")}</FieldLabel>
-                <FieldDescription>{t("推荐用于公开反馈，自动隐藏本机绝对路径、公网域名与隧道标识。")}</FieldDescription>
-              </FieldContent>
-              <Switch
-                id="export-redact-private"
-                checked={redactPrivate}
-                disabled={exporting}
-                onCheckedChange={setRedactPrivate}
-              />
+                <button
+                  type="button"
+                  aria-pressed={exportFormat === "csv"}
+                  onClick={() => setExportFormat("csv")}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-colors ${
+                    exportFormat === "csv"
+                      ? "border-ring/80 bg-accent/70 text-foreground"
+                      : "border-border bg-transparent text-muted-foreground hover:bg-accent/40 hover:text-foreground"
+                  }`}
+                >
+                  <FileSpreadsheet className="mt-0.5 size-4 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">CSV</div>
+                    <p className="text-xs leading-4 text-muted-foreground">
+                      {t("表格格式，适合 Excel 直接查看")}
+                    </p>
+                  </div>
+                </button>
+              </div>
             </Field>
-          </div>
-        </FieldGroup>
 
-        {runtimeWithMuseSelected ? (
-          <div className="rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-caption text-status-warning">
-            {t("运行日志属于系统级事件，不归属单个 Muse；如需导出指定 Muse 的记录，请切换为「全部类型」或其他访问/命令分类。")}
-          </div>
-        ) : null}
+            <div className="flex flex-col gap-3 rounded-xl border border-border/80 px-3.5 py-3 sm:col-span-2">
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="export-history">{t("包含更早的历史日志")}</FieldLabel>
+                  <FieldDescription>
+                    {history
+                      ? t("已加载本机保留的全部历史归档（含轮转的旧日志文件）。")
+                      : t("默认仅导出最近 1,000 条；如需排查更早记录，开启后将读取历史归档。")}
+                  </FieldDescription>
+                </FieldContent>
+                <Switch id="export-history" checked={history} disabled={exporting} onCheckedChange={reload} />
+              </Field>
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="export-redact-private">{t("脱敏本机路径与域名")}</FieldLabel>
+                  <FieldDescription>{t("推荐用于公开反馈，自动隐藏本机绝对路径、公网域名与隧道标识。")}</FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="export-redact-private"
+                  checked={redactPrivate}
+                  disabled={exporting}
+                  onCheckedChange={setRedactPrivate}
+                />
+              </Field>
+            </div>
+          </FieldGroup>
 
-        <div className="flex min-h-[58px] flex-col justify-center gap-1.5 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5" role="status">
+          {invalidToken ? (
+            <Notice title={t("当前筛选的 Muse 已移除")} tone="warning">
+              <p>{t("该 Muse 令牌已删除且暂无相关日志，可切换为「全部 Muse」。")}</p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button type="button" size="sm" variant="outline" disabled={exporting} onClick={() => setExportTokenFilter("all")}>
+                  {t("切换为全部 Muse")}
+                </Button>
+              </div>
+            </Notice>
+          ) : runtimeWithMuseSelected ? (
+            <Notice title={t("运行日志不区分 Muse")} tone="warning">
+              {t("运行日志属于系统级事件，不归属单个 Muse；如需导出指定 Muse 的记录，请切换为「全部类型」或其他访问/命令分类。")}
+            </Notice>
+          ) : sizeExceeded ? (
+            <Notice title={t("导出文件过大")} tone="warning">
+              {t("单次最多导出 32 MiB。请缩短时间范围或增加筛选条件。")}
+            </Notice>
+          ) : exportError ? (
+            <Notice title={t("日志未能保存")} error>
+              <p>{t("请检查剩余空间和文件夹权限，或换个位置保存。")}</p>
+              <p className="break-all text-caption">{exportError}</p>
+              <Button type="button" size="sm" variant="outline" disabled={!canExport} onClick={() => void runExport()}>
+                {t("重新保存")}
+              </Button>
+            </Notice>
+          ) : !isMatching && incomplete ? (
+            <Notice title={readTitle} tone="warning">
+              <div className="flex w-full flex-col gap-1.5 text-caption">
+                <p>
+                  {exportRows.length
+                    ? t("可导出符合筛选条件的 {0} 条记录。", exportRows.length)
+                    : t("目前没有可导出的记录。请重试或调整筛选条件。")}
+                </p>
+                <div className="flex flex-wrap gap-x-4 gap-y-1">
+                  {requiredKinds.map(kind => (
+                    <span key={kind}>
+                      {kindLabel(kind)}：
+                      {failedKinds.includes(kind) && !records[kind].length
+                        ? t("未能读取")
+                        : failedKinds.includes(kind) || (history && limitedKinds.includes(kind))
+                          ? t("部分可用")
+                          : t("已读取")}
+                    </span>
+                  ))}
+                </div>
+                {readDetails ? <p className="break-all text-muted-foreground">{readDetails}</p> : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={exporting} onClick={() => reload(history)}>
+                  <RefreshCw data-icon="inline-start" className="size-3.5" />
+                  {t("重试")}
+                </Button>
+                {canExport ? (
+                  <Button type="button" size="sm" variant="warning" disabled={exporting} onClick={() => void runExport()}>
+                    <Download data-icon="inline-start" className="size-3.5" />
+                    {t("导出可用日志")}
+                  </Button>
+                ) : null}
+              </div>
+            </Notice>
+          ) : null}
+        </div>
+
+        <div className="flex shrink-0 min-h-[58px] flex-col justify-center gap-1.5 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5" role="status">
           <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
             <span className="inline-flex items-center gap-1.5 leading-4 font-medium text-foreground">
               {isMatching ? (
@@ -605,27 +770,38 @@ export default function LogExportDialog({
               <Badge variant="outline">{selectedTokenLabel}</Badge>
             ) : null}
           </div>
-          <span className="truncate font-mono text-[11px] text-muted-foreground">
-            {!isMatching && exportRows.length > 0 ? previewFileName : "\u00A0"}
+          <span className="truncate font-mono text-[11px] text-muted-foreground" title={previewFileName}>
+            {canExport ? previewFileName : "\u00A0"}
           </span>
         </div>
 
-        <DialogFooter className="gap-2 pt-1">
-          <Button variant="secondary" disabled={exporting} onClick={() => onOpenChange(false)}>
+        <DialogFooter className="shrink-0 gap-2 pt-1">
+          <Button type="button" variant="secondary" disabled={exporting} onClick={() => onOpenChange(false)}>
             {t("取消")}
           </Button>
-          <Button disabled={isMatching || exporting || exportRows.length === 0} onClick={() => void runExport()}>
-            {isMatching ? (
-              <Loader2 data-icon="inline-start" className="animate-spin" />
-            ) : (
-              <Download data-icon="inline-start" />
-            )}
-            {exporting
-              ? t("正在导出…")
-              : isMatching
-                ? t("正在匹配…")
-                : t("导出 ({0})", exportRows.length)}
-          </Button>
+          {retryOnly ? (
+            <Button type="button" disabled={exporting || isMatching} onClick={() => reload(history)}>
+              <RefreshCw data-icon="inline-start" />
+              {t("重试")}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={!canExport || incomplete}
+              onClick={() => void runExport()}
+            >
+              {exporting || isMatching ? (
+                <Loader2 data-icon="inline-start" className="animate-spin" />
+              ) : (
+                <Download data-icon="inline-start" />
+              )}
+              {exporting
+                ? t("正在导出…")
+                : isMatching
+                  ? t("正在匹配…")
+                  : t("导出 ({0})", exportRows.length)}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

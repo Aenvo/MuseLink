@@ -405,9 +405,10 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
             size="sm"
             variant="outline"
             className="h-7 border-white/35 bg-black/30 px-2.5 text-xs text-white hover:bg-black/50 hover:text-white"
+            aria-label={[t("收回授权"), tier === "full" ? t("完全放行") : t("沙箱内免审批"), ...grants.map(g => g.token_label)].join(" · ")}
             disabled={!!busy}
             onClick={() => {
-              setRevokeBannerPreselect(grants.map((g) => g.token_id));
+              setRevokeBannerPreselect(grants.map((g) => g.grant_id));
               setRevokeBannerOpen(true);
             }}
           >

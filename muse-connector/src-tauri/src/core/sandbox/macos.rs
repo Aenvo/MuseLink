@@ -12,42 +12,34 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::unix_process::{
-    UnixProcess, is_executable_file, resolve_unix_command, spawn_unix_command,
-    spawn_unsandboxed_unix,
+    UnixProcess, is_executable_file, probe_command_with_timeout, resolve_unix_command,
+    spawn_unix_command, spawn_unsandboxed_unix,
 };
 use super::{ExecSpec, SandboxBackend};
 
 const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
 
-static MACOS_SANDBOX_AVAILABLE: OnceLock<bool> = OnceLock::new();
-
 fn probe_sandbox_exec() -> bool {
-    *MACOS_SANDBOX_AVAILABLE.get_or_init(|| {
-        if !is_executable_file(Path::new(SANDBOX_EXEC_PATH)) {
-            return false;
-        }
-        let Some(probe_bin) = ["/usr/bin/true", "/bin/true"]
-            .into_iter()
-            .find(|p| is_executable_file(Path::new(p)))
-        else {
-            return false;
-        };
-        Command::new(SANDBOX_EXEC_PATH)
-            .args(["-p", "(version 1)(allow default)", "--", probe_bin])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+    if !is_executable_file(Path::new(SANDBOX_EXEC_PATH)) {
+        return false;
+    }
+    let Some(probe_bin) = ["/usr/bin/true", "/bin/true"]
+        .into_iter()
+        .find(|p| is_executable_file(Path::new(p)))
+    else {
+        return false;
+    };
+    let mut cmd = Command::new(SANDBOX_EXEC_PATH);
+    cmd.args(["-p", "(version 1)(allow default)", "--", probe_bin]);
+    probe_command_with_timeout(cmd, Duration::from_secs(5))
 }
 
-pub(crate) fn detect_backend() -> SandboxBackend {
+pub(super) fn detect_backend() -> SandboxBackend {
     if probe_sandbox_exec() {
         SandboxBackend::MacosSeatbelt
     } else {
@@ -55,18 +47,12 @@ pub(crate) fn detect_backend() -> SandboxBackend {
     }
 }
 
-pub(crate) fn spawn_exec(
+pub(super) fn spawn_exec(
     spec: &ExecSpec,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<(UnixProcess, String)> {
     if !spec.sandboxed {
         return spawn_unsandboxed_unix(spec, cancel);
-    }
-    if !probe_sandbox_exec() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "macOS sandbox-exec is unavailable",
-        ));
     }
     std::fs::create_dir_all(&spec.temp_dir)?;
     if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {

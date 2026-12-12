@@ -11,6 +11,7 @@ use crate::core::{
     exec_runtime::{
         ApprovalActor, ApprovalDecision, ApprovalEvent, ApprovalView, AuditSink, ExecRuntime,
         RecentExecView, RevokeTimedOutcome, SessionGrantView, TimedGrantTier, TimedGrantView,
+        TimedRevokeTarget,
     },
     remote_approval::{
         IssuedPairingCode, RemoteApprovalMode, RemoteApprovalRuntime, RemoteApprovalSnapshot,
@@ -262,7 +263,6 @@ impl ServiceController {
         api.attach_access(access.clone());
         api.set_legacy_api_enabled(desktop.legacy_api_enabled);
         let exec_supported = crate::core::sandbox::platform_exec_supported();
-        desktop.exec_enabled &= exec_supported;
         desktop.remote_approval_enabled &= exec_supported;
         if desktop.provider.kind == ProviderKind::CloudflareNamed
             && desktop.saved_cloudflare.is_none()
@@ -396,6 +396,9 @@ impl ServiceController {
                 .attach_change_listener(Arc::new(move || {
                     if let Some(ctrl) = weak.upgrade() {
                         ctrl.exec.bump_external_event();
+                        if ctrl.fallback_needed() {
+                            ctrl.exec.request_local_fallback();
+                        }
                         ctrl.status.send_modify(|_| {});
                     }
                 }));
@@ -409,7 +412,9 @@ impl ServiceController {
         let file_access = self.access.policy();
         let agent_enabled = self.access.agent_enabled();
         let agent_ready = self.access.agent_ready();
-        let exec_available = self.exec.available();
+        let (sandbox_backend, exec_enabled, exec_available) = self.exec.capability();
+        let agent_tokens = self.access.agent_token_views(exec_enabled);
+        let advertise_exec = exec_available && agent_tokens.iter().any(|t| t.effective_exec);
         let setup_error = self.setup_error.read().unwrap().clone();
         let legacy_api_can_enable = setup_error.is_none()
             && (self.legacy_config_loaded.load(Ordering::Relaxed)
@@ -438,11 +443,11 @@ impl ServiceController {
             agent_enabled,
             agent_ready,
             agent_token_version: self.access.agent_token_version(),
-            agent_tokens: self.access.agent_token_views(self.exec.is_enabled()),
+            agent_tokens,
             exec_supported: crate::core::sandbox::platform_exec_supported(),
-            exec_enabled: self.exec.is_enabled(),
+            exec_enabled,
             exec_available,
-            sandbox_backend: crate::core::sandbox::detect_sandbox_backend(),
+            sandbox_backend,
             legacy_api_enabled,
             legacy_api_can_enable,
             pending_approvals: self.exec.pending_approvals(),
@@ -465,7 +470,7 @@ impl ServiceController {
             status: self.status(),
             stats: self.api.stats_snapshot(),
             dependencies: self.tool_status(),
-            capabilities: crate::capabilities::file_tools_boundary(agent_ready, exec_available),
+            capabilities: crate::capabilities::file_tools_boundary(agent_ready, advertise_exec),
             version: env!("CARGO_PKG_VERSION"),
             log_bytes: self
                 .api
@@ -2322,6 +2327,31 @@ impl ServiceController {
         self.exec.attach_notifier(notifier);
     }
 
+    async fn probe_sandbox_async() -> crate::core::sandbox::SandboxProbe {
+        #[cfg(test)]
+        let test_override = crate::core::sandbox::TEST_BACKEND.get();
+        #[cfg(not(test))]
+        let test_override = None;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::sandbox::probe_sandbox_with_override(test_override)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            crate::core::sandbox::probe_sandbox_with_override(Some(
+                crate::core::sandbox::SandboxBackend::Unsupported,
+            ))
+        })
+    }
+
+    pub async fn recheck_sandbox(&self) -> bool {
+        // 先在阻塞线程池执行探针，避免持异步锁阻塞 Tokio worker。
+        let probe = Self::probe_sandbox_async().await;
+        let _operation = self.runtime.lock().await;
+        let available = self.exec.apply_probe(probe);
+        self.status.send_modify(|_| {});
+        available
+    }
+
     pub async fn set_exec_enabled(&self, enabled: bool) -> Result<(), String> {
         if enabled && !crate::core::sandbox::platform_exec_supported() {
             return Err(msg(
@@ -2331,10 +2361,16 @@ impl ServiceController {
                 "이 플랫폼에서는 아직 로컬 명령 실행을 지원하지 않습니다",
             ));
         }
-        if enabled
-            && crate::core::sandbox::detect_sandbox_backend()
-                == crate::core::sandbox::SandboxBackend::Unsupported
+        let probe = if enabled {
+            Some(Self::probe_sandbox_async().await)
+        } else {
+            None
+        };
+        let _operation = self.runtime.lock().await;
+        if let Some(probe) = probe
+            && !self.exec.apply_probe(probe)
         {
+            self.status.send_modify(|_| {});
             if cfg!(target_os = "macos") {
                 return Err(msg(
                     "未检测到可用的 macOS 系统沙箱（/usr/bin/sandbox-exec 不可用）",
@@ -2350,7 +2386,6 @@ impl ServiceController {
                 "사용 가능한 OS 샌드박스를 찾을 수 없습니다(bubblewrap을 설치하거나 Landlock이 활성화된 Linux 커널을 사용하세요)",
             ));
         }
-        let _operation = self.runtime.lock().await;
         self.update_desktop(|state| {
             state.exec_enabled = enabled;
             Ok(true)
@@ -2551,6 +2586,21 @@ impl ServiceController {
         self.exec.is_enabled()
     }
 
+    fn fallback_needed(&self) -> bool {
+        self.remote_approval.is_enabled()
+            && self.remote_approval.mode() == RemoteApprovalMode::RemotePreferred
+            && !self.remote_approval.has_active_client()
+    }
+
+    pub(crate) fn claim_local_prompt(&self, event: ApprovalEvent) -> bool {
+        let eligible = match event {
+            ApprovalEvent::RemoteFallback => self.fallback_needed(),
+            ApprovalEvent::Requested => self.should_popup_local_desktop(),
+            _ => false,
+        };
+        eligible && self.exec.claim_local_prompt()
+    }
+
     pub(crate) fn should_popup_local_desktop(&self) -> bool {
         self.remote_approval.should_popup_local_desktop()
     }
@@ -2741,14 +2791,14 @@ impl ServiceController {
         Ok(views)
     }
 
-    pub fn revoke_timed_auto_approve_batch(
+    pub(crate) fn revoke_timed_auto_approve_batch(
         &self,
-        token_ids: Option<&[String]>,
+        target: TimedRevokeTarget<'_>,
         abort_running: bool,
         clear_sessions: bool,
     ) -> RevokeTimedOutcome {
         let outcome = self.exec.revoke_timed_grants(
-            token_ids,
+            target,
             abort_running,
             clear_sessions,
             ApprovalActor::LocalDesktop,
@@ -2782,9 +2832,9 @@ impl ServiceController {
         outcome
     }
 
-    pub fn revoke_timed_auto_approve(&self, token_id: &str, abort_running: bool) -> bool {
+    pub fn revoke_timed_auto_approve(&self, grant_id: &str, abort_running: bool) -> bool {
         let res = self.revoke_timed_auto_approve_batch(
-            Some(&[token_id.to_owned()]),
+            TimedRevokeTarget::Selected(&[grant_id.to_owned()]),
             abort_running,
             false,
         );
@@ -2792,7 +2842,7 @@ impl ServiceController {
     }
 
     pub fn revoke_all_timed_auto_approve(&self, abort_running: bool) -> usize {
-        self.revoke_timed_auto_approve_batch(None, abort_running, false)
+        self.revoke_timed_auto_approve_batch(TimedRevokeTarget::All, abort_running, false)
             .revoked_grants
     }
 
@@ -3682,6 +3732,87 @@ mod tests {
         std::fs::remove_dir_all(profile.home).unwrap();
     }
     #[tokio::test]
+    async fn saved_scope_and_handle_io_agree_after_rejected_edits_and_two_to_one() {
+        let mut profile = profile();
+        profile.onboarding_qa = true;
+        profile.initialize_development().unwrap();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let full = AccessPolicy {
+            mode: ScopeMode::Full,
+            read: GrantScope::AllLocal,
+            write: GrantScope::AllLocal,
+            disks: Some(["test-disk".into()].into()),
+            ..Default::default()
+        };
+        controller.save_file_access(full.clone()).await.unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let origin = format!("http://127.0.0.1:{port}/agent/v1");
+        let check = |alias: &'static str, expected: u16| {
+            let write = client
+                .post(format!("{origin}/write"))
+                .bearer_auth(&issued.secret)
+                .json(&json!({"root":alias,"path":"scope.txt","content":"test"}));
+            let read = client
+                .get(format!("{origin}/read?root={alias}&path=scope.txt"))
+                .bearer_auth(&issued.secret);
+            async move {
+                for req in [write, read] {
+                    assert_eq!(req.send().await.unwrap().status(), expected, "{alias}");
+                }
+            }
+        };
+        let empty = AccessPolicy {
+            mode: ScopeMode::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        for invalid in [
+            AccessPolicy {
+                disks: Some(Default::default()),
+                ..full.clone()
+            },
+            empty.clone(),
+        ] {
+            assert!(controller.save_file_access(invalid).await.is_err());
+            assert_eq!(
+                controller.snapshot().file_access.unwrap().mode,
+                ScopeMode::Full
+            );
+            check("test-disk", 200).await;
+        }
+        let mut folders = empty.clone();
+        for alias in ["one", "two"] {
+            let dir = home.join("files").join(alias);
+            std::fs::create_dir_all(&dir).unwrap();
+            folders.roots.insert(alias.into(), dir);
+        }
+        controller.save_file_access(folders.clone()).await.unwrap();
+        check("one", 200).await;
+        check("two", 200).await;
+        folders.roots.remove("two");
+        controller.save_file_access(folders.clone()).await.unwrap();
+        assert!(controller.save_file_access(empty).await.is_err());
+        assert_eq!(
+            controller.snapshot().file_access.unwrap().roots,
+            folders.roots
+        );
+        check("one", 200).await;
+        check("two", 403).await;
+        check("test-disk", 403).await;
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
     async fn switching_to_folders_keeps_only_the_saved_file_permissions() {
         use crate::core::access::FolderGrant;
 
@@ -4042,6 +4173,93 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn unavailable_sandbox_keeps_preference_and_blocks_tools_tokens_and_requests_until_retry()
+    {
+        use crate::core::sandbox::{SandboxBackend, TEST_BACKEND};
+        let profile = profile();
+        profile.initialize_development().unwrap();
+        let home = profile.home.clone();
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let issued = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        controller.shutdown().await;
+        drop(controller);
+        TEST_BACKEND.set(Some(SandboxBackend::Unsupported));
+        let controller = ServiceController::open_inner(profile.clone(), Some(0));
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let origin = format!("http://127.0.0.1:{port}/agent/v1");
+        let assert_effective = |enabled| {
+            let s = controller.snapshot();
+            assert_eq!(s.exec_enabled, enabled);
+            assert_eq!(s.exec_available, enabled);
+            assert_eq!(s.agent_tokens[0].effective_exec, enabled);
+            assert_eq!(s.capabilities.tools.contains(&"exec"), enabled);
+            let req = client
+                .get(format!("{origin}/roots"))
+                .bearer_auth(&issued.secret);
+            async move {
+                let roots: Value = req.send().await.unwrap().json().await.unwrap();
+                assert_eq!(roots["exec"], enabled);
+            }
+        };
+        assert!(!controller.recheck_sandbox().await);
+        assert_effective(false).await;
+        assert!(controller.set_exec_enabled(true).await.is_err());
+        assert!(profile.load_desktop().unwrap().exec_enabled);
+        assert!(
+            controller
+                .grant_timed_auto_approve(&issued.token.id, TimedGrantTier::Sandbox, 900)
+                .is_err()
+        );
+        let res = client.post(format!("{origin}/exec")).bearer_auth(&issued.secret)
+            .json(&json!({"mode": if cfg!(windows) {"cmd"} else {"sh"}, "command":"echo blocked","root":"work","cwd":"."}))
+            .send().await.unwrap();
+        assert_eq!(res.status(), 403);
+        assert!(controller.snapshot().pending_approvals.is_empty());
+        for backend in [
+            SandboxBackend::MacosSeatbelt,
+            SandboxBackend::LinuxBubblewrap,
+            SandboxBackend::LinuxLandlock,
+        ] {
+            TEST_BACKEND.set(Some(backend));
+            assert!(controller.recheck_sandbox().await);
+            assert_eq!(controller.snapshot().sandbox_backend, backend);
+            assert_effective(true).await;
+            TEST_BACKEND.set(Some(SandboxBackend::Unsupported));
+            assert!(controller.set_exec_enabled(true).await.is_err());
+            assert_effective(false).await;
+        }
+        controller.set_exec_enabled(false).await.unwrap();
+        assert!(!profile.load_desktop().unwrap().exec_enabled);
+        TEST_BACKEND.set(Some(SandboxBackend::MacosSeatbelt));
+        assert!(controller.recheck_sandbox().await);
+        assert_effective(false).await;
+        assert!(!profile.load_desktop().unwrap().exec_enabled);
+        TEST_BACKEND.set(None);
+        controller.set_exec_enabled(true).await.unwrap();
+        assert_effective(true).await;
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn exec_availability_requires_readable_and_writable_scope() {
         let profile = profile();
         let home = profile.home.clone();
@@ -4075,6 +4293,26 @@ mod tests {
         assert!(snapshot.exec_enabled);
         assert!(snapshot.exec_available);
         assert!(snapshot.capabilities.tools.contains(&"exec"));
+
+        controller
+            .update_agent_token(
+                &snapshot.agent_tokens[0].id,
+                AgentTokenUpdate {
+                    note: String::new(),
+                    enabled: true,
+                    scopes: crate::core::agent_tokens::AgentTokenScopes {
+                        exec: false,
+                        ..Default::default()
+                    },
+                    roots: None,
+                },
+            )
+            .await
+            .unwrap();
+        let snapshot = controller.snapshot();
+        assert!(snapshot.exec_available);
+        assert!(!snapshot.agent_tokens[0].effective_exec);
+        assert!(!snapshot.capabilities.tools.contains(&"exec"));
 
         controller.shutdown().await;
         drop(controller);
@@ -5899,6 +6137,111 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn remote_preferred_rechecks_live_requests_once_after_last_client_grace() {
+        let profile = profile();
+        profile.initialize_development().unwrap();
+        let home = profile.home.clone();
+        std::fs::create_dir_all(home.join("files/project")).unwrap();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        controller
+            .save_file_access(AccessPolicy {
+                mode: ScopeMode::Folders,
+                roots: [("work".into(), home.join("files"))].into(),
+                read: GrantScope::Folders,
+                write: GrantScope::Folders,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        controller.set_exec_enabled(true).await.unwrap();
+        let tok = controller
+            .create_agent_token(AgentTokenDraft::default())
+            .await
+            .unwrap();
+        let port = controller.toggle(true).await.unwrap().api_port;
+        let remote = &controller.remote_approval;
+        remote.set_config(true, RemoteApprovalMode::RemotePreferred);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let weak = Arc::downgrade(&controller);
+        controller.attach_approval_notifier(Arc::new(move |event| {
+            if let Some(ctrl) = weak.upgrade()
+                && ctrl.claim_local_prompt(event)
+            {
+                let _ = tx.send(event);
+            }
+        }));
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let submit = || {
+            let req = client.post(format!("http://127.0.0.1:{port}/agent/v1/exec?wait_ms=0"))
+                .bearer_auth(&tok.secret)
+                .json(&json!({"root":"work","cwd":"project","mode":if cfg!(windows) {"cmd"} else {"sh"},"command":"echo pending"}));
+            async move {
+                let body: Value = req.send().await.unwrap().json().await.unwrap();
+                assert_eq!(body["status"], "awaiting_approval");
+            }
+        };
+
+        let a = remote.register_active_client_with_grace("phone");
+        let tab = remote.register_active_client_with_grace("phone");
+        let b = remote.register_active_client_with_grace("tablet");
+        submit().await;
+        let handled = controller.snapshot().pending_approvals[0].id.clone();
+        drop(a);
+        drop(tab);
+        let reconnect = remote.register_active_client_with_grace("phone");
+        drop(b);
+        assert_eq!(remote.snapshot().active_clients, 2);
+        controller
+            .exec
+            .resolve_approval_by(
+                &handled,
+                ApprovalDecision::Deny,
+                ApprovalActor::RemoteWeb {
+                    device_id: "tablet".into(),
+                    label: "QA".into(),
+                },
+            )
+            .unwrap();
+        assert!(!controller.claim_local_prompt(ApprovalEvent::RemoteFallback));
+        submit().await;
+        let pending = controller.snapshot().pending_approvals[0].id.clone();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let last_drop = Instant::now();
+        drop(reconnect);
+        assert!(!controller.should_popup_local_desktop());
+        let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event, ApprovalEvent::RemoteFallback);
+        assert!(last_drop.elapsed() >= Duration::from_secs(6));
+        assert_eq!(remote.snapshot().active_clients, 0);
+        drop(remote.register_active_client("reconnected"));
+        assert!(!controller.claim_local_prompt(ApprovalEvent::Requested));
+        controller
+            .resolve_exec_approval(&pending, ApprovalDecision::Deny)
+            .unwrap();
+
+        remote.set_config(true, RemoteApprovalMode::RemoteOnly);
+        let c = remote.register_active_client("phone");
+        submit().await;
+        drop(c);
+        assert!(!controller.claim_local_prompt(ApprovalEvent::RemoteFallback));
+        assert!(rx.try_recv().is_err());
+        let id = controller.snapshot().pending_approvals[0].id.clone();
+        controller
+            .resolve_exec_approval(&id, ApprovalDecision::Deny)
+            .unwrap();
+        remote.set_config(true, RemoteApprovalMode::RemotePreferred);
+        assert!(rx.try_recv().is_err());
+        controller.shutdown().await;
+        drop(controller);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn remote_approval_isolation_pairing_csrf_pin_and_routing_work_end_to_end() {
         use crate::core::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
         use crate::core::remote_approval::RemoteApprovalMode;
@@ -6642,16 +6985,98 @@ mod tests {
             .unwrap();
         assert_eq!(with_pin.status(), 200);
 
-        // 4) Selective revoke removes only Muse A and leaves Muse B intact
+        // A stale dialog, an empty selection and a legacy request must not revoke renewals.
+        let remote_revoke = |body: Value| {
+            client
+                .post(format!("{origin}/approval/api/timed-grants/revoke"))
+                .header(COOKIE, &cookie_pair)
+                .header("x-muselink-csrf", &csrf)
+                .json(&body)
+                .send()
+        };
+        for body in [
+            json!({}),
+            json!({"token_ids":[tok_a.token.id]}),
+            json!({"grant_ids":null}),
+        ] {
+            assert!(
+                remote_revoke(body)
+                    .await
+                    .unwrap()
+                    .status()
+                    .is_client_error()
+            );
+        }
+        for ids in [vec![], vec![granted[0].grant_id.clone()]] {
+            let result: Value =
+                remote_revoke(json!({"grant_ids":ids,"abort_running":true,"clear_sessions":true}))
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+            assert_eq!(result["outcome"]["revoked_grants"], 0);
+            assert_eq!(result["outcome"]["skipped_grants"], ids.len());
+        }
+        assert_eq!(controller.snapshot().timed_grants.len(), 2);
+        let current_a = controller
+            .snapshot()
+            .timed_grants
+            .into_iter()
+            .find(|g| g.token_id == tok_a.token.id)
+            .unwrap();
         let rev_a = controller.revoke_timed_auto_approve_batch(
-            Some(&[tok_a.token.id.clone()]),
+            TimedRevokeTarget::Selected(&[current_a.grant_id, granted[1].grant_id.clone()]),
             false,
             false,
         );
         assert_eq!(rev_a.revoked_grants, 1);
+        assert_eq!(rev_a.skipped_grants, 1);
         let remaining = controller.snapshot().timed_grants;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].token_id, tok_b.token.id);
+
+        // The old view of B must not affect a different tier, a post-expiry
+        // grant on the same token, or its running command. A is added later.
+        let stale_b = remaining[0].grant_id.clone();
+        let changed = controller
+            .grant_timed_auto_approve(&tok_b.token.id, TimedGrantTier::Full, 900)
+            .unwrap();
+        assert!(!controller.revoke_timed_auto_approve(&stale_b, true));
+        controller.exec.expire_timed_for_test(&tok_b.token.id);
+        let renewed = controller
+            .grant_timed_auto_approve(&tok_b.token.id, TimedGrantTier::Sandbox, 900)
+            .unwrap();
+        let late_a = controller
+            .grant_timed_auto_approve(&tok_a.token.id, TimedGrantTier::Sandbox, 900)
+            .unwrap();
+        let running: Value = client.post(format!("{origin}/agent/v1/exec?wait_ms=0"))
+            .bearer_auth(&tok_b.secret)
+            .json(&json!({"root":"work", "cwd":"multi-muse", "mode": if cfg!(windows) {"cmd"} else {"sh"},
+                "command":if cfg!(windows) {"ping -n 10 127.0.0.1 >nul"} else {"sleep 8"}}))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(running["status"], "running");
+        let res: Value = remote_revoke(
+            json!({"grant_ids":[changed.grant_id], "abort_running":true, "clear_sessions":true}),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(res["outcome"]["skipped_grants"], 1);
+        assert_eq!(res["outcome"]["aborted_jobs"], 0);
+        assert_eq!(controller.snapshot().timed_grants.len(), 2);
+        let rev = controller.revoke_timed_auto_approve_batch(
+            TimedRevokeTarget::Selected(&[renewed.grant_id]),
+            true,
+            false,
+        );
+        assert_eq!(rev.aborted_jobs, 1);
+        assert_eq!(
+            controller.snapshot().timed_grants[0].grant_id,
+            late_a.grant_id
+        );
 
         // 5) Revoking all timed grants does NOT abort an unrelated token's (Muse C) running job
         let (shell_mode, sleep_cmd) = if cfg!(windows) {
@@ -6681,7 +7106,8 @@ mod tests {
             .resolve_exec_approval(&apr_c_id, ApprovalDecision::AllowOnce)
             .unwrap();
 
-        let rev_all = controller.revoke_timed_auto_approve_batch(None, true, false);
+        let rev_all =
+            controller.revoke_timed_auto_approve_batch(TimedRevokeTarget::All, true, false);
         assert_eq!(rev_all.revoked_grants, 1);
         assert_eq!(rev_all.aborted_jobs, 0);
         assert!(controller.snapshot().timed_grants.is_empty());

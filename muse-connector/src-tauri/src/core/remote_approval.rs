@@ -200,7 +200,22 @@ struct StoreState {
     last_seen_flush: Option<Instant>,
 }
 
+enum Presence {
+    Connected(usize),
+    Grace(Instant),
+}
+
+impl Presence {
+    fn online(&self, now: Instant) -> bool {
+        match self {
+            Self::Connected(_) => true,
+            Self::Grace(until) => *until > now,
+        }
+    }
+}
+
 pub(crate) struct ActiveClientGuard {
+    pub(crate) became_online: bool,
     runtime: Arc<RemoteApprovalRuntime>,
     device_id: String,
     grace_on_drop: bool,
@@ -208,27 +223,32 @@ pub(crate) struct ActiveClientGuard {
 
 impl Drop for ActiveClientGuard {
     fn drop(&mut self) {
-        let mut became_zero = false;
-        {
-            let mut active = self.runtime.active_connections.lock().unwrap();
-            if let Some(count) = active.get_mut(&self.device_id) {
-                if *count <= 1 {
-                    active.remove(&self.device_id);
-                    became_zero = true;
-                } else {
-                    *count -= 1;
-                }
-            }
+        let mut clients = self.runtime.clients.lock().unwrap();
+        let Some(Presence::Connected(count)) = clients.get_mut(&self.device_id) else {
+            return;
+        };
+        if *count > 1 {
+            *count -= 1;
+            return;
         }
-        if became_zero && self.grace_on_drop && self.runtime.device_exists(&self.device_id) {
-            let mut leases = self.runtime.recent_leases.lock().unwrap();
-            leases.insert(
-                self.device_id.clone(),
-                Instant::now() + CLIENT_RECONNECT_GRACE,
-            );
-        } else {
+        if !self.grace_on_drop || !self.runtime.is_enabled() {
+            clients.remove(&self.device_id);
+            drop(clients);
             self.runtime.emit_change();
+            return;
         }
+        let id = self.device_id.clone();
+        let until = Instant::now() + CLIENT_RECONNECT_GRACE;
+        clients.insert(id.clone(), Presence::Grace(until));
+        drop(clients);
+
+        let weak = Arc::downgrade(&self.runtime);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(until.into()).await;
+            if let Some(runtime) = weak.upgrade() {
+                runtime.expire_lease(&id, until);
+            }
+        });
     }
 }
 
@@ -242,8 +262,7 @@ pub(crate) struct RemoteApprovalRuntime {
     /// Serializes PIN checks so that the failure counter and the lockout are
     /// decided one attempt at a time (see `verify_pin_if_configured`).
     pin_verify: Mutex<()>,
-    active_connections: Mutex<HashMap<String, usize>>,
-    recent_leases: Mutex<HashMap<String, Instant>>,
+    clients: Mutex<HashMap<String, Presence>>,
     on_change: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -282,8 +301,7 @@ impl RemoteApprovalRuntime {
                 pending_pairing: Mutex::new(None),
                 limits: Mutex::new(AuthLimitState::default()),
                 pin_verify: Mutex::new(()),
-                active_connections: Mutex::new(HashMap::new()),
-                recent_leases: Mutex::new(HashMap::new()),
+                clients: Mutex::new(HashMap::new()),
                 on_change: std::sync::OnceLock::new(),
             }),
             err,
@@ -313,7 +331,12 @@ impl RemoteApprovalRuntime {
         *self.mode.write().unwrap() = mode;
         if !enabled {
             *self.pending_pairing.lock().unwrap() = None;
-            self.recent_leases.lock().unwrap().clear();
+            // Keep outstanding poll guards counted until they drop. Otherwise
+            // after a quick re-enable an old guard can drop a new connection.
+            self.clients
+                .lock()
+                .unwrap()
+                .retain(|_, p| matches!(p, Presence::Connected(_)));
         }
         self.emit_change();
     }
@@ -322,23 +345,24 @@ impl RemoteApprovalRuntime {
         if !self.is_enabled() {
             return BTreeSet::new();
         }
-        let mut online = BTreeSet::new();
+        // Reading a snapshot must never consume the timer's expiry notification.
+        self.clients
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, state)| state.online(now))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn expire_lease(&self, device_id: &str, deadline: Instant) {
+        let mut clients = self.clients.lock().unwrap();
+        if matches!(clients.get(device_id), Some(Presence::Grace(current)) if *current == deadline && *current <= Instant::now())
         {
-            let active = self.active_connections.lock().unwrap();
-            for (id, &count) in active.iter() {
-                if count > 0 {
-                    online.insert(id.clone());
-                }
-            }
+            clients.remove(device_id);
+            drop(clients);
+            self.emit_change();
         }
-        {
-            let mut leases = self.recent_leases.lock().unwrap();
-            leases.retain(|_, until| *until > now);
-            for id in leases.keys() {
-                online.insert(id.clone());
-            }
-        }
-        online
     }
 
     pub(crate) fn has_active_client(&self) -> bool {
@@ -380,25 +404,31 @@ impl RemoteApprovalRuntime {
         device_id: &str,
         grace_on_drop: bool,
     ) -> ActiveClientGuard {
-        let was_online = self.online_device_ids(Instant::now()).contains(device_id);
-        {
-            let mut active = self.active_connections.lock().unwrap();
-            *active.entry(device_id.to_owned()).or_insert(0) += 1;
+        let mut clients = self.clients.lock().unwrap();
+        let now = Instant::now();
+        let became_online = !clients
+            .get(device_id)
+            .is_some_and(|state| state.online(now));
+        match clients.get_mut(device_id) {
+            Some(Presence::Connected(count)) => *count += 1,
+            _ => {
+                clients.insert(device_id.to_owned(), Presence::Connected(1));
+            }
         }
-        self.recent_leases.lock().unwrap().remove(device_id);
-        if !was_online {
+        drop(clients);
+        if became_online {
             self.emit_change();
         }
         ActiveClientGuard {
             runtime: Arc::clone(self),
             device_id: device_id.to_owned(),
             grace_on_drop,
+            became_online,
         }
     }
 
     pub(crate) fn mark_device_offline(&self, device_id: &str) {
-        self.active_connections.lock().unwrap().remove(device_id);
-        self.recent_leases.lock().unwrap().remove(device_id);
+        self.clients.lock().unwrap().remove(device_id);
         self.emit_change();
     }
 
@@ -910,8 +940,7 @@ impl RemoteApprovalRuntime {
         })?;
         store.devices = next;
         drop(store);
-        self.active_connections.lock().unwrap().remove(device_id);
-        self.recent_leases.lock().unwrap().remove(device_id);
+        self.clients.lock().unwrap().remove(device_id);
         self.emit_change();
         Ok(true)
     }
@@ -932,8 +961,7 @@ impl RemoteApprovalRuntime {
         })?;
         store.devices.clear();
         drop(store);
-        self.active_connections.lock().unwrap().clear();
-        self.recent_leases.lock().unwrap().clear();
+        self.clients.lock().unwrap().clear();
         self.emit_change();
         Ok(count)
     }
@@ -1441,7 +1469,12 @@ mod tests {
         let home = temp_home();
         let (rt, _) = RemoteApprovalRuntime::open(&home, true, RemoteApprovalMode::RemotePreferred);
         assert!(rt.should_popup_local_desktop());
+        let previous = rt.register_active_client("rad_demo");
+        rt.set_config(false, RemoteApprovalMode::RemotePreferred);
+        assert!(!rt.has_active_client());
+        rt.set_config(true, RemoteApprovalMode::RemotePreferred);
         let guard = rt.register_active_client("rad_demo");
+        drop(previous);
         assert!(!rt.should_popup_local_desktop());
         rt.set_config(true, RemoteApprovalMode::Both);
         assert!(rt.should_popup_local_desktop());

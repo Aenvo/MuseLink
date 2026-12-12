@@ -62,13 +62,17 @@ impl AgentLogKind {
     }
 }
 
+// Bound allocations for oversized files, unusually long lines and very short rows.
+const MAX_EXPORT_ROWS_PER_KIND: usize = 200_000;
+const MAX_EXPORT_TOTAL_BYTES: usize = 48 * 1024 * 1024;
+const MAX_EXPORT_LINE_BYTES: usize = 128 * 1024;
 const MAX_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
 
-fn history_tail(file: std::fs::File) -> io::Result<Vec<u8>> {
+fn history_tail(file: std::fs::File) -> io::Result<(Vec<u8>, bool)> {
     history_tail_bounded(file, MAX_HISTORY_BYTES)
 }
 
-fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<Vec<u8>> {
+fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<(Vec<u8>, bool)> {
     const CHUNK: u64 = 16 * 1024;
     // Cap startup history reads so an existing or crafted log file containing
     // tens of megabytes without newlines cannot inflate startup memory.
@@ -98,6 +102,7 @@ fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<V
     }
     // A trailing newline closes the last record and does not add a record.
     let end = bytes.len() - usize::from(bytes.last() == Some(&b'\n'));
+    let mut truncated = position > 0;
     if let Some((start, _)) = bytes[..end]
         .iter()
         .enumerate()
@@ -106,8 +111,9 @@ fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<V
         .nth(LOG_CACHE_LIMIT - 1)
     {
         bytes.drain(..=start);
+        truncated = true;
     }
-    Ok(bytes)
+    Ok((bytes, truncated))
 }
 
 /// Truncates an over-long log field in a single UTF-8 pass, keeping a visible
@@ -162,12 +168,15 @@ pub struct LogBatch {
     pub entries: Vec<LogRecord>,
     pub last_seq: u64,
     pub gap: bool,
+    pub truncated: bool,
     pub error: Option<String>,
 }
 #[derive(Default)]
 struct Buffer {
     seq: u64,
     cleared_seq: u64,
+    truncated: bool,
+    needs_separator: bool,
     entries: VecDeque<LogRecord>,
     error: Option<String>,
 }
@@ -197,37 +206,38 @@ impl Audit {
         let (tx, rx) = broadcast::channel(LOG_CACHE_LIMIT);
         let (events, _) = broadcast::channel(LOG_CACHE_LIMIT);
         let mut buffer = Buffer::default();
-        if let Ok(file) = std::fs::File::open(&path) {
-            match history_tail(file) {
-                Ok(bytes) => {
-                    // Cursors are local to this run and only cover retained history.
-                    for line in io::Cursor::new(bytes).lines() {
-                        let Ok(text) = line else {
-                            buffer.error = Some(crate::profile::msg(
-                                "读取历史日志失败",
-                                "Failed to read the log history",
-                                "ログ履歴の読み取りに失敗しました",
-                                "로그 기록을 읽지 못했습니다",
-                            ));
-                            break;
-                        };
-                        buffer.seq += 1;
-                        buffer.entries.push_back(LogRecord {
-                            seq: buffer.seq,
-                            kind: kind.into(),
-                            text,
-                            persisted: true,
-                        });
-                    }
+        let history_error = || {
+            crate::profile::msg(
+                "读取历史日志失败",
+                "Failed to read the log history",
+                "ログ履歴の読み取りに失敗しました",
+                "로그 기록을 읽지 못했습니다",
+            )
+        };
+        match open_log_snapshot(&path).and_then(|(file, _)| history_tail(file)) {
+            Ok((bytes, truncated)) => {
+                buffer.truncated = truncated;
+                buffer.needs_separator = !bytes.is_empty() && !bytes.ends_with(b"\n");
+                // Cursors are local to this run and only cover retained history.
+                for line in io::Cursor::new(bytes).lines() {
+                    let Ok(text) = line else {
+                        buffer.error = Some(history_error());
+                        buffer.truncated = true;
+                        break;
+                    };
+                    buffer.seq += 1;
+                    buffer.entries.push_back(LogRecord {
+                        seq: buffer.seq,
+                        kind: kind.into(),
+                        text,
+                        persisted: true,
+                    });
                 }
-                Err(_) => {
-                    buffer.error = Some(crate::profile::msg(
-                        "读取历史日志失败",
-                        "Failed to read the log history",
-                        "ログ履歴の読み取りに失敗しました",
-                        "로그 기록을 읽지 못했습니다",
-                    ))
-                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                buffer.error = Some(history_error());
+                buffer.truncated = true;
             }
         }
         (
@@ -307,7 +317,12 @@ impl Audit {
                 .create(true)
                 .append(true)
                 .open(&self.path)?;
-            writeln!(f, "{line}")
+            if state.needs_separator && f.metadata()?.len() > 0 {
+                writeln!(f)?;
+            }
+            let written = writeln!(f, "{line}");
+            state.needs_separator = written.is_err();
+            written
         });
         state.error = result.as_ref().err().map(|e| {
             let label = if self.kind == "audit" {
@@ -333,6 +348,7 @@ impl Audit {
         state.entries.push_back(record.clone());
         if state.entries.len() > LOG_CACHE_LIMIT {
             state.entries.pop_front();
+            state.truncated = true;
         }
         let _ = self.tx.send(line);
         let _ = self.events.send(record);
@@ -411,16 +427,214 @@ impl Audit {
             .filter(|r| gap || after.is_none_or(|s| r.seq > s))
             .cloned()
             .collect();
-        if entries.len() > limit.min(LOG_CACHE_LIMIT) {
+        let limited = entries.len() > limit.min(LOG_CACHE_LIMIT);
+        if limited {
             entries.drain(..entries.len() - limit.min(LOG_CACHE_LIMIT));
         }
         LogBatch {
             entries,
             last_seq: state.seq,
+            truncated: state.truncated || limited,
             gap,
             error: state.error.clone(),
         }
     }
+    /// An export has its own snapshot. Never replace the live log or advance a subscriber's cursor.
+    pub(crate) fn export_snapshot(&self, history: bool) -> LogBatch {
+        let (files, cached, cleared_seq) = {
+            // Pin handles and lengths together with the buffer. Rotation/append may resume
+            // while the worker reads, without moving the boundary of this export.
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let oldest = if history { self.keep } else { 0 };
+            let files = (0..=oldest)
+                .rev()
+                .map(|n| {
+                    let path = if n == 0 {
+                        self.path.clone()
+                    } else {
+                        suffix(&self.path, n)
+                    };
+                    open_log_snapshot(&path)
+                })
+                .collect::<Vec<_>>();
+            (files, state.entries.clone(), state.cleared_seq)
+        };
+        let mut rows = VecDeque::new();
+        let mut total_bytes = 0usize;
+        let mut incomplete = false;
+        let mut truncated = false;
+        let limit = if history {
+            MAX_EXPORT_ROWS_PER_KIND
+        } else {
+            LOG_CACHE_LIMIT
+        };
+        let push_bounded = |rows: &mut VecDeque<LogRecord>,
+                            total_bytes: &mut usize,
+                            truncated: &mut bool,
+                            record: LogRecord| {
+            let record_bytes = record.text.len();
+            while rows.len() >= limit
+                || (!rows.is_empty() && *total_bytes + record_bytes > MAX_EXPORT_TOTAL_BYTES)
+            {
+                if let Some(evicted) = rows.pop_front() {
+                    *total_bytes = total_bytes.saturating_sub(evicted.text.len());
+                }
+                *truncated = true;
+            }
+            *total_bytes += record_bytes;
+            rows.push_back(record);
+        };
+        for file in files {
+            let (mut file, len) = match file {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    incomplete = true;
+                    continue;
+                }
+            };
+            let offset = len.saturating_sub(MAX_HISTORY_BYTES);
+            let mut bytes = Vec::with_capacity((len - offset) as usize);
+            if file.seek(SeekFrom::Start(offset)).is_err()
+                || file.take(len - offset).read_to_end(&mut bytes).is_err()
+                || bytes.len() as u64 != len - offset
+            {
+                incomplete = true;
+                continue;
+            }
+            let mut lines = bytes.split(|&b| b == b'\n');
+            if offset > 0 {
+                lines.next();
+                truncated = true;
+            }
+            for line in lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let Ok(text) = std::str::from_utf8(line) else {
+                    incomplete = true;
+                    continue;
+                };
+                if text.len() > MAX_EXPORT_LINE_BYTES {
+                    incomplete = true;
+                    continue;
+                }
+                push_bounded(
+                    &mut rows,
+                    &mut total_bytes,
+                    &mut truncated,
+                    LogRecord {
+                        seq: 0,
+                        kind: self.kind.clone(),
+                        text: self.redact(text.trim_end_matches('\r')),
+                        persisted: true,
+                    },
+                );
+            }
+        }
+
+        // Reconcile occurrences, not a set of strings: two identical events are valid.
+        // A memory-only record must survive even when an identical line is on disk.
+        let mut remaining = std::collections::HashMap::new();
+        let mut cached_seq_by_text: std::collections::HashMap<&str, VecDeque<u64>> =
+            std::collections::HashMap::new();
+        for row in &cached {
+            if row.persisted {
+                *remaining.entry(row.text.as_str()).or_insert(0usize) += 1;
+                cached_seq_by_text
+                    .entry(row.text.as_str())
+                    .or_default()
+                    .push_back(row.seq);
+            }
+        }
+        for row in &rows {
+            if let Some(count) = remaining.get_mut(row.text.as_str()) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        let mut extras = Vec::new();
+        for row in &cached {
+            if row.persisted {
+                // A successful fresh read wins over older cached copies.
+                if !incomplete && (history || truncated) {
+                    continue;
+                }
+                let count = remaining.get_mut(row.text.as_str()).unwrap();
+                if *count == 0 {
+                    continue;
+                }
+                *count -= 1;
+            }
+            extras.push(row.clone());
+        }
+        if !extras.is_empty() {
+            // 按时间顺序稳定合并磁盘记录与内存补齐记录，避免未落盘或刚轮转记录错位排到末尾。
+            let mut disk_rows = std::mem::take(&mut rows);
+            let mut extra_rows = VecDeque::from(extras);
+            total_bytes = 0;
+            while let (Some(disk_front), Some(extra_front)) =
+                (disk_rows.front(), extra_rows.front())
+            {
+                let take_extra = match (
+                    extract_log_ts(&extra_front.text),
+                    extract_log_ts(&disk_front.text),
+                ) {
+                    (Some(et), Some(dt)) if et != dt => et < dt,
+                    (Some(_), Some(_)) => cached_seq_by_text
+                        .get(disk_front.text.as_str())
+                        .and_then(|seqs| seqs.front().copied())
+                        .is_some_and(|disk_seq| extra_front.seq < disk_seq),
+                    (None, Some(_)) => extra_front.persisted,
+                    (Some(_), None) => false,
+                    (None, None) => extra_front.persisted,
+                };
+                if take_extra {
+                    let row = extra_rows.pop_front().unwrap();
+                    push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+                } else {
+                    let row = disk_rows.pop_front().unwrap();
+                    if let Some(seqs) = cached_seq_by_text.get_mut(row.text.as_str()) {
+                        seqs.pop_front();
+                    }
+                    push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+                }
+            }
+            for row in disk_rows {
+                push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+            }
+            for row in extra_rows {
+                push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+            }
+        }
+        // A concurrent clear invalidates all the handles above, even on Unix.
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cleared_seq
+            != cleared_seq
+        {
+            return self.recent(None, LOG_CACHE_LIMIT);
+        }
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.seq = index as u64 + 1;
+        }
+        LogBatch {
+            last_seq: rows.len() as u64,
+            entries: rows.into(),
+            gap: false,
+            truncated,
+            error: incomplete.then(|| {
+                crate::profile::msg(
+                    "部分本地记录无法读取。",
+                    "Some local entries could not be read.",
+                    "一部のローカル記録を読み込めませんでした。",
+                    "일부 로컬 기록을 읽지 못했습니다.",
+                )
+            }),
+        }
+    }
+
     pub fn disk_bytes(&self) -> u64 {
         let mut total = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
         for n in 1..=self.keep {
@@ -452,6 +666,8 @@ impl Audit {
             }
         }
         state.entries.clear();
+        state.truncated = false;
+        state.needs_separator = false;
         state.error = None;
         state.seq += 1;
         state.cleared_seq = state.seq;
@@ -477,6 +693,44 @@ impl Audit {
         std::fs::rename(&self.path, suffix(&self.path, 1))
     }
 }
+fn extract_log_ts(text: &str) -> Option<&str> {
+    let rest = text.split_once("\"ts\":\"")?.1;
+    let end = rest.find('"')?;
+    let ts = &rest[..end];
+    (!ts.is_empty()).then_some(ts)
+}
+
+fn open_log_snapshot(path: &Path) -> io::Result<(std::fs::File, u64)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok((file, metadata.len()))
+}
+
 fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
@@ -1056,6 +1310,75 @@ pub(crate) fn query_agent_logs(
 mod tests {
     use super::*;
     #[test]
+    fn export_reopens_retained_files_and_masks_secrets_without_changing_live_logs() {
+        let dir =
+            std::env::temp_dir().join(format!("muse-export-{}", crate::core::token::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.log");
+        let secret = crate::core::token::generate();
+        std::fs::write(suffix(&path, 2), format!("old {secret}\n")).unwrap();
+        std::fs::write(suffix(&path, 1), "same\nsame\n").unwrap();
+        std::fs::write(&path, "live\n").unwrap();
+        let log = Audit::runtime(path.clone());
+        log.protect_secret(&secret);
+        let first = log.export_snapshot(true);
+        assert_eq!(first.entries.len(), 4);
+        assert!(!first.entries[0].text.contains(&secret));
+        assert!(first.error.is_none());
+        assert!(!first.truncated);
+        std::fs::write(&path, b"live\n\xff\nmore\n").unwrap();
+        let partial = log.export_snapshot(false);
+        assert!(partial.error.is_some());
+        assert_eq!(partial.entries.len(), 2);
+        std::fs::write(&path, "live\nmore\n").unwrap();
+        let retry = log.export_snapshot(false);
+        assert!(retry.error.is_none());
+        assert_eq!(retry.entries.len(), 2);
+        assert_eq!(log.recent(None, 1000).entries.len(), 1);
+        log.clear().unwrap();
+        assert!(log.export_snapshot(true).entries.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn export_keeps_memory_only_records_after_write_failure_and_recovery() {
+        let dir =
+            std::env::temp_dir().join(format!("muse-export-{}", crate::core::token::generate()));
+        let path = dir.join("server.log");
+        std::fs::create_dir_all(&path).unwrap();
+        let log = Audit::runtime(path.clone());
+        log.runtime_entry("error", "unsaved");
+        let partial = log.export_snapshot(true);
+        assert!(partial.error.is_some());
+        assert_eq!(partial.entries.len(), 1);
+        assert!(!partial.entries[0].persisted);
+        std::fs::remove_dir(&path).unwrap();
+        log.runtime_entry("info", "recovered");
+        let retry = log.export_snapshot(true);
+        assert_eq!(retry.entries.len(), 2);
+        assert!(!retry.entries[0].persisted);
+        assert!(retry.entries[0].text.contains("unsaved"));
+        assert!(retry.entries[1].persisted);
+        assert!(retry.entries[1].text.contains("recovered"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_does_not_follow_rotated_symlinks() {
+        let dir =
+            std::env::temp_dir().join(format!("muse-export-{}", crate::core::token::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.log");
+        std::fs::write(dir.join("unrelated"), "other").unwrap();
+        std::os::unix::fs::symlink(dir.join("unrelated"), suffix(&path, 1)).unwrap();
+        let batch = Audit::runtime(path).export_snapshot(true);
+        assert!(batch.error.is_some());
+        assert!(batch.entries.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn reopens_the_last_thousand_utf8_records_and_continues_the_cursor() {
         let dir =
             std::env::temp_dir().join(format!("muse-log-tail-{}", crate::core::token::generate()));
@@ -1076,11 +1399,20 @@ mod tests {
                 lines[900..]
             );
             assert_eq!(batch.last_seq, 1000);
+            assert!(batch.truncated);
             log.runtime_entry("info", "next record");
             let next = log.recent(Some(batch.last_seq), 1000);
             assert!(!next.gap);
             assert_eq!(next.entries.len(), 1);
             assert_eq!(next.last_seq, 1001);
+            let export = log.recent(None, 1000);
+            let history = log.export_snapshot(true);
+            assert!(!history.truncated);
+            assert_eq!(history.entries.len(), 1901);
+            assert!(export.truncated);
+            assert_eq!(export.entries.len(), 1000);
+            assert_eq!(export.entries.first().unwrap().seq, 2);
+            assert_eq!(export.entries.last().unwrap().seq, 1001);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1187,6 +1519,7 @@ mod tests {
         let after_clear = log.recent(Some(before.last_seq), 100);
         assert!(after_clear.gap);
         assert!(after_clear.entries.is_empty());
+        assert!(!after_clear.truncated);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1325,7 +1658,8 @@ mod tests {
         std::fs::write(&path, payload).unwrap();
 
         let file = std::fs::File::open(&path).unwrap();
-        let bytes = history_tail_bounded(file, 64 * 1024).unwrap();
+        let (bytes, truncated) = history_tail_bounded(file, 64 * 1024).unwrap();
+        assert!(truncated);
         let text = String::from_utf8(bytes).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 1);
