@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { AlertTriangle, Globe, ShieldCheck, ShieldOff, Terminal } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
@@ -90,14 +90,14 @@ export default function TimedGrantDialog({
     setSelectedIds(preferred ? [preferred.id] : []);
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const valid = new Set(tokens.map((tok) => tok.id));
     setSelectedIds(prev => prev.every(id => valid.has(id)) ? prev : prev.filter(id => valid.has(id)));
   }, [open, tokens]);
 
   const selectionKey = JSON.stringify(selectedIds);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setAcknowledged(false);
     setLongConfirmInput("");
