@@ -119,6 +119,18 @@ impl AuditSink for ApiAuditSink {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearLogsScope {
+    All,
+    DeletedMuses,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ClearLogsOutcome {
+    pub removed: usize,
+}
+
 pub struct ServiceController {
     pub profile: RuntimeProfile,
     pub api: ApiState,
@@ -1366,24 +1378,75 @@ impl ServiceController {
         self.connection_switch.has_pending()
     }
 
-    pub async fn clear_logs(&self) -> Result<(), String> {
+    pub async fn clear_logs(&self, scope: ClearLogsScope) -> Result<ClearLogsOutcome, String> {
         let api = self.api.clone();
         let runtime = self.logs.clone();
-        tokio::task::spawn_blocking(move || {
-            api.audit().clear()?;
-            api.clear_health_probe_audit_states();
-            runtime.clear()?;
-            Ok::<(), String>(())
-        })
-        .await
-        .map_err(|_| {
-            msg(
-                "清除日志任务中断",
-                "The log clearing task was interrupted",
-                "ログクリアタスクが中断されました",
-                "로그 지우기 작업이 중단되었습니다",
-            )
-        })?
+        match scope {
+            ClearLogsScope::All => tokio::task::spawn_blocking(move || {
+                api.audit().clear()?;
+                api.clear_health_probe_audit_states();
+                runtime.clear()?;
+                Ok::<ClearLogsOutcome, String>(ClearLogsOutcome { removed: 0 })
+            })
+            .await
+            .map_err(|_| {
+                msg(
+                    "清除日志任务中断",
+                    "The log clearing task was interrupted",
+                    "ログクリアタスクが中断されました",
+                    "로그 지우기 작업이 중단되었습니다",
+                )
+            })?,
+            ClearLogsScope::DeletedMuses => {
+                let active_tokens = self.access.agent_token_views(false);
+                let mut active_ids = std::collections::HashSet::with_capacity(active_tokens.len());
+                let mut active_names =
+                    std::collections::HashSet::with_capacity(active_tokens.len() * 2);
+                for tok in active_tokens {
+                    active_ids.insert(tok.id);
+                    if let Some(name) = tok
+                        .muse_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        active_names.insert(name.to_string());
+                    }
+                    if let Some(prev) = tok
+                        .previous_muse_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        active_names.insert(prev.to_string());
+                    }
+                    let note = tok.note.trim();
+                    if !note.is_empty() {
+                        active_names.insert(note.to_string());
+                    }
+                    active_names.insert(crate::core::agent_tokens::format_token_label(
+                        tok.muse_name.as_deref(),
+                        &tok.note,
+                        &tok.token_hint,
+                    ));
+                }
+                tokio::task::spawn_blocking(move || {
+                    let removed = api
+                        .audit()
+                        .prune_deleted_muse_entries(&active_ids, &active_names)?;
+                    Ok::<ClearLogsOutcome, String>(ClearLogsOutcome { removed })
+                })
+                .await
+                .map_err(|_| {
+                    msg(
+                        "清除日志任务中断",
+                        "The log clearing task was interrupted",
+                        "ログクリアタスクが中断されました",
+                        "로그 지우기 작업이 중단되었습니다",
+                    )
+                })?
+            }
+        }
     }
 
     pub async fn rebuild_search_index(&self) -> Result<(), String> {

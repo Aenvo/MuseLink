@@ -10,6 +10,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 - **Sandbox recheck & smooth recovery** lets you recheck the OS sandbox directly and resume command execution according to your saved preference once available.
   - Probes run with a bounded timeout on a blocking pool rather than re-probing before every command or blocking async workers.
 - **Compact dialog scrolling** keeps dialog action footers visible inside small viewports while preserving existing component patterns and radio/checkbox semantics.
+- **Grouped deleted-Muse log filters & targeted cleanup** separates active Muses from removed historical Muses in log filters; selecting a removed Muse links directly to Settings where the Clear Logs dialog lets you choose between clearing deleted-Muse logs only or clearing all logs.
+  - Added `prune_deleted_muse_entries` and `clear_logs(scope)` in `audit.rs`/`service.rs` to atomically rewrite access logs and rotated archives without following symlinks while preserving active Muse logs, system audit entries, and all runtime logs.
 
 ### Fixes
 - **Timed grant selection** stays empty after clearing even if a Muse disappears or is disabled during a refresh, and asks you to choose one Muse when switching from multi-select to Full Access.

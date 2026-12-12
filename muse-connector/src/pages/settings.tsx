@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useLanguage } from "@/lib/i18n";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel, FieldContent, FieldDescription } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import ClearLogsDialog, { type ClearLogsScope } from "@/components/clear-logs-dialog";
 import LogExportDialog from "@/components/log-export-dialog";
 import type { Confirmation } from "@/components/feedback";
 import type { Language } from "@/lib/i18n";
@@ -26,14 +27,28 @@ export default function Settings({
   bridge,
   confirm,
   onManageTokens,
+  clearLogsRequest,
+  onConsumeClearLogsRequest,
 }: {
   bridge: BridgeModel;
   confirm: (value: Confirmation) => void;
   onManageTokens: () => void;
+  clearLogsRequest?: { nonce: number; defaultScope: ClearLogsScope } | null;
+  onConsumeClearLogsRequest?: () => void;
 }) {
   const { language, t } = useLanguage();
   const { snapshot: s, busy, run } = bridge;
   const [exportOpen, setExportOpen] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearScope, setClearScope] = useState<ClearLogsScope>("all");
+
+  useEffect(() => {
+    if (!clearLogsRequest) return;
+    setClearScope(clearLogsRequest.defaultScope);
+    setClearOpen(true);
+    onConsumeClearLogsRequest?.();
+  }, [clearLogsRequest, onConsumeClearLogsRequest]);
+
   if (!s) return null;
 
   const development = s.profile === "development";
@@ -195,7 +210,7 @@ export default function Settings({
           </div>
 
           {/* 3. 日志数据 */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div id="settings-logs-row" tabIndex={-1} className="flex flex-col gap-3 rounded-lg focus-visible:outline focus-visible:outline-ring sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 flex-col gap-1">
               <p className="text-sm font-medium text-foreground">{t("日志数据")}</p>
               <p className="text-caption text-muted-foreground">
@@ -207,12 +222,10 @@ export default function Settings({
                 variant="ghost"
                 size="sm"
                 disabled={!!busy || !isTauri()}
-                onClick={() => confirm({
-                  title: t("清除所有日志？"),
-                  description: t("将清空内存缓存并删除本机历史日志文件，此操作不可恢复。"),
-                  action: t("清除日志"),
-                  execute: async () => (await run(t("正在清除日志"), "clear_logs", undefined, t("日志已清除"))).ok,
-                })}
+                onClick={() => {
+                  setClearScope("all");
+                  setClearOpen(true);
+                }}
               >
                 {t("清除日志")}
               </Button>
@@ -339,6 +352,12 @@ export default function Settings({
         </CardContent>
       </Card>
 
+      <ClearLogsDialog
+        open={clearOpen}
+        onOpenChange={setClearOpen}
+        bridge={bridge}
+        defaultScope={clearScope}
+      />
       <LogExportDialog open={exportOpen} onOpenChange={setExportOpen} bridge={bridge} />
     </div>
   );

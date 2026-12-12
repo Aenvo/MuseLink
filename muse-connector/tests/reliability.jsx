@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import Roots from "@/pages/roots";
 import Logs from "@/pages/logs";
+import ClearLogsDialog from "@/components/clear-logs-dialog";
 import LogExportDialog from "@/components/log-export-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LanguageProvider } from "@/lib/i18n";
@@ -60,13 +61,30 @@ window.renderQA = (patch) => {
         if (state.fail) return { ok: false, error: "save failed" };
         window.renderQA({ file_access: args.policy });
       }
+      if (command === "clear_logs") {
+        return { ok: true, data: { removed: state.clearRemoved ?? 2 } };
+      }
       return { ok: true, data: { revoked_grants: 1, skipped_grants: 0, aborted_jobs: 0, cleared_sessions: 0 } };
     },
   };
   flushSync(() => root.render(
     <LanguageProvider language="zh-CN">
       <TooltipProvider>
-        {state.view === "logs" ? <Logs selected bridge={bridge} /> :
+        {state.view === "logs" ? (
+          <>
+            <Logs
+              selected
+              bridge={bridge}
+              onOpenClearLogs={() => window.renderQA({ clearOpen: true, clearDefaultScope: "deleted_muses" })}
+            />
+            <ClearLogsDialog
+              open={Boolean(state.clearOpen)}
+              onOpenChange={clearOpen => window.renderQA({ clearOpen })}
+              bridge={bridge}
+              defaultScope={state.clearDefaultScope ?? "all"}
+            />
+          </>
+        ) :
           state.view === "export" ? <LogExportDialog open={state.open} bridge={bridge}
             onOpenChange={open => window.renderQA({ open })} initialTokenFilter={state.filter} /> :
             <Roots bridge={bridge} />}

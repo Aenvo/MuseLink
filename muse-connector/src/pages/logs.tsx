@@ -353,12 +353,28 @@ const LogTableRow = memo(function LogTableRow({
   );
 });
 
-export default function Logs({ bridge, selected }: { bridge: BridgeModel; selected: boolean }) {
+export default function Logs({
+  bridge,
+  selected,
+  onOpenClearLogs,
+}: {
+  bridge: BridgeModel;
+  selected: boolean;
+  onOpenClearLogs?: () => void;
+}) {
   const feed = useLogFeed(selected && bridge.windowVisible);
-  return selected ? <LogView bridge={bridge} feed={feed} /> : null;
+  return selected ? <LogView bridge={bridge} feed={feed} onOpenClearLogs={onOpenClearLogs} /> : null;
 }
 
-function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeof useLogFeed> }) {
+function LogView({
+  bridge,
+  feed,
+  onOpenClearLogs,
+}: {
+  bridge: BridgeModel;
+  feed: ReturnType<typeof useLogFeed>;
+  onOpenClearLogs?: () => void;
+}) {
   const { language, t } = useLanguage();
   const [scope, setScope] = useState<LogScope>("all");
   const [collapseHealth, setCollapseHealth] = useState(true);
@@ -389,7 +405,11 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
     () => buildLogTokenOptions(bridge.snapshot?.agent_tokens, activeRecords.audit),
     [bridge.snapshot?.agent_tokens, activeRecords.audit],
   );
-  const invalidToken = tokenFilter !== "all" && !tokenOptions.some(opt => opt.value === tokenFilter);
+  const selectedTokenOption = tokenFilter === "all"
+    ? null
+    : tokenOptions.find(opt => opt.value === tokenFilter) ?? null;
+  const invalidToken = tokenFilter !== "all" && !selectedTokenOption;
+  const selectedArchivedToken = Boolean(selectedTokenOption?.archived);
   const filterTime = frozen?.at;
   const source = useMemo(() => {
     if (scope === "all") return mergeCombinedLogs(activeRecords.audit, activeRecords.runtime);
@@ -466,6 +486,17 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
             {t("切换为全部 Muse")}
           </Button>
         </div>
+      </Notice>
+    ) : selectedArchivedToken ? (
+      <Notice title={t("该 Muse 令牌已删除")}>
+        <p>{t("当前展示的是保留在本机的历史记录。如需清理，可前往设置页清除已删除 Muse 的日志。")}</p>
+        {onOpenClearLogs ? (
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button type="button" size="sm" variant="outline" onClick={onOpenClearLogs}>
+              {t("前往清除日志")}
+            </Button>
+          </div>
+        ) : null}
       </Notice>
     ) : null}
     {feed.error ? <Notice title={t("日志存储需要检查")} error>{feed.error}</Notice> : null}

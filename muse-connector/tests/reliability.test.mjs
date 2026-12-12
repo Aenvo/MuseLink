@@ -490,6 +490,36 @@ test("missing Muse requires explicit reselection and legacy names cannot match I
   await page.getByText(/共 3 条日志/).waitFor();
 });
 
+test("deleted Muse filter guides to clear-logs dialog with deleted-Muse and all-logs scopes", async t => {
+  const { page, calls } = await setup(t, false, {
+    view: "logs",
+    tokens: [{ id: "active-1", note: "Active", display_name: "Active", token_hint: "act1", enabled: true, effective_exec: true }],
+  });
+  await page.getByText(/访问日志和运行日志各取最近 1,000 条/).waitFor();
+  await page.waitForFunction(() => window.reads.length >= 2);
+  await page.evaluate(rows => rows.forEach(window.emitLog), [
+    log(1, "active-1", 200, "alive"),
+    log(2, "deleted-1", 200, "archived-entry"),
+  ]);
+  await page.locator("#log-token").click();
+  await page.getByText("已删除（历史记录）", { exact: true }).waitFor();
+  await page.getByRole("option", { name: "A", exact: true }).click();
+  await page.getByText("该 Muse 令牌已删除", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "前往清除日志", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  assert(await dialog.locator('input[value="deleted_muses"]').isChecked());
+  await dialog.getByRole("button", { name: "清除日志", exact: true }).click();
+  assert.deepEqual((await calls()).at(-1), { command: "clear_logs", args: { scope: "deleted_muses" } });
+  await dialog.waitFor({ state: "hidden" });
+
+  await page.getByRole("button", { name: "前往清除日志", exact: true }).click();
+  await dialog.waitFor();
+  await dialog.locator('input[value="all"]').click();
+  await dialog.getByRole("button", { name: "清除日志", exact: true }).click();
+  assert.deepEqual((await calls()).at(-1), { command: "clear_logs", args: { scope: "all" } });
+});
+
 test("paused counts use the current Muse, result, time and query filters", async t => {
   const { page } = await setup(t, false, { view: "logs" });
   await page.getByText(/访问日志和运行日志各取最近 1,000 条/).waitFor();

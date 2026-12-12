@@ -810,12 +810,15 @@ fn open_index_folder(
 }
 #[tauri::command]
 async fn clear_logs(
+    scope: Option<service::ClearLogsScope>,
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
-) -> Result<(), String> {
-    state.clear_logs().await?;
+) -> Result<service::ClearLogsOutcome, String> {
+    let outcome = state
+        .clear_logs(scope.unwrap_or(service::ClearLogsScope::All))
+        .await?;
     let _ = app.emit("bridge-log-gap", ());
-    Ok(())
+    Ok(outcome)
 }
 #[tauri::command]
 fn open_logs_folder(

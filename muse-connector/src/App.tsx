@@ -68,6 +68,7 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
   const [bannerNow, setBannerNow] = useState(() => Date.now());
   const [revokeBannerOpen, setRevokeBannerOpen] = useState(false);
   const [revokeBannerPreselect, setRevokeBannerPreselect] = useState<string[] | null>(null);
+  const [clearLogsRequest, setClearLogsRequest] = useState<{ nonce: number; defaultScope: "deleted_muses" | "all" } | null>(null);
   const openUpdatePromptRef = useRef<() => void>(() => {});
   const updater = useUpdater(s, bridge.windowVisible, () => openUpdatePromptRef.current());
   const activeTimedGrants = s?.timed_grants ?? [];
@@ -463,8 +464,8 @@ function AppContent({ bridge }: { bridge: BridgeModel }) {
             <TabsContent value="overview"><Overview bridge={bridge} confirm={confirm} guideVisible={guideVisible} guiding={guiding} guideCanContinue={guideCanContinue} onStartGuide={expandGuide} onOpenConnection={() => navigate("connection", "muse-agent-connection")} onOpenRemoteApproval={() => navigate("roots", "exec-and-remote-approval")} onTestPublicConnection={() => testPublicConnection()} /></TabsContent>
             {visited.has("connection") ? <TabsContent value="connection" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Connection bridge={bridge} deviceName={deviceName} confirm={confirm} guideVisible={guideVisible} guiding={guiding} guideCanContinue={guideCanContinue} onDirtyChange={setConnectionDirty} onStartGuide={expandGuide} onCollapseGuide={dismissGuide} onOpenRemoteApproval={() => navigate("roots", "remote-approval-card")} /></Suspense></TabsContent> : null}
             <TabsContent value="roots">{page === "roots" ? <Suspense fallback={loadingPage}><Roots bridge={bridge} guided={guideVisible && !hasFileGrant(s.file_access)} guiding={guiding} onAccessSaved={expandGuide} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} onOpenConnection={() => navigate("connection", "connection-provider-card")} /></Suspense> : null}</TabsContent>
-            {visited.has("logs") ? <TabsContent value="logs" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Logs key={s.run_id} bridge={bridge} selected={page === "logs"} /></Suspense></TabsContent> : null}
-            {visited.has("settings") ? <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Settings bridge={bridge} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} /></Suspense></TabsContent> : null}
+            {visited.has("logs") ? <TabsContent value="logs" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Logs key={s.run_id} bridge={bridge} selected={page === "logs"} onOpenClearLogs={() => { setClearLogsRequest({ nonce: Date.now(), defaultScope: "deleted_muses" }); navigate("settings", "settings-logs-row"); }} /></Suspense></TabsContent> : null}
+            {visited.has("settings") ? <TabsContent value="settings" forceMount className="data-[state=inactive]:hidden"><Suspense fallback={loadingPage}><Settings bridge={bridge} confirm={confirm} onManageTokens={() => navigate("connection", "muse-agent-connection")} clearLogsRequest={clearLogsRequest} onConsumeClearLogsRequest={() => setClearLogsRequest(null)} /></Suspense></TabsContent> : null}
             <TabsContent value="about">{page === "about" ? <Suspense fallback={loadingPage}><About version={s.version} updater={updater} onOpenChangelog={() => setChangelogModal("all")} onTriggerUpdate={triggerInstallUpdate} onError={bridge.setError} /></Suspense> : null}</TabsContent>
           </> : loadingPage}
         </div>
