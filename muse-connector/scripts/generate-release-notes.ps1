@@ -566,7 +566,7 @@ $blocks += @"
 | ``latest.json`` / ``*.sig`` | 供应用内自动更新器使用的双平台静态更新清单与 Minisign 签名文件。 |
 
 > ⚠️ **macOS 首次启动特别注意（重要）**：
-> - 本版本 macOS 包同时原生支持 **Apple Silicon（M 系列）与 Intel Mac**，兼容 **macOS 14（Sonoma）及更早版本**（最低 macOS 10.13 / 11.0，无需 macOS 15）。
+> - 本版本 macOS 包同时原生支持 **Apple Silicon（M 系列，macOS 11.0+）与 Intel Mac（macOS 10.13+）**，兼容 **macOS 14（Sonoma）及更早版本**。
 > - 由于 macOS 包尚未经过 Apple 开发者签名与公证（Notarization），从浏览器下载后首次打开会被 Gatekeeper 拦截，请按以下两步放行：
 >   1. 先双击尝试打开一次 ``MuseLink.app``，被拦截后进入 **系统设置 → 隐私与安全性**，滚动到「安全性」区域点击 **仍要打开**；
 >   2. 若在 macOS Sequoia（15+）上提示「已损坏，无法打开」，在终端执行一次以下命令清除下载隔离属性即可正常打开：
