@@ -112,6 +112,27 @@ for (const remote of [false, true]) {
     assert.equal(await selected.count(), 0);
   });
 
+  test(surface + " requires one explicit choice when moving multiple grants to full", async t => {
+    const { page, update } = await setup(t, remote);
+    await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+    const choices = page.locator(remote ? '[name="tm-token-choice"]' : '[name="timed-grant-token"]');
+    const selected = () => choices.evaluateAll(inputs => inputs.map(input => input.checked));
+    const tier = full => remote ? page.locator(full ? "#tm-tier-full" : "#tm-tier-sandbox")
+      : page.getByRole("button", { name: full ? "完全放行" : "沙箱内免审批", exact: true });
+    // Deselect A, then choose B before A. Neither click order nor list order should decide.
+    for (const index of [0, 1, 0]) await choices.nth(index).click();
+    assert.deepEqual(await selected(), [true, true, false]);
+    await tier(true).click();
+    assert.deepEqual(await selected(), [false, false, false]);
+    await update({ tokens: [...tokens].reverse() });
+    assert.deepEqual(await selected(), [false, false, false]);
+    await choices.first().click();
+    await tier(false).click();
+    await update({ tokens });
+    await tier(true).click();
+    assert.deepEqual(await selected(), [false, false, true]);
+  });
+
   test(surface + " rejects invalid durations and resets long confirmations", async t => {
     const { page } = await setup(t, remote);
     await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
@@ -406,3 +427,27 @@ test("paused counts use the current Muse, result, time and query filters", async
   await page.getByRole("button", { name: "继续同步 (1)" }).click();
   assert.equal(await page.locator(".log-row").count(), 1);
 });
+
+for (const range of ["最近 5 分钟", "今天"]) {
+  test("paused rows keep their time anchor across " + range, async t => {
+    const { page } = await setup(t, false, { view: "logs" });
+    await choose(page, "#log-time", range);
+    const now = await page.evaluate(() => new Date(2026, 0, 15, 23, 59, 59).getTime());
+    const at = (seq, offset, path) => {
+      const row = log(seq, "A", 403, path);
+      return { ...row, text: JSON.stringify({ ...JSON.parse(row.text), ts: new Date(now + offset).toISOString() }) };
+    };
+    await page.clock.setFixedTime(new Date(now));
+    await page.evaluate(row => window.emitLog(row), at(1, -299000, "previous"));
+    const rows = page.locator(".log-row");
+    await rows.waitFor();
+    await page.getByRole("button", { name: "暂停同步" }).click();
+    await page.clock.setFixedTime(new Date(now + 2000));
+    await page.evaluate(batch => batch.forEach(window.emitLog), [at(2, -299000, "expired"), at(3, 2000, "current")]);
+    const resume = page.getByRole("button", { name: "继续同步 (1)" });
+    await resume.waitFor();
+    assert.match(await rows.innerText(), /previous/);
+    await resume.click();
+    assert.match(await rows.innerText(), /current/);
+  });
+}

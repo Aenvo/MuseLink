@@ -366,7 +366,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   const [resultFilter, setResultFilter] = useState("all");
   const [tokenFilter, setTokenFilter] = useState("all");
   const [windowMinutes, setWindowMinutes] = useState("all");
-  const [frozen, setFrozen] = useState<LogEntries | null>(null);
+  const [frozen, setFrozen] = useState<{ records: LogEntries; at: number } | null>(null);
   const [detail, setDetail] = useState<ParsedLog | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -383,13 +383,13 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   useEffect(() => {
     setPage(1);
   }, [scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth, pageSize]);
-  const activeRecords = frozen ?? feed.records;
+  const activeRecords = frozen?.records ?? feed.records;
   const tokenOptions = useMemo(
     () => buildLogTokenOptions(bridge.snapshot?.agent_tokens, activeRecords.audit),
     [bridge.snapshot?.agent_tokens, activeRecords.audit],
   );
   const invalidToken = tokenFilter !== "all" && !tokenOptions.some(opt => opt.value === tokenFilter);
-  const filterTime = useMemo(() => Date.now(), [feed.records, frozen, scope, search, windowMinutes, resultFilter, tokenFilter]);
+  const filterTime = frozen?.at;
   const source = useMemo(() => {
     if (scope === "all") return mergeCombinedLogs(activeRecords.audit, activeRecords.runtime);
     if (scope === "runtime") return activeRecords.runtime;
@@ -397,7 +397,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   }, [activeRecords, scope]);
   const rows = useMemo<DisplayLogRow[]>(() => {
     if (invalidToken) return [];
-    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, filterTime, tokenFilter).reverse();
+    const filtered = filterLogRows(source, scope, search, windowMinutes, resultFilter, filterTime ?? Date.now(), tokenFilter).reverse();
     const shouldFoldHealth = collapseHealth && (scope === "all" || scope === "audit");
     if (!shouldFoldHealth) {
       return filtered.map(entry => ({
@@ -431,15 +431,17 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
   }, [source, scope, search, windowMinutes, resultFilter, tokenFilter, collapseHealth, invalidToken, filterTime]);
   const newCount = useMemo(() => {
     if (!frozen || invalidToken) return 0;
+    const now = Date.now();
     const countKind = (kind: LogKind) => {
-      const lastSeq = frozen[kind][frozen[kind].length - 1]?.record.seq ?? 0;
+      const entries = frozen.records[kind];
+      const lastSeq = entries[entries.length - 1]?.record.seq ?? 0;
       const added = feed.records[kind].filter(entry => entry.record.seq > lastSeq);
-      return filterLogRows(added, scope, search, windowMinutes, resultFilter, filterTime, tokenFilter).length;
+      return filterLogRows(added, scope, search, windowMinutes, resultFilter, now, tokenFilter).length;
     };
     if (scope === "all") return countKind("audit") + countKind("runtime");
     if (scope === "runtime") return countKind("runtime");
     return countKind("audit");
-  }, [frozen, feed.records, scope, search, windowMinutes, resultFilter, tokenFilter, invalidToken, filterTime]);
+  }, [frozen, feed.records, scope, search, windowMinutes, resultFilter, tokenFilter, invalidToken]);
   const show = useCallback((entry: ParsedLog, trigger: HTMLButtonElement | null) => { detailTrigger.current = trigger; setDetail(entry); }, []);
   const showHealthToggle = scope === "all" || scope === "audit";
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -477,7 +479,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
               </TooltipTrigger>
               <TooltipContent>{t("导出日志")}</TooltipContent>
             </Tooltip>
-            <Button size="sm" onClick={() => setFrozen(value => value ? null : { audit: [...feed.records.audit], runtime: [...feed.records.runtime] })}>
+            <Button size="sm" onClick={() => setFrozen(frozen ? null : { records: feed.records, at: Date.now() })}>
               {frozen ? <Play data-icon="inline-start" /> : <Pause data-icon="inline-start" />}
               {frozen ? t("继续同步") + (newCount > 0 ? ` (${newCount})` : "") : t("暂停同步")}
             </Button>

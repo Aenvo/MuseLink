@@ -47,7 +47,7 @@
       tmClearSelection: "清空",
       tmSelectedCount: "已选 {0}/{1}",
       tmActiveTag: "已开启 · {0}",
-      tmFullSingleHint: "完全放行仅支持逐个 Muse 令牌单独开启。",
+      tmFullSingleHint: "请选择一个 Muse 完全放行。",
       tmOverwriteHint: "其中 {0} 个 Muse 已有授权，确认后将按本次设置更新。",
       tmCustomDaysBtn: "自定义天数",
       tmDaysUnit: "天（1–7，上限 7 天）",
@@ -238,7 +238,7 @@
       tmClearSelection: "Clear",
       tmSelectedCount: "{0}/{1} selected",
       tmActiveTag: "Active · {0}",
-      tmFullSingleHint: "Full auto-approve can only be enabled for one Muse token at a time.",
+      tmFullSingleHint: "Select one Muse for full auto-approval.",
       tmOverwriteHint: "{0} selected Muse(s) already have active grants and will be updated.",
       tmCustomDaysBtn: "Custom Days",
       tmDaysUnit: "days (1–7 max)",
@@ -429,7 +429,7 @@
       tmClearSelection: "クリア",
       tmSelectedCount: "{0}/{1} 選択",
       tmActiveTag: "有効 · {0}",
-      tmFullSingleHint: "完全許可は Muse トークンごとに 1 つずつ有効にする必要があります。",
+      tmFullSingleHint: "完全許可する Muse を 1 つ選択してください。",
       tmOverwriteHint: "選択中の {0} 件は既に有効で、この設定で更新されます。",
       tmCustomDaysBtn: "日数指定",
       tmDaysUnit: "日（1–7、上限 7 日）",
@@ -620,7 +620,7 @@
       tmClearSelection: "선택 해제",
       tmSelectedCount: "{0}/{1} 선택됨",
       tmActiveTag: "활성 · {0}",
-      tmFullSingleHint: "전체 허용은 Muse 토큰마다 하나씩만 활성화할 수 있습니다.",
+      tmFullSingleHint: "전체 허용할 Muse를 하나 선택하세요.",
       tmOverwriteHint: "선택한 항목 중 {0}개는 이미 활성 상태이며 이번 설정으로 갱신됩니다.",
       tmCustomDaysBtn: "직접 입력(일)",
       tmDaysUnit: "일 (1–7, 최대 7일)",
@@ -2164,7 +2164,7 @@
       modalPreset = "1800";
     }
     const selectedIds = getSelectedGrantTokenIds();
-    if (isFull && selectedIds.length > 1) selectedIds.length = 1;
+    if (isFull && selectedIds.length > 1) selectedIds.length = 0;
     modalSelectedTokens = new Set(selectedIds);
     const intent = JSON.stringify([selectedIds.slice().sort(), modalTier, modalPreset,
       $("tm-hours-input").value, $("tm-days-input").value]);

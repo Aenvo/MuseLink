@@ -8,6 +8,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ### Fixes
 - **Timed grant selection** stays empty after clearing, even if a Muse disappears or is disabled during a refresh.
+- **Full auto-approval** now asks you to choose one Muse on desktop and remote when switching from a multiple selection.
+- **Paused logs** keep the same time window as new entries arrive.
 - **Custom durations** reject blank, fractional and out-of-range values. Changing the Muse, tier or duration resets confirmation.
 - **Selective revocation** now reports how many selected grants were revoked or skipped.
   - The server checks each grant ID. New, renewed, replaced and reissued grants, jobs and sessions are protected from stale selections.

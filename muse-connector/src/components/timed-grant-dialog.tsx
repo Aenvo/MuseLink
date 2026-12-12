@@ -281,7 +281,7 @@ export default function TimedGrantDialog({
             )}
             {isMultiMode && isFull ? (
               <p className="text-xs text-muted-foreground">
-                {t("完全放行仅支持逐个 Muse 令牌单独开启。")}
+                {t("请选择一个 Muse 完全放行。")}
               </p>
             ) : null}
             {overwriteCount > 0 ? (
@@ -311,7 +311,7 @@ export default function TimedGrantDialog({
                   if (tier === "full") return;
                   setTier("full");
                   if (preset === "custom_days") setPreset("1800");
-                  setSelectedIds((prev) => (prev.length > 1 ? [prev[0]] : prev));
+                  setSelectedIds((prev) => (prev.length > 1 ? [] : prev));
                 }}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   isFull
