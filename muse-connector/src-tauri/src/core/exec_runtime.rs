@@ -20,6 +20,7 @@ use super::exec_policy::{
     DEFAULT_WAIT_MS, ExecMode, ExecRequest, MAX_WAIT_MS, RiskTier, ValidatedExec, evaluate,
     validate_request,
 };
+use super::sandbox::{self, SandboxBackend};
 use super::token;
 
 const MAX_PENDING_APPROVALS: usize = 24;
@@ -84,6 +85,11 @@ pub enum TimedGrantTier {
     Full,
 }
 
+pub(crate) enum TimedRevokeTarget<'a> {
+    Selected(&'a [String]),
+    All,
+}
+
 impl TimedGrantTier {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -97,6 +103,17 @@ impl TimedGrantTier {
             Self::Sandbox => MAX_TIMED_GRANT_SANDBOX_SECS,
             Self::Full => MAX_TIMED_GRANT_FULL_SECS,
         }
+    }
+
+    pub(crate) fn valid_duration(self, seconds: u64) -> bool {
+        let unit = if seconds <= 3600 {
+            60
+        } else if seconds <= 86400 {
+            3600
+        } else {
+            86400
+        };
+        (MIN_TIMED_GRANT_SECS..=self.max_duration_secs()).contains(&seconds) && seconds % unit == 0
     }
 
     pub(crate) fn requires_remote_pin(self, duration_sec: u64) -> bool {
@@ -238,6 +255,7 @@ pub struct TimedGrantView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RevokeTimedOutcome {
     pub revoked_grants: usize,
+    pub skipped_grants: usize,
     pub aborted_jobs: usize,
     pub cleared_sessions: usize,
 }
@@ -265,6 +283,7 @@ pub struct RecentExecView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalEvent {
     Requested,
+    RemoteFallback,
     Drained,
     Updated,
 }
@@ -279,6 +298,7 @@ pub(crate) enum ExecSubmitError {
 }
 
 struct PendingApproval {
+    locally_notified: bool,
     view: ApprovalView,
     token_id: String,
     token_label: String,
@@ -613,7 +633,7 @@ pub(crate) struct ExecRuntime {
     access: Arc<AccessRuntime>,
     home: PathBuf,
     temp_root: PathBuf,
-    enabled: RwLock<bool>,
+    capability: RwLock<(bool, SandboxBackend)>,
     approval_ttl_secs: AtomicU64,
     exec_concurrency_limit: AtomicUsize,
     exec_memory_limit_mb: RwLock<Option<u64>>,
@@ -713,7 +733,7 @@ impl ExecRuntime {
             access,
             home: home.to_path_buf(),
             temp_root: home.join("exec-tmp"),
-            enabled: RwLock::new(initial_enabled),
+            capability: RwLock::new((initial_enabled, sandbox::probe_sandbox().backend)),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
             exec_concurrency_limit: AtomicUsize::new(DEFAULT_EXEC_CONCURRENCY_LIMIT),
             exec_memory_limit_mb: RwLock::new(None),
@@ -742,11 +762,8 @@ impl ExecRuntime {
             self.clear_expiry_watcher();
             return;
         }
-        let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let weak: Weak<ExecRuntime> = Arc::downgrade(self);
-        let task = rt_handle.spawn(async move {
+        let task = tauri::async_runtime::spawn(async move {
             loop {
                 let Some(runtime) = weak.upgrade() else {
                     return;
@@ -782,7 +799,7 @@ impl ExecRuntime {
             }
         });
         let mut guard = self.expiry_watcher.lock().unwrap();
-        if let Some(old) = guard.replace(task.abort_handle()) {
+        if let Some(old) = guard.replace(task.inner().abort_handle()) {
             old.abort();
         }
     }
@@ -821,6 +838,10 @@ impl ExecRuntime {
         *self.exec_memory_limit_mb.read().unwrap()
     }
 
+    pub(crate) fn event_sequence(&self) -> u64 {
+        *self.events_tx.borrow()
+    }
+
     pub(crate) fn subscribe_events(&self) -> tokio::sync::watch::Receiver<u64> {
         self.events_tx.subscribe()
     }
@@ -829,11 +850,14 @@ impl ExecRuntime {
         bump_state(&self.events_tx);
     }
 
-    pub(crate) fn available(&self) -> bool {
-        if !super::sandbox::platform_exec_supported()
-            || !self.is_enabled()
-            || !self.access.agent_ready()
-        {
+    pub(crate) fn capability(&self) -> (SandboxBackend, bool, bool) {
+        let (preferred, backend) = *self.capability.read().unwrap();
+        let enabled = Self::effective_enabled(preferred, backend);
+        (backend, enabled, enabled && self.has_workspace())
+    }
+
+    fn has_workspace(&self) -> bool {
+        if !self.access.agent_ready() {
             return false;
         }
         let read = self.access.agent_roots(Operation::Read).unwrap_or_default();
@@ -847,9 +871,7 @@ impl ExecRuntime {
     }
 
     pub(crate) fn available_for(&self, principal: &AgentPrincipal) -> bool {
-        super::sandbox::platform_exec_supported()
-            && self.is_enabled()
-            && self.access.principal_can_exec(principal)
+        self.is_enabled() && self.access.principal_can_exec(principal)
     }
 
     pub(crate) fn attach_audit(&self, sink: Arc<dyn AuditSink>) {
@@ -921,13 +943,37 @@ impl ExecRuntime {
         }
     }
 
+    fn effective_enabled(preferred: bool, backend: SandboxBackend) -> bool {
+        preferred && sandbox::platform_exec_supported() && backend != SandboxBackend::Unsupported
+    }
+
     pub(crate) fn is_enabled(&self) -> bool {
-        *self.enabled.read().unwrap()
+        let (preferred, backend) = *self.capability.read().unwrap();
+        Self::effective_enabled(preferred, backend)
+    }
+
+    pub(crate) fn refresh_backend(&self) -> Option<sandbox::SandboxProbe> {
+        let probe = sandbox::probe_sandbox();
+        let backend = probe.backend;
+        let previous = {
+            let mut state = self.capability.write().unwrap();
+            std::mem::replace(&mut state.1, backend)
+        };
+        if backend != previous {
+            if backend == SandboxBackend::Unsupported {
+                self.abort_all("sandbox unavailable");
+            } else {
+                self.notify(ApprovalEvent::Updated);
+            }
+        }
+        (backend != SandboxBackend::Unsupported).then_some(probe)
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
-        *self.enabled.write().unwrap() = enabled;
-        if !enabled {
+        self.capability.write().unwrap().0 = enabled;
+        if enabled {
+            self.bump_external_event();
+        } else {
             self.abort_all("command execution disabled");
         }
     }
@@ -982,6 +1028,35 @@ impl ExecRuntime {
         } else if outcome.changed {
             self.notify(ApprovalEvent::Updated);
         }
+    }
+
+    pub(crate) fn request_local_fallback(&self) {
+        let now = Instant::now();
+        let needed = self
+            .state
+            .lock()
+            .unwrap()
+            .approvals
+            .values()
+            .any(|a| !a.locally_notified && a.expires_at > now);
+        if needed && let Some(notifier) = self.notifier.get() {
+            notifier(ApprovalEvent::RemoteFallback);
+        }
+    }
+
+    // Claim on the UI thread, after rechecking connectivity. The flag lives
+    // exactly as long as its request and a single popup covers the whole queue.
+    pub(crate) fn claim_local_prompt(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        let mut needed = false;
+        for approval in state.approvals.values_mut() {
+            if !approval.locally_notified && approval.expires_at > now {
+                approval.locally_notified = true;
+                needed = true;
+            }
+        }
+        needed
     }
 
     pub(crate) fn pending_approvals(&self) -> Vec<ApprovalView> {
@@ -1122,7 +1197,7 @@ impl ExecRuntime {
         duration_sec: u64,
         actor: ApprovalActor,
     ) -> Result<Vec<TimedGrantView>, String> {
-        if !super::sandbox::platform_exec_supported() || !self.is_enabled() {
+        if !self.is_enabled() {
             return Err(crate::profile::msg(
                 "请先开启本机命令执行能力",
                 "Enable local command execution first",
@@ -1130,22 +1205,13 @@ impl ExecRuntime {
                 "먼저 로컬 명령 실행을 활성화하세요",
             ));
         }
-        let max_secs = tier.max_duration_secs();
-        if !(MIN_TIMED_GRANT_SECS..=max_secs).contains(&duration_sec) {
-            return Err(match tier {
-                TimedGrantTier::Sandbox => crate::profile::msg(
-                    "沙箱内限时免审批时长须在 1 分钟至 7 天之间",
-                    "Sandbox timed auto-approve duration must be between 1 minute and 7 days",
-                    "サンドボックス内の期限付き自動承認は 1 分〜7 日の範囲で指定してください",
-                    "샌드박스 시간 제한 자동 승인 기간은 1분에서 7일 사이여야 합니다",
-                ),
-                TimedGrantTier::Full => crate::profile::msg(
-                    "完全放行时长须在 1 分钟至 24 小时之间",
-                    "Full auto-approve duration must be between 1 minute and 24 hours",
-                    "完全自動承認の期間は 1 分〜24 時間の範囲で指定してください",
-                    "전체 자동 승인 기간은 1분에서 24시간 사이여야 합니다",
-                ),
-            });
+        if !tier.valid_duration(duration_sec) {
+            return Err(crate::profile::msg(
+                "请输入有效的整数时长。小时为 1–24，沙箱内还可选 1–7 天。",
+                "Enter a whole duration of 1–24 hours, or 1–7 days for sandbox grants.",
+                "1～24 時間の整数で指定してください。サンドボックス内では 1～7 日も指定できます。",
+                "1~24시간을 정수로 입력하세요. 샌드박스에서는 1~7일도 지정할 수 있습니다.",
+            ));
         }
         let mut unique_ids = Vec::new();
         let mut seen = HashSet::new();
@@ -1311,26 +1377,44 @@ impl ExecRuntime {
         Ok(views)
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_timed_for_test(&self, token_id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .timed_grants
+            .get_mut(token_id)
+            .unwrap()
+            .expires_at = Instant::now();
+    }
+
     pub(crate) fn revoke_timed_grants(
         self: &Arc<Self>,
-        token_ids: Option<&[String]>,
+        target: TimedRevokeTarget<'_>,
         abort_running: bool,
         clear_sessions: bool,
         actor: ApprovalActor,
     ) -> RevokeTimedOutcome {
-        let now = Instant::now();
         let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
         let outcome = state.prune_locked(now);
 
-        let target_tokens: HashSet<String> = match token_ids {
-            Some(ids) if !ids.is_empty() => ids
-                .iter()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            _ => state.timed_grants.keys().cloned().collect(),
+        // Resolve instances under the same lock as removal and job/session cleanup.
+        // Each renewal issues a fresh grant_id, even when the tier stays the same.
+        let mut requested = match target {
+            TimedRevokeTarget::Selected(ids) => {
+                ids.iter().map(String::as_str).collect::<HashSet<_>>()
+            }
+            TimedRevokeTarget::All => HashSet::new(),
         };
+        let target_tokens: HashSet<String> = state
+            .timed_grants
+            .values()
+            .filter(|g| {
+                matches!(target, TimedRevokeTarget::All) || requested.remove(g.grant_id.as_str())
+            })
+            .map(|g| g.token_id.clone())
+            .collect();
 
         let mut removed = Vec::new();
         for tid in &target_tokens {
@@ -1417,6 +1501,7 @@ impl ExecRuntime {
         }
         RevokeTimedOutcome {
             revoked_grants: removed.len(),
+            skipped_grants: requested.len(),
             aborted_jobs,
             cleared_sessions,
         }
@@ -1747,7 +1832,7 @@ impl ExecRuntime {
         guard: std::sync::RwLockReadGuard<'_, ()>,
         client: &str,
     ) -> Result<(u16, ExecJobView), ExecSubmitError> {
-        if !super::sandbox::platform_exec_supported() || !self.is_enabled() {
+        if !self.is_enabled() {
             return Err(ExecSubmitError::Disabled);
         }
         if !principal.allows_exec() {
@@ -1930,6 +2015,7 @@ impl ExecRuntime {
                     state.approvals.insert(
                         approval_id,
                         PendingApproval {
+                            locally_notified: false,
                             view,
                             token_id: principal.token_id.clone(),
                             token_label: token_label.clone(),
@@ -2376,17 +2462,25 @@ impl ExecRuntime {
             let started = Instant::now();
             let job_temp = runtime.temp_root.join(&job_id);
             let memory_limit_mb = runtime.exec_memory_limit_mb();
-            let outcome = run_process(
-                &runtime.access,
-                &runtime.home,
-                &token_id,
-                &validated,
-                &workspace_dir,
-                &job_temp,
-                memory_limit_mb,
-                &cancel_flag,
-                Duration::from_secs(validated.timeout_sec),
-            );
+            let outcome = if !cancel_flag.load(Ordering::Acquire)
+                && let Some(probe) = runtime.refresh_backend()
+                && runtime.is_enabled()
+            {
+                run_process(
+                    &probe,
+                    &runtime.access,
+                    &runtime.home,
+                    &token_id,
+                    &validated,
+                    &workspace_dir,
+                    &job_temp,
+                    memory_limit_mb,
+                    &cancel_flag,
+                    Duration::from_secs(validated.timeout_sec),
+                )
+            } else {
+                Err("command execution disabled or sandbox unavailable".into())
+            };
             let _ = std::fs::remove_dir_all(&job_temp);
             let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
@@ -2532,6 +2626,7 @@ struct ProcessOutcome {
 }
 
 fn run_process(
+    probe: &sandbox::SandboxProbe,
     access: &AccessRuntime,
     muse_home: &Path,
     token_id: &str,
@@ -2617,6 +2712,7 @@ fn run_process(
         }
     };
     let (mut proc, display_cmd) = match spawn_exec(
+        probe,
         &ExecSpec {
             command,
             cwd: workspace_dir.to_path_buf(),
@@ -2895,6 +2991,24 @@ mod tests {
     use crate::profile::{ProfileKind, RuntimeProfile};
 
     #[test]
+    fn duration_boundaries_use_whole_units_and_tier_limits() {
+        for tier in [TimedGrantTier::Sandbox, TimedGrantTier::Full] {
+            for invalid in [0, 59, 61, 5400, 86401, 25 * 3600, 8 * 86400, u64::MAX] {
+                assert!(!tier.valid_duration(invalid));
+            }
+            for valid in [60, 900, 1800, 3600, 4 * 3600, 5 * 3600, 24 * 3600] {
+                assert!(tier.valid_duration(valid));
+            }
+            for days in [2, 7] {
+                assert_eq!(
+                    tier.valid_duration(days * 86400),
+                    tier == TimedGrantTier::Sandbox
+                );
+            }
+        }
+    }
+
+    #[test]
     fn expired_approval_sets_actor_and_audits_and_expired_session_is_marked() {
         let home = std::env::temp_dir().join(format!("muse-exec-exp-{}", token::generate()));
         std::fs::create_dir_all(&home).unwrap();
@@ -2947,6 +3061,7 @@ mod tests {
             st.approvals.insert(
                 "apr_exp".into(),
                 PendingApproval {
+                    locally_notified: false,
                     view: ApprovalView {
                         id: "apr_exp".into(),
                         job_id: "job_exp".into(),
@@ -3003,6 +3118,10 @@ mod tests {
             );
         }
 
+        assert!(
+            !exec.claim_local_prompt(),
+            "expired requests cannot wake the desktop"
+        );
         // Trigger prune via pending_approvals + active_sessions
         assert!(exec.pending_approvals().is_empty());
         let recent = exec.recent_executions();

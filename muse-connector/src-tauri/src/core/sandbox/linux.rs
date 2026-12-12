@@ -12,7 +12,6 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::unix_process::{
@@ -21,14 +20,12 @@ use super::unix_process::{
 };
 use super::{ExecSpec, SandboxBackend, collect_unix_sensitive_dirs};
 
-/// 缓存探测结果：若 `bwrap` 探针通过则记录路径，否则记录 Landlock ABI 版本（如有）。
+/// 单次探测结果：若 `bwrap` 探针通过则记录路径，否则记录 Landlock ABI 版本（如有）。
 #[derive(Clone, Debug)]
-struct LinuxProbe {
+pub(super) struct LinuxProbe {
     bwrap_path: Option<PathBuf>,
     landlock_abi: Option<u32>,
 }
-
-static LINUX_PROBE: OnceLock<LinuxProbe> = OnceLock::new();
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
@@ -37,19 +34,14 @@ enum LinuxBackendOverride {
     ForceLandlock,
 }
 
-fn probe() -> &'static LinuxProbe {
-    LINUX_PROBE.get_or_init(|| {
-        let bwrap_path = find_working_bwrap();
-        let landlock_abi = detect_landlock_abi();
-        LinuxProbe {
-            bwrap_path,
-            landlock_abi,
-        }
-    })
+pub(super) fn probe() -> LinuxProbe {
+    LinuxProbe {
+        bwrap_path: find_working_bwrap(),
+        landlock_abi: detect_landlock_abi(),
+    }
 }
 
-pub(crate) fn detect_backend() -> SandboxBackend {
-    let p = probe();
+pub(super) fn detect_backend(p: &LinuxProbe) -> SandboxBackend {
     if p.bwrap_path.is_some() {
         SandboxBackend::LinuxBubblewrap
     } else if p.landlock_abi.is_some() {
@@ -97,14 +89,14 @@ fn find_working_bwrap() -> Option<PathBuf> {
     status.success().then_some(bwrap)
 }
 
-pub(crate) fn spawn_exec(
+pub(super) fn spawn_exec(
+    p: &LinuxProbe,
     spec: &ExecSpec,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<(UnixProcess, String)> {
     if !spec.sandboxed {
         return spawn_unsandboxed_unix(spec, cancel);
     }
-    let p = probe();
     if let Some(bwrap) = &p.bwrap_path {
         return spawn_with_bwrap(bwrap, spec, cancel);
     }
@@ -582,7 +574,7 @@ mod tests {
 
     #[test]
     fn linux_detect_backend_reports_available_sandbox() {
-        let backend = detect_backend();
+        let backend = detect_backend(&probe());
         assert_ne!(
             backend,
             SandboxBackend::Unsupported,

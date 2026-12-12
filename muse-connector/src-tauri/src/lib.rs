@@ -295,20 +295,24 @@ async fn grant_timed_auto_approve_batch(
 }
 #[tauri::command]
 async fn revoke_timed_auto_approve(
-    token_id: String,
+    grant_id: String,
     abort_running: bool,
     state: tauri::State<'_, Services>,
 ) -> Result<bool, String> {
-    Ok(state.revoke_timed_auto_approve(&token_id, abort_running))
+    Ok(state.revoke_timed_auto_approve(&grant_id, abort_running))
 }
 #[tauri::command]
 async fn revoke_timed_auto_approve_batch(
-    token_ids: Option<Vec<String>>,
+    grant_ids: Vec<String>,
     abort_running: bool,
     clear_sessions: bool,
     state: tauri::State<'_, Services>,
 ) -> Result<core::exec_runtime::RevokeTimedOutcome, String> {
-    Ok(state.revoke_timed_auto_approve_batch(token_ids.as_deref(), abort_running, clear_sessions))
+    Ok(state.revoke_timed_auto_approve_batch(
+        core::exec_runtime::TimedRevokeTarget::Selected(&grant_ids),
+        abort_running,
+        clear_sessions,
+    ))
 }
 #[tauri::command]
 async fn revoke_all_timed_auto_approve(
@@ -2006,8 +2010,8 @@ pub fn run() {
                                 .and_then(|w| w.is_focused().ok())
                                 .unwrap_or(false);
                             match event {
-                                ApprovalEvent::Requested => {
-                                    if events.should_popup_local_desktop() {
+                                ApprovalEvent::Requested | ApprovalEvent::RemoteFallback => {
+                                    if events.claim_local_prompt(event) {
                                         if !visible {
                                             auto_shown.store(true, Ordering::Release);
                                         }

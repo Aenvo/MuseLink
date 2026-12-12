@@ -64,11 +64,11 @@ impl AgentLogKind {
 
 const MAX_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
 
-fn history_tail(file: std::fs::File) -> io::Result<Vec<u8>> {
+fn history_tail(file: std::fs::File) -> io::Result<(Vec<u8>, bool)> {
     history_tail_bounded(file, MAX_HISTORY_BYTES)
 }
 
-fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<Vec<u8>> {
+fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<(Vec<u8>, bool)> {
     const CHUNK: u64 = 16 * 1024;
     // Cap startup history reads so an existing or crafted log file containing
     // tens of megabytes without newlines cannot inflate startup memory.
@@ -98,6 +98,7 @@ fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<V
     }
     // A trailing newline closes the last record and does not add a record.
     let end = bytes.len() - usize::from(bytes.last() == Some(&b'\n'));
+    let mut truncated = position > 0;
     if let Some((start, _)) = bytes[..end]
         .iter()
         .enumerate()
@@ -106,8 +107,9 @@ fn history_tail_bounded(mut file: std::fs::File, max_bytes: u64) -> io::Result<V
         .nth(LOG_CACHE_LIMIT - 1)
     {
         bytes.drain(..=start);
+        truncated = true;
     }
-    Ok(bytes)
+    Ok((bytes, truncated))
 }
 
 /// Truncates an over-long log field in a single UTF-8 pass, keeping a visible
@@ -162,12 +164,14 @@ pub struct LogBatch {
     pub entries: Vec<LogRecord>,
     pub last_seq: u64,
     pub gap: bool,
+    pub truncated: bool,
     pub error: Option<String>,
 }
 #[derive(Default)]
 struct Buffer {
     seq: u64,
     cleared_seq: u64,
+    truncated: bool,
     entries: VecDeque<LogRecord>,
     error: Option<String>,
 }
@@ -197,37 +201,37 @@ impl Audit {
         let (tx, rx) = broadcast::channel(LOG_CACHE_LIMIT);
         let (events, _) = broadcast::channel(LOG_CACHE_LIMIT);
         let mut buffer = Buffer::default();
-        if let Ok(file) = std::fs::File::open(&path) {
-            match history_tail(file) {
-                Ok(bytes) => {
-                    // Cursors are local to this run and only cover retained history.
-                    for line in io::Cursor::new(bytes).lines() {
-                        let Ok(text) = line else {
-                            buffer.error = Some(crate::profile::msg(
-                                "读取历史日志失败",
-                                "Failed to read the log history",
-                                "ログ履歴の読み取りに失敗しました",
-                                "로그 기록을 읽지 못했습니다",
-                            ));
-                            break;
-                        };
-                        buffer.seq += 1;
-                        buffer.entries.push_back(LogRecord {
-                            seq: buffer.seq,
-                            kind: kind.into(),
-                            text,
-                            persisted: true,
-                        });
-                    }
+        let history_error = || {
+            crate::profile::msg(
+                "读取历史日志失败",
+                "Failed to read the log history",
+                "ログ履歴の読み取りに失敗しました",
+                "로그 기록을 읽지 못했습니다",
+            )
+        };
+        match std::fs::File::open(&path).and_then(history_tail) {
+            Ok((bytes, truncated)) => {
+                buffer.truncated = truncated;
+                // Cursors are local to this run and only cover retained history.
+                for line in io::Cursor::new(bytes).lines() {
+                    let Ok(text) = line else {
+                        buffer.error = Some(history_error());
+                        buffer.truncated = true;
+                        break;
+                    };
+                    buffer.seq += 1;
+                    buffer.entries.push_back(LogRecord {
+                        seq: buffer.seq,
+                        kind: kind.into(),
+                        text,
+                        persisted: true,
+                    });
                 }
-                Err(_) => {
-                    buffer.error = Some(crate::profile::msg(
-                        "读取历史日志失败",
-                        "Failed to read the log history",
-                        "ログ履歴の読み取りに失敗しました",
-                        "로그 기록을 읽지 못했습니다",
-                    ))
-                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                buffer.error = Some(history_error());
+                buffer.truncated = true;
             }
         }
         (
@@ -333,6 +337,7 @@ impl Audit {
         state.entries.push_back(record.clone());
         if state.entries.len() > LOG_CACHE_LIMIT {
             state.entries.pop_front();
+            state.truncated = true;
         }
         let _ = self.tx.send(line);
         let _ = self.events.send(record);
@@ -411,12 +416,14 @@ impl Audit {
             .filter(|r| gap || after.is_none_or(|s| r.seq > s))
             .cloned()
             .collect();
-        if entries.len() > limit.min(LOG_CACHE_LIMIT) {
+        let limited = entries.len() > limit.min(LOG_CACHE_LIMIT);
+        if limited {
             entries.drain(..entries.len() - limit.min(LOG_CACHE_LIMIT));
         }
         LogBatch {
             entries,
             last_seq: state.seq,
+            truncated: state.truncated || limited,
             gap,
             error: state.error.clone(),
         }
@@ -452,6 +459,7 @@ impl Audit {
             }
         }
         state.entries.clear();
+        state.truncated = false;
         state.error = None;
         state.seq += 1;
         state.cleared_seq = state.seq;
@@ -1076,11 +1084,17 @@ mod tests {
                 lines[900..]
             );
             assert_eq!(batch.last_seq, 1000);
+            assert!(batch.truncated);
             log.runtime_entry("info", "next record");
             let next = log.recent(Some(batch.last_seq), 1000);
             assert!(!next.gap);
             assert_eq!(next.entries.len(), 1);
             assert_eq!(next.last_seq, 1001);
+            let export = log.recent(None, 1000);
+            assert!(export.truncated);
+            assert_eq!(export.entries.len(), 1000);
+            assert_eq!(export.entries.first().unwrap().seq, 2);
+            assert_eq!(export.entries.last().unwrap().seq, 1001);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1187,6 +1201,7 @@ mod tests {
         let after_clear = log.recent(Some(before.last_seq), 100);
         assert!(after_clear.gap);
         assert!(after_clear.entries.is_empty());
+        assert!(!after_clear.truncated);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1325,7 +1340,8 @@ mod tests {
         std::fs::write(&path, payload).unwrap();
 
         let file = std::fs::File::open(&path).unwrap();
-        let bytes = history_tail_bounded(file, 64 * 1024).unwrap();
+        let (bytes, truncated) = history_tail_bounded(file, 64 * 1024).unwrap();
+        assert!(truncated);
         let text = String::from_utf8(bytes).unwrap();
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(lines.len(), 1);

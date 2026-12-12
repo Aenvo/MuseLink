@@ -94,7 +94,7 @@ function defaultScopesFromPolicy(snapshot: Snapshot): AgentTokenScopes {
     search: !!policy && policy.search !== "off",
     read: !!policy && policy.read !== "off",
     write: !!policy && policy.write !== "off",
-    exec: !!snapshot.exec_supported && !!snapshot.desktop.exec_enabled,
+    exec: snapshot.exec_enabled,
   };
 }
 
@@ -189,7 +189,7 @@ export default function AgentConnection({
   const busy = !!bridge.busy;
   const canCreate = hasPermission && tokens.length < 32;
   const execSupported = !!snapshot.exec_supported;
-  const execEnabled = !!snapshot.desktop.exec_enabled;
+  const execEnabled = snapshot.exec_enabled;
   const openFolderTip = isMacOS() ? t("点击在访达中打开") : t("点击在文件管理器中打开");
 
   const clearInstructionCopiedFeedback = () => {
@@ -481,7 +481,8 @@ export default function AgentConnection({
       search: globalAllows.search ? editor.scopes.search : false,
       read: globalAllows.read ? editor.scopes.read : false,
       write: globalAllows.write ? editor.scopes.write : false,
-      exec: globalAllows.exec ? editor.scopes.exec : false,
+      exec: globalAllows.exec ? editor.scopes.exec
+        : snapshot.sandbox_backend === "unsupported" && !!editor.token?.scopes.exec,
     };
     if (
       !effectiveSubmittedScopes.search &&

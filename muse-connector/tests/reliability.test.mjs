@@ -1,0 +1,342 @@
+// Run with pnpm -C muse-connector test:reliability. Uses installed Chrome or CHROME_PATH.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test, before, after } from "node:test";
+import { build } from "vite";
+import { chromium } from "playwright-core";
+
+let browser;
+const assets = new Map();
+const tokens = ["A", "B", "C"].map(id => ({
+  id, note: id, display_name: id, enabled: true, effective_exec: true, token_hint: "test-" + id,
+}));
+const grant = id => ({ token_id: id, token_label: id, grant_id: "grant-" + id, tier: "sandbox",
+  expires_at_ms: Date.now() + 600000, running_jobs: 0, active_sessions: 0 });
+const log = (seq, id = "A", code = 403, path = "needle") => ({ kind: "audit", seq, persisted: true,
+  text: JSON.stringify({ ts: new Date().toISOString(), endpoint: "/agent/v1/read", path, code,
+    token_id: id, token_name: "A" }) });
+
+before(async () => {
+  const { output } = await build({
+    logLevel: "error", build: { write: false, rollupOptions: { input: "tests/reliability.jsx" } },
+  });
+  for (const asset of output) {
+    assets.set("/" + asset.fileName, asset.type === "chunk" ? asset.code : asset.source);
+  }
+  const entry = output.find(a => a.isEntry).fileName;
+  const css = output.find(a => a.fileName.endsWith(".css")).fileName;
+  assets.set("/", '<link rel="stylesheet" href="/' + css + '"><div id="root"></div><script type="module" src="/' + entry + '"></script>');
+  for (const file of ["index.html", "app.js", "app.css"]) {
+    assets.set("/approval/" + file, await readFile("src-tauri/src/core/remote_approval_assets/" + file));
+  }
+  browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" });
+});
+after(async () => browser?.close());
+
+async function setup(t, remote = false, patch = {}) {
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 720, height: 680 } });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(10000);
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.route("**/*", route => {
+    const path = new URL(route.request().url()).pathname;
+    const body = assets.get(path);
+    if (!body) return route.abort();
+    const contentType = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : "text/html";
+    return route.fulfill({ contentType: contentType + "; charset=utf-8", body });
+  });
+  const state = { authenticated: true, csrf_token: "fake", seq: 10, exec_enabled: true,
+    timed_grants: [], tokens, ...patch };
+  if (remote) {
+    await page.addInitScript(initial => {
+      window.calls = [];
+      window.fetch = async (path, options) => {
+        if (path.includes("/poll?")) return new Promise(resolve => {
+          window.poll = next => {
+            delete window.poll;
+            resolve(Response.json(next));
+          };
+        });
+        if (options?.method === "POST") {
+          calls.push({ command: path, args: JSON.parse(options.body) });
+          return Response.json({ outcome: { revoked_grants: 1, skipped_grants: 0, aborted_jobs: 0, cleared_sessions: 0 } });
+        }
+        return Response.json(initial);
+      };
+    }, state);
+  }
+  await page.goto(remote ? "http://qa.invalid/approval/index.html" : "http://qa.invalid/");
+  const update = async patch => {
+    Object.assign(state, patch);
+    if (remote) {
+      await page.waitForFunction(() => !!window.poll);
+      await page.evaluate(data => window.poll(data), state);
+      await page.waitForFunction(() => !!window.poll);
+    } else {
+      await page.evaluate(data => window.renderQA(data), patch);
+    }
+  };
+  if (!remote) await update(state);
+  return { page, update, calls: () => page.evaluate(() => window.calls) };
+}
+
+for (const remote of [false, true]) {
+  const surface = remote ? "remote" : "desktop";
+  test(surface + " keeps empty selection through polls and token changes", async t => {
+    const { page, update } = await setup(t, remote);
+    const toggle = page.locator(remote ? "#timed-switch" : "#auto-exec-switch");
+    await toggle.click();
+    const selected = page.locator(remote ? '[name="tm-token-choice"]:checked' : '[name="timed-grant-token"]:checked');
+    const ack = page.locator(remote ? "#tm-ack-checkbox" : '[role="dialog"] input[type=checkbox]:not([name])');
+    await ack.check();
+    await selected.click();
+    for (const next of [tokens, tokens, tokens.slice(1, 2)]) {
+      await update({ tokens: next });
+      assert.equal(await selected.count(), 0);
+      assert.equal(await ack.isChecked(), false);
+    }
+    await update({ tokens });
+    const choices = page.locator(remote ? '[name="tm-token-choice"]' : '[name="timed-grant-token"]');
+    for (const next of [[{ ...tokens[0], enabled: false }, ...tokens.slice(1)], tokens.slice(1)]) {
+      await choices.first().click();
+      await ack.check();
+      await update({ tokens: next });
+      assert.equal(await selected.count(), 0);
+      assert.equal(await ack.isChecked(), false);
+      await update({ tokens });
+    }
+    assert.equal(await selected.count(), 0);
+  });
+
+  test(surface + " rejects invalid durations and resets long confirmations", async t => {
+    const { page } = await setup(t, remote);
+    await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+    const button = (id, name) => remote ? page.locator(id) : page.getByRole("button", { name, exact: true });
+    const ack = page.locator(remote ? "#tm-ack-checkbox" : '[role="dialog"] input[type=checkbox]:not([name])');
+    const confirm = remote ? page.locator("#tm-confirm-btn") : page.getByRole("dialog").getByRole("button", { name: /^确认/ });
+    const long = page.locator(remote ? "#tm-long-confirm-input" : '[aria-labelledby="long-duration-label"]');
+    for (const days of [false, true]) {
+      await button(days ? "#tm-tier-sandbox" : "#tm-tier-full", days ? "沙箱内免审批" : "完全放行").click();
+      await button(days ? "#tm-custom-days-btn" : "#tm-custom-btn", days ? "自定义天数" : "自定义小时").click();
+      const input = page.getByRole("spinbutton", { name: /小时|天/ });
+      for (const raw of ["", "0", "-1", "1.5", days ? "8" : "25"]) {
+        await input.fill(raw);
+        assert.equal(await input.inputValue(), raw);
+        assert.equal(await input.getAttribute("aria-invalid"), "true");
+        await ack.check();
+        assert(await confirm.isDisabled());
+      }
+      for (const raw of days ? ["1", "2", "7"] : ["4", "5", "24"]) {
+        await input.fill(raw);
+        assert.equal(await input.getAttribute("aria-invalid"), "false");
+        assert.equal(await ack.isChecked(), false);
+        const required = Number(raw) > (days ? 1 : 4);
+        assert.equal(await long.isVisible(), required);
+        if (required) {
+          assert.equal(await long.inputValue(), "");
+          await long.fill(raw);
+        }
+        await ack.check();
+      }
+      await page.locator(remote ? '[name="tm-token-choice"]' : '[name="timed-grant-token"]').nth(1).click();
+      assert.equal(await long.inputValue(), "");
+      assert.equal(await ack.isChecked(), false);
+    }
+  });
+
+  test(surface + " submits only confirmed valid inputs after refresh", async t => {
+    const { page, update, calls } = await setup(t, remote);
+    await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+    const ack = page.locator(remote ? "#tm-ack-checkbox" : '[role="dialog"] input[type=checkbox]:not([name])');
+    const confirm = remote ? page.locator("#tm-confirm-btn") : page.getByRole("dialog").getByRole("button", { name: /^确认/ });
+    await ack.check();
+    await (remote ? page.locator("#tm-custom-btn") : page.getByText("自定义小时", { exact: true })).click();
+    assert.equal(await ack.isChecked(), false);
+    await page.getByRole("spinbutton", { name: /小时/ }).fill("1");
+    await ack.check();
+    await update({ tokens });
+    assert(await ack.isChecked());
+    await confirm.click();
+    const [{ args }] = await calls();
+    assert.deepEqual(remote ? args.token_ids : args.tokenIds, ["A"]);
+    assert.equal(remote ? args.duration_sec : args.durationSec, 3600);
+  });
+
+  test(surface + " sends grant IDs for both single revoke and select all", async t => {
+    const timed_grants = [grant("A"), grant("B")];
+    const { page, calls } = await setup(t, remote, { timed_grants });
+    const item = remote ? page.locator("#timed-list .btn-ghost").first()
+      : page.getByRole("button", { name: "收回授权", exact: true }).first();
+    await item.click();
+    const first = (await calls())[0].args;
+    assert.deepEqual(remote ? first.grant_ids : first.grantIds, ["grant-A"]);
+    await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+    await (remote ? page.locator("#rm-confirm-btn") : page.getByRole("button", { name: "收回 2 项授权" })).click();
+    const second = (await calls())[1].args;
+    assert.deepEqual(remote ? second.grant_ids : second.grantIds, ["grant-A", "grant-B"]);
+  });
+
+  test(surface + " selection tracks grants across concurrent additions and renewals", async t => {
+    const { page, update, calls } = await setup(t, remote, { timed_grants: [grant("A")] });
+    await page.setViewportSize({ width: 480, height: 400 });
+    await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+    const choices = page.locator(remote ? "#rm-grant-list input" : '[role="dialog"] input[type=checkbox]');
+    await choices.first().waitFor();
+    await update({ timed_grants: [grant("A"), grant("B")] });
+    assert.equal(await choices.nth(1).isChecked(), false);
+    await update({ timed_grants: [{ ...grant("A"), grant_id: "renewed" }] });
+    assert.equal(await choices.first().isChecked(), false);
+    await choices.first().click();
+    await (remote ? page.locator("#rm-confirm-btn") : page.getByRole("button", { name: "收回 1 项授权" })).click();
+    const [{ args }] = await calls();
+    assert.deepEqual(remote ? args.grant_ids : args.grantIds, ["renewed"]);
+  });
+}
+
+test("last folder, failed save, and replacement preserve the visible saved scope", async t => {
+  const { page, calls, update } = await setup(t);
+  const remove = name => page.getByRole("button", { name: "移除目录 " + name }).click();
+  await update({ fail: true });
+  await remove("two");
+  await page.getByText("save failed").waitFor();
+  assert.match(await page.getByRole("status").first().innerText(), /one.*two/);
+  await update({ fail: false });
+  await remove("two");
+  assert.deepEqual((await calls()).at(-1).args.policy.roots, { one: "/qa/one" });
+  await remove("one");
+  await page.getByText(/最后一个文件夹仍在共享/).waitFor();
+  assert.equal((await calls()).length, 2);
+  await page.locator("#add-directory").click(); // cancelled
+  await page.getByText("/qa/one", { exact: true }).waitFor();
+  await update({ path: "/qa/replacement" });
+  await page.locator("#add-directory").click();
+  await remove("one");
+  assert.deepEqual((await calls()).at(-1).args.policy.roots, { replacement: "/qa/replacement" });
+});
+
+test("empty folder draft, cancelled picker and last disk do not narrow the displayed effective scope", async t => {
+  const full = { mode: "full", roots: {}, disks: ["drive-c", "drive-d"],
+    search: "all_local", read: "all_local", write: "all_local" };
+  const { page, calls, update } = await setup(t, false, { file_access: full });
+  await page.locator('input[value="folders"]').click();
+  await page.locator("#add-directory").click();
+  await page.getByText(/当前仍生效的范围.*C:.*D:/).waitFor();
+  await page.getByText("恢复已保存设置").click();
+  assert(await page.locator('input[value="full"]').isChecked());
+  const disks = page.getByRole("button", { name: "选择磁盘" });
+  const uncheck = async name => {
+    await disks.click();
+    await page.getByRole("menuitemcheckbox", { name }).click();
+    await page.keyboard.press("Escape");
+  };
+  await uncheck("D:");
+  assert.deepEqual((await calls()).at(-1).args.policy.disks, ["drive-c"]);
+  await uncheck("C:");
+  await page.getByText(/未更改磁盘授权/).waitFor();
+  assert.equal((await calls()).length, 2);
+  assert.equal(await disks.innerText(), "C:");
+  await update({ fail: true, path: "/qa/project" });
+  await page.locator('input[value="folders"]').click();
+  await page.locator("#add-directory").click();
+  await page.getByText(/当前仍生效的范围.*C:/).waitFor();
+  await page.getByText("恢复已保存设置").click();
+  assert.equal(await disks.innerText(), "C:");
+});
+
+test("failed sandbox probe disables effective controls and offers a recovery path", async t => {
+  const { page, update } = await setup(t, false, {
+    exec_enabled: false, exec_available: false, sandbox_backend: "unsupported",
+  });
+  assert.equal(await page.locator("#exec-enabled-switch").getAttribute("aria-checked"), "false");
+  await page.getByText(/Seatbelt/).waitFor();
+  assert.equal(await page.locator("#auto-exec-switch").count(), 0);
+  await update({ platform: "linux" });
+  await page.getByText(/bubblewrap/).waitFor();
+  await update({ sandbox_backend: "linux_landlock", exec_enabled: true, exec_available: true });
+  assert(await page.locator("#auto-exec-switch").isEnabled());
+});
+
+async function choose(page, id, name) {
+  await page.locator(id).click();
+  await page.getByRole("option", { name, exact: true }).click();
+}
+
+test("export retries partial and total failures without reusing successful or late results", async t => {
+  const { page, update, calls } = await setup(t, false, { view: "export", open: false });
+  const show = async (audit, runtime = []) => {
+    await update({ open: false });
+    await page.evaluate(data => { window.batches = data; }, { audit, runtime });
+    await update({ open: true });
+  };
+  const submit = page.getByRole("button", { name: /^导出 \(/ });
+  await show("reject", "reject");
+  await page.getByText(/当前范围的日志读取不完整/).waitFor();
+  assert(await submit.isDisabled());
+  await show([log(1)]);
+  await page.getByText(/匹配完成 · 共 1 条/).waitFor();
+  assert(await submit.isEnabled());
+  await show("reject", { error: "bad batch", entries: [log(2)] });
+  await page.getByText(/bad batch/).waitFor();
+  assert(await submit.isDisabled());
+  await page.evaluate(() => { window.batches.runtime = []; });
+  await page.getByRole("button", { name: "重试" }).click();
+  await page.getByText(/当前范围的日志读取不完整/).waitFor();
+  assert(await submit.isDisabled());
+  await show([log(3)], "reject");
+  assert(await submit.isDisabled());
+  await choose(page, "#export-scope", "访问日志");
+  await submit.click();
+  assert.equal((await calls()).length, 1);
+  await update({ open: false });
+  await page.evaluate(() => {
+    window.batches = { audit: new Promise(resolve => { window.late = resolve; }), runtime: [] };
+  });
+  await update({ open: true });
+  await page.getByText("正在匹配日志…").waitFor();
+  await show([]);
+  await page.evaluate(old => window.late([old]), log(9));
+  await page.getByText(/暂无符合条件的日志/).waitFor();
+  assert(await submit.isDisabled());
+  await show(Array.from({ length: 1001 }, (_, i) => log(i + 1)));
+  await page.getByText(/缓存不完整/).waitFor();
+  await page.getByText(/共 1000 条日志/).waitFor();
+  await show({ entries: [log(1)], truncated: true, error: null });
+  await page.getByText(/访问日志.*缓存不完整/).waitFor();
+  await show([]);
+  await page.getByText(/暂无符合条件的日志/).waitFor();
+  assert.equal(await page.getByText(/缓存不完整/).count(), 0);
+});
+
+test("missing Muse requires explicit reselection and legacy names cannot match IDs", async t => {
+  const { page, update } = await setup(t, false, { view: "export", open: false, tokens: [] });
+  await page.evaluate(logs => { window.batches.audit = logs; }, [log(1), log(2, "B"), log(3, null)]);
+  await update({ open: true, filter: "id:gone" });
+  await page.getByText(/所选 Muse 已不在列表中/).waitFor();
+  assert(await page.getByRole("button", { name: "导出 (0)" }).isDisabled());
+  await choose(page, "#export-token", "A");
+  await page.getByText(/共 1 条日志/).waitFor();
+  await choose(page, "#export-token", "A · B");
+  await page.getByText(/共 1 条日志/).waitFor();
+});
+
+test("paused counts use the current Muse, result, time and query filters", async t => {
+  const { page } = await setup(t, false, { view: "logs" });
+  await page.getByText(/访问日志和运行日志各取最近 1,000 条/).waitFor();
+  await choose(page, "#log-token", "A");
+  await choose(page, "#log-result", "错误与警告");
+  await choose(page, "#log-time", "今天");
+  await page.locator("#log-query").fill("needle");
+  await page.getByRole("button", { name: "暂停同步" }).click();
+  const old = log(6);
+  old.text = JSON.stringify({ ...JSON.parse(old.text), ts: "2000-01-01T00:00:00Z" });
+  await page.evaluate(rows => rows.forEach(window.emitLog), [
+    log(1), log(2, "B"), log(3, null), log(4, "A", 200), log(5, "A", 403, "other"), old,
+  ]);
+  await page.getByRole("button", { name: "继续同步 (1)" }).waitFor();
+  await page.getByRole("button", { name: "继续同步 (1)" }).click();
+  assert.equal(await page.locator(".log-row").count(), 1);
+});

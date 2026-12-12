@@ -6,6 +6,17 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Fixes
+- **Timed grant selection** stays empty after clearing, even if a Muse disappears or is disabled during a refresh.
+- **Custom durations** reject blank, fractional and out-of-range values. Changing the Muse, tier or duration resets confirmation.
+- **Selective revocation** now reports how many selected grants were revoked or skipped.
+  - The server checks each grant ID. New, renewed, replaced and reissued grants, jobs and sessions are protected from stale selections.
+- **File access** shows which scope remains active when a last item is removed, a switch is incomplete or a save fails.
+- **Command execution** pauses when the sandbox check fails and shows recovery instructions while preserving your preference.
+- **Remote preferred** alerts the desktop once for outstanding requests six seconds after the last remote client disconnects.
+- **Log exports** support retries and preserve the selected Muse filter. Paused counts follow the same filters.
+  - Each opening reloads up to 1,000 access records and 1,000 runtime records. If one read fails, only a successfully loaded category can be exported separately.
+
 ## [v0.6.3] - 2026-12-10
 
 ### Added

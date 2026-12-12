@@ -163,6 +163,7 @@ export interface TimedGrantView {
 }
 export interface RevokeTimedOutcome {
   revoked_grants: number;
+  skipped_grants: number;
   aborted_jobs: number;
   cleared_sessions: number;
 }
@@ -266,7 +267,7 @@ export interface LegacyState {
 }
 export interface ActivityStats { total: number; authed: number; auth_failures: number; completed: number; errors: number; read_bytes: number; written_bytes: number; last_request: string | null; trend: Array<{ minute: number; requests: number; errors: number }> }
 export interface LogRecord { seq: number; kind: "audit" | "runtime"; text: string; persisted: boolean }
-export interface LogBatch { entries: LogRecord[]; last_seq: number; gap: boolean; error: string | null }
+export interface LogBatch { entries: LogRecord[]; last_seq: number; gap: boolean; truncated: boolean; error: string | null }
 
 export function useBridge() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);

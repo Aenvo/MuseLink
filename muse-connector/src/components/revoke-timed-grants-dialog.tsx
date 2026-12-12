@@ -30,6 +30,12 @@ export function formatTimedRemaining(msLeft: number, t: ReturnType<typeof useLan
   return `${pad(h)}:${pad(m)}:${pad(s)}`;
 }
 
+export function reportRevocation(result: RevokeTimedOutcome, t: ReturnType<typeof useLanguage>["t"]) {
+  const notify = result.skipped_grants ? toast.warning : toast.success;
+  notify(t("已收回 {0} 项，跳过已变更或失效的 {1} 项。中止 {2} 个命令，清除 {3} 个会话。",
+    result.revoked_grants, result.skipped_grants, result.aborted_jobs, result.cleared_sessions));
+}
+
 export default function RevokeTimedGrantsDialog({
   open,
   onOpenChange,
@@ -60,12 +66,12 @@ export default function RevokeTimedGrantsDialog({
     if (!open) return;
     setAbortRunning(true);
     setClearSessions(false);
-    const valid = new Set(grants.map((g) => g.token_id));
-    if (preselectedIds && preselectedIds.length > 0) {
+    const valid = new Set(grants.map((g) => g.grant_id));
+    if (preselectedIds) {
       const next = preselectedIds.filter((id) => valid.has(id));
-      setSelectedIds(next.length > 0 ? next : grants.map((g) => g.token_id));
+      setSelectedIds(next);
     } else {
-      setSelectedIds(grants.map((g) => g.token_id));
+      setSelectedIds(grants.map((g) => g.grant_id));
     }
   }, [open, preselectedIds]);
 
@@ -75,12 +81,12 @@ export default function RevokeTimedGrantsDialog({
       onOpenChange(false);
       return;
     }
-    const valid = new Set(grants.map((g) => g.token_id));
-    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
+    const valid = new Set(grants.map((g) => g.grant_id));
+    setSelectedIds(prev => prev.every(id => valid.has(id)) ? prev : prev.filter(id => valid.has(id)));
   }, [open, grants, onOpenChange]);
 
   const selectedGrants = useMemo(
-    () => grants.filter((g) => selectedIds.includes(g.token_id)),
+    () => grants.filter((g) => selectedIds.includes(g.grant_id)),
     [grants, selectedIds],
   );
   const isMultiMode = grants.length > 1;
@@ -98,7 +104,7 @@ export default function RevokeTimedGrantsDialog({
   );
   const willAbort = abortRunning && selectedRunningJobs > 0;
 
-  const toggleToken = (id: string) => {
+  const toggleGrant = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
@@ -110,17 +116,13 @@ export default function RevokeTimedGrantsDialog({
         t("正在收回限时免审批"),
         "revoke_timed_auto_approve_batch",
         {
-          tokenIds: allSelected ? null : selectedGrants.map((g) => g.token_id),
+          grantIds: selectedGrants.map((g) => g.grant_id),
           abortRunning: willAbort,
           clearSessions: selectedSessions > 0 && clearSessions,
         },
       );
       if (res.ok) {
-        toast.success(
-          res.data.aborted_jobs > 0
-            ? t("已收回限时免审批并中止 {0} 个运行中命令", res.data.aborted_jobs)
-            : t("已收回限时免审批"),
-        );
+        reportRevocation(res.data, t);
         onOpenChange(false);
       }
     } finally {
@@ -151,7 +153,7 @@ export default function RevokeTimedGrantsDialog({
                 <div className="flex items-center gap-2.5 text-xs">
                   <button
                     type="button"
-                    onClick={() => setSelectedIds(allSelected ? [] : grants.map((g) => g.token_id))}
+                    onClick={() => setSelectedIds(allSelected ? [] : grants.map((g) => g.grant_id))}
                     className="cursor-pointer font-medium text-foreground underline underline-offset-2 hover:opacity-80"
                   >
                     {allSelected ? t("取消全选") : t("全选")}
@@ -159,7 +161,7 @@ export default function RevokeTimedGrantsDialog({
                   {hasMixedRunning ? (
                     <button
                       type="button"
-                      onClick={() => setSelectedIds(runningGrants.map((g) => g.token_id))}
+                      onClick={() => setSelectedIds(runningGrants.map((g) => g.grant_id))}
                       className="cursor-pointer font-medium text-status-warning underline underline-offset-2 hover:opacity-80"
                     >
                       {t("仅选运行中")}
@@ -180,7 +182,7 @@ export default function RevokeTimedGrantsDialog({
               >
                 <div className="flex flex-col gap-1.5">
                   {grants.map((grant) => {
-                    const checked = selectedIds.includes(grant.token_id);
+                    const checked = selectedIds.includes(grant.grant_id);
                     return (
                       <label
                         key={grant.grant_id}
@@ -191,7 +193,7 @@ export default function RevokeTimedGrantsDialog({
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={() => toggleToken(grant.token_id)}
+                          onChange={() => toggleGrant(grant.grant_id)}
                           className={`mt-0.5 size-4 shrink-0 cursor-pointer rounded ${
                             grant.tier === "full" ? "accent-checkbox-danger" : "accent-checkbox-info"
                           }`}

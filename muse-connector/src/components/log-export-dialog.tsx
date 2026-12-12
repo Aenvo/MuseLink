@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { CheckCircle2, Download, FileSpreadsheet, FileText, Loader2, Search, X } from "lucide-react";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Switch } from "@/components/ui/switch";
 import type { AgentTokenView, BridgeModel, LogBatch, LogRecord } from "@/lib/use-bridge";
 
+export const logLimit = 1000;
 export type LogKind = "audit" | "runtime";
 export type LogScope = "all" | "files" | "exec" | "approvals" | "audit" | "runtime";
 export type ExportScope = LogScope;
@@ -67,7 +68,11 @@ export function buildLogTokenOptions(
       byKey.set(`name:${tname}`, tname);
     }
   }
-  return Array.from(byKey.entries()).map(([value, label]) => ({ value, label }));
+  const counts = new Map<string, number>();
+  for (const label of byKey.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return Array.from(byKey.entries()).map(([value, label]) => ({
+    value, label: counts.get(label)! > 1 && value.startsWith("id:") ? label + " · " + value.slice(3) : label,
+  }));
 }
 
 export function isSteadyHealthProbe(entry: ParsedLog): boolean {
@@ -172,7 +177,7 @@ export function timeWindowStartMs(windowKey: string, nowMs: number): number | nu
 }
 
 export function matchesTokenFilter(entry: ParsedLog, tokenFilter: string): boolean {
-  if (!tokenFilter || tokenFilter === "all") return true;
+  if (tokenFilter === "all") return true;
   const obj = entry.object;
   if (!obj) return false;
   if (tokenFilter.startsWith("id:")) {
@@ -181,9 +186,10 @@ export function matchesTokenFilter(entry: ParsedLog, tokenFilter: string): boole
   }
   if (tokenFilter.startsWith("name:")) {
     const targetName = tokenFilter.slice(5);
-    return typeof obj.token_name === "string" && obj.token_name.trim() === targetName;
+    return !(typeof obj.token_id === "string" && obj.token_id.trim())
+      && typeof obj.token_name === "string" && obj.token_name.trim() === targetName;
   }
-  return true;
+  return false;
 }
 
 export function filterLogRows(
@@ -270,16 +276,7 @@ function defaultExportFileName(scope: ExportScope, format: ExportFormat, tokenLa
   return `muselink-logs-${scope}${musePart}-${stamp}.${format}`;
 }
 
-export default function LogExportDialog({
-  open,
-  onOpenChange,
-  bridge,
-  initialScope,
-  initialResult,
-  initialWindow,
-  initialQuery,
-  initialTokenFilter,
-}: {
+type ExportProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   bridge: BridgeModel;
@@ -288,10 +285,30 @@ export default function LogExportDialog({
   initialWindow?: string;
   initialQuery?: string;
   initialTokenFilter?: string;
-}) {
+};
+
+export default function LogExportDialog(props: ExportProps) {
+  // Each opening owns its requests, filters, and preview. Closing discards them together.
+  return props.open ? <ExportSession {...props} /> : null;
+}
+
+function ExportSession({
+  open,
+  onOpenChange,
+  bridge,
+  initialScope,
+  initialResult,
+  initialWindow,
+  initialQuery,
+  initialTokenFilter,
+}: ExportProps) {
   const { t, diagnostic } = useLanguage();
   const [records, setRecords] = useState<Record<LogKind, ParsedLog[]>>({ audit: [], runtime: [] });
-  const [loading, setLoading] = useState(false);
+  const [truncated, setTruncated] = useState<LogKind[]>([]);
+  const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState<Partial<Record<LogKind, string>>>({});
+  const [exportError, setExportError] = useState<string | null>(null);
   const [openedAtMs, setOpenedAtMs] = useState(() => Date.now());
   const [exportScope, setExportScope] = useState<ExportScope>(initialScope ?? "all");
   const [exportResult, setExportResult] = useState(initialResult ?? "all");
@@ -303,25 +320,6 @@ export default function LogExportDialog({
   const [redactPrivate, setRedactPrivate] = useState(true);
   const [exporting, setExporting] = useState(false);
 
-  const helpersRef = useRef({ setError: bridge.setError, diagnostic, t });
-  helpersRef.current = { setError: bridge.setError, diagnostic, t };
-  const initialRef = useRef({ initialScope, initialResult, initialWindow, initialQuery, initialTokenFilter });
-  initialRef.current = { initialScope, initialResult, initialWindow, initialQuery, initialTokenFilter };
-
-  useEffect(() => {
-    if (!open) return;
-    const init = initialRef.current;
-    if (init.initialScope !== undefined) setExportScope(init.initialScope);
-    if (init.initialResult !== undefined) setExportResult(init.initialResult);
-    if (init.initialWindow !== undefined) setExportWindow(init.initialWindow);
-    if (init.initialQuery !== undefined) {
-      setExportQuery(init.initialQuery);
-      setSettledQuery(init.initialQuery);
-    }
-    if (init.initialTokenFilter !== undefined) setExportTokenFilter(init.initialTokenFilter);
-    setOpenedAtMs(Date.now());
-  }, [open]);
-
   useEffect(() => {
     if (!open) return;
     if (exportQuery === settledQuery) return;
@@ -330,50 +328,69 @@ export default function LogExportDialog({
   }, [open, exportQuery, settledQuery]);
 
   useEffect(() => {
-    if (!open || !isTauri()) return;
     let disposed = false;
-    setLoading(true);
-    void Promise.all([
-      invoke<LogBatch>("get_logs", { kind: "audit", after: null }),
-      invoke<LogBatch>("get_logs", { kind: "runtime", after: null }),
-    ]).then(([audit, runtime]) => {
+    const read = async (kind: LogKind) => {
+      if (!isTauri()) throw new Error("IPC unavailable");
+      const batch = await invoke<LogBatch>("get_logs", { kind, after: null });
+      if (batch.error != null) throw batch.error;
+      return {
+        rows: batch.entries.slice(-logLimit).map(parseLog),
+        truncated: batch.truncated || batch.entries.length > logLimit,
+      };
+    };
+    void Promise.allSettled([read("audit"), read("runtime")]).then(([audit, runtime]) => {
       if (disposed) return;
-      setRecords({
-        audit: audit.entries.map(parseLog),
-        runtime: runtime.entries.map(parseLog),
-      });
-    }).catch(e => {
-      if (!disposed) {
-        const { setError, diagnostic: diag, t: tr } = helpersRef.current;
-        setError(tr("读取日志失败：{0}", diag(String(e))));
+      const results = { audit, runtime };
+      const next: Record<LogKind, ParsedLog[]> = { audit: [], runtime: [] };
+      const failures: Partial<Record<LogKind, string>> = {};
+      const limited: LogKind[] = [];
+      for (const kind of ["audit", "runtime"] as const) {
+        const result = results[kind];
+        if (result.status === "rejected") failures[kind] = String(result.reason);
+        else {
+          next[kind] = result.value.rows;
+          if (result.value.truncated) limited.push(kind);
+        }
       }
-    }).finally(() => {
-      if (!disposed) setLoading(false);
+      setRecords(next);
+      setErrors(failures);
+      setTruncated(limited);
+      setLoading(false);
     });
     return () => { disposed = true; };
-  }, [open]);
+  }, [attempt]);
+
+  const retry = () => {
+    setRecords({ audit: [], runtime: [] });
+    setErrors({});
+    setTruncated([]);
+    setExportError(null);
+    setLoading(true);
+    setOpenedAtMs(Date.now());
+    setAttempt(n => n + 1);
+  };
 
   const tokenOptions = useMemo(
     () => buildLogTokenOptions(bridge.snapshot?.agent_tokens, records.audit),
     [bridge.snapshot?.agent_tokens, records.audit],
   );
 
-  useEffect(() => {
-    if (exportTokenFilter !== "all" && !loading && !tokenOptions.some(opt => opt.value === exportTokenFilter)) {
-      setExportTokenFilter("all");
-    }
-  }, [exportTokenFilter, loading, tokenOptions]);
-
   const selectedTokenLabel = useMemo(
     () => tokenOptions.find(opt => opt.value === exportTokenFilter)?.label ?? null,
     [tokenOptions, exportTokenFilter],
   );
 
+  const invalidToken = !loading && exportTokenFilter !== "all" && selectedTokenLabel === null;
+  const requiredKinds: LogKind[] = exportScope === "all" ? ["audit", "runtime"]
+    : [exportScope === "runtime" ? "runtime" : "audit"];
+  const incomplete = requiredKinds.some(kind => errors[kind] !== undefined);
+  const limitedKinds = requiredKinds.filter(kind => truncated.includes(kind));
+  const showTokens = tokenOptions.length > 0 || invalidToken;
   const isQueryPending = exportQuery !== settledQuery;
   const isMatching = loading || isQueryPending;
 
   const exportRows = useMemo(() => {
-    if (!open || loading) return [];
+    if (!open || loading || incomplete || invalidToken) return [];
     const base = exportScope === "all"
       ? mergeCombinedLogs(records.audit, records.runtime)
       : exportScope === "runtime"
@@ -388,7 +405,7 @@ export default function LogExportDialog({
       openedAtMs,
       exportTokenFilter,
     );
-  }, [open, loading, exportScope, settledQuery, exportWindow, exportResult, openedAtMs, exportTokenFilter, records.audit, records.runtime]);
+  }, [open, loading, incomplete, invalidToken, exportScope, settledQuery, exportWindow, exportResult, openedAtMs, exportTokenFilter, records.audit, records.runtime]);
 
   const runtimeWithMuseSelected = exportScope === "runtime" && exportTokenFilter !== "all";
   const previewFileName = useMemo(
@@ -398,6 +415,7 @@ export default function LogExportDialog({
 
   const runExport = async () => {
     if (isMatching || !exportRows.length || exporting) return;
+    setExportError(null);
     setExporting(true);
     try {
       const content = formatExportContent(exportRows, exportFormat, exportScope === "all");
@@ -412,7 +430,7 @@ export default function LogExportDialog({
         onOpenChange(false);
       }
     } catch (e) {
-      bridge.setError(t("导出日志失败：{0}", String(e)));
+      setExportError(t("导出日志失败：{0}", diagnostic(String(e))));
     } finally {
       setExporting(false);
     }
@@ -425,11 +443,20 @@ export default function LogExportDialog({
           <DialogTitle className="text-[17px] leading-6 font-bold text-foreground">{t("导出日志")}</DialogTitle>
           <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
             {t("导出时会自动附带基础环境快照，并始终隐藏令牌。")}
+            {" "}{t("访问日志和运行日志各取最近 1,000 条。时间和其他筛选仅在此范围内生效。")}
           </DialogDescription>
         </DialogHeader>
 
+        {Object.keys(errors).length > 0 && (
+          <div role="alert" className="flex flex-col items-start gap-2 break-all text-caption text-status-warning">
+            {(["audit", "runtime"] as const).map(kind => errors[kind] !== undefined && (
+              <p key={kind}>{kind === "audit" ? t("访问日志") : t("运行日志")} · {t("读取日志失败：{0}", diagnostic(errors[kind]))}</p>
+            ))}
+            <Button size="sm" variant="outline" disabled={exporting} onClick={retry}>{t("重试")}</Button>
+          </div>
+        )}
         <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          <Field className={tokenOptions.length > 0 ? undefined : "sm:col-span-2"}>
+          <Field className={showTokens ? undefined : "sm:col-span-2"}>
             <FieldLabel htmlFor="export-scope">{t("日志范围")}</FieldLabel>
             <Select value={exportScope} onValueChange={value => setExportScope(value as ExportScope)}>
               <SelectTrigger id="export-scope" className="w-full"><SelectValue /></SelectTrigger>
@@ -446,7 +473,7 @@ export default function LogExportDialog({
             </Select>
           </Field>
 
-          {tokenOptions.length > 0 ? (
+          {showTokens ? (
             <Field>
               <FieldLabel htmlFor="export-token">{t("Muse 来源")}</FieldLabel>
               <Select value={exportTokenFilter} onValueChange={setExportTokenFilter}>
@@ -454,6 +481,7 @@ export default function LogExportDialog({
                 <SelectContent>
                   <SelectGroup>
                     <SelectItem value="all">{t("全部 Muse")}</SelectItem>
+                    {invalidToken && <SelectItem disabled value={exportTokenFilter}>{exportTokenFilter}</SelectItem>}
                     {tokenOptions.map(opt => (
                       <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
                     ))}
@@ -469,7 +497,7 @@ export default function LogExportDialog({
               <SelectTrigger id="export-window" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
-                  <SelectItem value="all">{t("全部时间")}</SelectItem>
+                  <SelectItem value="all">{t("缓存内全部时间")}</SelectItem>
                   <SelectItem value="5">{t("最近 5 分钟")}</SelectItem>
                   <SelectItem value="15">{t("最近 15 分钟")}</SelectItem>
                   <SelectItem value="60">{t("最近 1 小时")}</SelectItem>
@@ -578,6 +606,13 @@ export default function LogExportDialog({
           </div>
         </FieldGroup>
 
+        {exportError && <p role="alert" className="text-caption text-status-error">{exportError}</p>}
+        {limitedKinds.length > 0 && (
+          <p className="text-caption text-status-warning">
+            {limitedKinds.map(kind => kind === "audit" ? t("访问日志") : t("运行日志")).join(", ")}
+            {" · "}{t("缓存不完整，较早的记录未包含在内。")}
+          </p>
+        )}
         {runtimeWithMuseSelected ? (
           <div className="rounded-lg border border-status-warning/40 bg-status-warning/10 px-3 py-2 text-caption text-status-warning">
             {t("运行日志属于系统级事件，不归属单个 Muse；如需导出指定 Muse 的记录，请切换为「全部类型」或其他访问/命令分类。")}
@@ -592,6 +627,10 @@ export default function LogExportDialog({
                   <Loader2 className="size-3.5 shrink-0 translate-y-[1px] animate-spin text-muted-foreground" />
                   <span>{t("正在匹配日志…")}</span>
                 </>
+              ) : incomplete || invalidToken ? (
+                <span className="text-status-warning">{incomplete
+                  ? t("当前范围的日志读取不完整。请重试或选择已读取的类别。")
+                  : t("所选 Muse 已不在列表中，请重新选择。")}</span>
               ) : exportRows.length > 0 ? (
                 <>
                   <CheckCircle2 className="size-3.5 shrink-0 translate-y-[1px] text-status-success" />

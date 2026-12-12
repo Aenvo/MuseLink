@@ -14,6 +14,7 @@
   "scripts": {
     "dev": "vite",
     "build": "node scripts/check-en-purity.mjs && tsc && vite build",
+    "test:reliability": "node --test tests/reliability.test.mjs",
     "check:en": "node scripts/check-en-purity.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
@@ -39,6 +40,7 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
+    "playwright-core": "1.56.1",
     "typescript": "~6.0.3",
     "vite": "^8.0.16"
   }

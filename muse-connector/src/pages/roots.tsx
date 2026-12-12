@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import FileAccessPanel from "@/components/file-access-panel";
 import RemoteApprovalPanel from "@/components/remote-approval-panel";
-import RevokeTimedGrantsDialog, { formatTimedRemaining } from "@/components/revoke-timed-grants-dialog";
+import RevokeTimedGrantsDialog, { formatTimedRemaining, reportRevocation } from "@/components/revoke-timed-grants-dialog";
 import RunningJobsPopover from "@/components/running-jobs-popover";
 import TimedGrantDialog from "@/components/timed-grant-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -108,6 +107,22 @@ export default function Roots({
                       {t("整机磁盘授权下，命令沙箱仅在具体子文件夹内运行，不可直接以盘符根目录作为工作目录。")}
                     </p>
                   ) : null}
+                  {snapshot.sandbox_backend === "unsupported" && (
+                    <div role="status" className="text-caption text-status-warning">
+                      {snapshot.platform === "macos"
+                        ? t("未检测到可用的 Seatbelt 沙箱。请检查 /usr/bin/sandbox-exec 后重新开启命令执行。")
+                        : t("未检测到可用的沙箱。请安装 bubblewrap 或启用 Landlock，再重新开启命令执行。")}
+                      {snapshot.desktop.exec_enabled && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {t("已保留开启偏好，重启时将重新检测。")}
+                          <Button size="sm" variant="outline" disabled={busy}
+                            onClick={() => void bridge.run(t("正在关闭命令执行"), "set_exec_enabled", { enabled: false })}>
+                            {t("取消自动恢复")}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {!snapshot.agent_enabled ? (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <span className="text-caption text-status-warning">
@@ -246,7 +261,7 @@ export default function Roots({
                           if (next) {
                             setTimedOpen(true);
                           } else {
-                            setRevokePreselect(null);
+                            setRevokePreselect(timedGrants.map(g => g.grant_id));
                             setRevokeOpen(true);
                           }
                         }}
@@ -298,7 +313,7 @@ export default function Roots({
                                 disabled={busy}
                                 onClick={() => {
                                   if (grant.running_jobs > 0 || grant.active_sessions > 0) {
-                                    setRevokePreselect([grant.token_id]);
+                                    setRevokePreselect([grant.grant_id]);
                                     setRevokeOpen(true);
                                   } else {
                                     void bridge
@@ -306,14 +321,14 @@ export default function Roots({
                                         t("正在收回限时免审批"),
                                         "revoke_timed_auto_approve_batch",
                                         {
-                                          tokenIds: [grant.token_id],
+                                          grantIds: [grant.grant_id],
                                           abortRunning: false,
                                           clearSessions: false,
                                         },
                                       )
                                       .then((res) => {
                                         if (res.ok) {
-                                          toast.success(t("已收回限时免审批"));
+                                          reportRevocation(res.data, t);
                                         }
                                       });
                                   }

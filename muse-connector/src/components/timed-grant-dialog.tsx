@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { AlertTriangle, Globe, ShieldCheck, ShieldOff, Terminal } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatTokenLabel } from "@/lib/agent-setup";
 import type { BridgeModel, TimedGrantTier } from "@/lib/use-bridge";
@@ -33,7 +32,7 @@ export default function TimedGrantDialog({
   onOpenChange: (open: boolean) => void;
   bridge: BridgeModel;
 }) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const tokens = useMemo(
     () => (bridge.snapshot?.agent_tokens ?? []).filter((tok) => tok.enabled && tok.effective_exec),
     [bridge.snapshot?.agent_tokens],
@@ -57,17 +56,26 @@ export default function TimedGrantDialog({
   const isMultiMode = tokens.length > 1;
   const isFull = tier === "full";
 
-  const durationSec = useMemo(() => {
-    if (preset === "custom") {
-      const parsed = Math.max(1, Math.min(24, Math.floor(Number(customHours) || 1)));
-      return parsed * 3600;
-    }
-    if (preset === "custom_days" && tier === "sandbox") {
-      const parsed = Math.max(1, Math.min(7, Math.floor(Number(customDays) || 1)));
-      return parsed * 86400;
-    }
-    return Number(preset) || 1800;
-  }, [preset, customHours, customDays, tier]);
+  const custom = preset === "custom" || preset === "custom_days";
+  const days = preset === "custom_days";
+  const rawDuration = days ? customDays : customHours;
+  const validCustom = /^[0-9]+$/.test(rawDuration) && Number(rawDuration) >= 1
+    && Number(rawDuration) <= (days ? 7 : 24) && !(days && isFull);
+  const durationSec = custom
+    ? validCustom ? Number(rawDuration) * (days ? 86400 : 3600) : 0
+    : Number(preset);
+
+  const selectedNames = tokens.filter(tok => selectedIds.includes(tok.id)).map(tok => formatTokenLabel(tok));
+  const presetChoice = PRESET_SECONDS.find(item => item.sec === durationSec);
+  const durationLabel = custom
+    ? days ? t("{0}天", rawDuration) : t("{0} 小时", rawDuration)
+    : presetChoice && t(presetChoice.label);
+  const summary = [
+    selectedNames.join(", ") || t("请选择 Muse"),
+    isFull ? t("完全放行") : t("沙箱内免审批"),
+    durationSec ? durationLabel : t("请填写范围内的整数时长。"),
+    durationSec ? t("预计结束时间 {0}", new Date(Date.now() + durationSec * 1000).toLocaleString(language)) : null,
+  ].filter(Boolean).join(" · ");
 
   const longConfirm = useMemo(() => {
     if (isFull && durationSec > 4 * 3600) {
@@ -82,34 +90,28 @@ export default function TimedGrantDialog({
   const longConfirmOk = !longConfirm.required || longConfirmInput.trim() === longConfirm.expected;
   const delaySeconds = isFull || durationSec > 24 * 3600 ? 5 : durationSec > 3600 ? 3 : 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setTier("sandbox");
     setPreset("1800");
     setCustomHours("2");
     setCustomDays("3");
-    setLongConfirmInput("");
-    setAcknowledged(false);
     const activeSet = new Set((bridge.snapshot?.timed_grants ?? []).map((g) => g.token_id));
     const preferred = tokens.find((tok) => !activeSet.has(tok.id)) ?? tokens[0];
     setSelectedIds(preferred ? [preferred.id] : []);
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const valid = new Set(tokens.map((tok) => tok.id));
-    setSelectedIds((prev) => {
-      const filtered = prev.filter((id) => valid.has(id));
-      if (isFull && filtered.length > 1) return [filtered[0]];
-      if (filtered.length > 0) return filtered;
-      const activeSet = new Set((bridge.snapshot?.timed_grants ?? []).map((g) => g.token_id));
-      const fallback = tokens.find((tok) => !activeSet.has(tok.id)) ?? tokens[0];
-      return fallback ? [fallback.id] : [];
-    });
-  }, [open, tokens, isFull]);
+    setSelectedIds(prev => prev.every(id => valid.has(id)) ? prev : prev.filter(id => valid.has(id)));
+  }, [open, tokens]);
 
-  useEffect(() => {
+  const selectionKey = JSON.stringify(selectedIds);
+  useLayoutEffect(() => {
     if (!open) return;
+    setAcknowledged(false);
+    setLongConfirmInput("");
     if (delaySeconds <= 0) {
       setCountdown(0);
       return;
@@ -125,7 +127,7 @@ export default function TimedGrantDialog({
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [open, delaySeconds, tier, preset, customHours, customDays]);
+  }, [open, selectionKey, delaySeconds, tier, preset, rawDuration]);
 
   const overwriteCount = useMemo(
     () => selectedIds.filter((id) => grantsByToken.has(id)).length,
@@ -166,8 +168,9 @@ export default function TimedGrantDialog({
     return t("清空");
   }, [ungrantedTokens, selectedIds, tokens.length, t]);
 
+  const canSubmit = durationSec > 0 && selectedIds.length > 0 && acknowledged && longConfirmOk && countdown === 0 && !submitting;
   const submit = async () => {
-    if (selectedIds.length === 0 || !acknowledged || !longConfirmOk || countdown > 0 || submitting) return;
+    if (!canSubmit) return;
     setSubmitting(true);
     try {
       const res = await bridge.run(
@@ -227,25 +230,14 @@ export default function TimedGrantDialog({
             </div>
             {tokens.length === 0 ? (
               <p className="text-caption text-status-warning">{t("暂无具备命令执行权限的已启用 Muse 令牌")}</p>
-            ) : !isMultiMode ? (
-              <Select value={selectedIds[0] ?? ""} onValueChange={(val) => setSelectedIds(val ? [val] : [])}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {tokens.map((tok) => (
-                    <SelectItem key={tok.id} value={tok.id}>
-                      {formatTokenLabel(tok)} ({tok.token_hint})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             ) : (
               <div className="overflow-hidden rounded-xl border border-border bg-segmented-bg p-1.5">
                 <ScrollArea
                   type="hover"
                   scrollHideDelay={150}
-                  className="[&>[data-slot=scroll-area-viewport]]:min-h-[128px] [&>[data-slot=scroll-area-viewport]]:max-h-[208px]"
+                  className={isMultiMode
+                    ? "[&>[data-slot=scroll-area-viewport]]:min-h-[128px] [&>[data-slot=scroll-area-viewport]]:max-h-[208px]"
+                    : undefined}
                 >
                   <div className="flex flex-col gap-1.5">
                     {tokens.map((tok) => {
@@ -304,12 +296,7 @@ export default function TimedGrantDialog({
             <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-border bg-segmented-bg p-1">
               <button
                 type="button"
-                onClick={() => {
-                  if (tier === "sandbox") return;
-                  setTier("sandbox");
-                  setAcknowledged(false);
-                  setLongConfirmInput("");
-                }}
+                onClick={() => setTier("sandbox")}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   !isFull
                     ? "border border-border bg-accent text-foreground"
@@ -325,8 +312,6 @@ export default function TimedGrantDialog({
                   setTier("full");
                   if (preset === "custom_days") setPreset("1800");
                   setSelectedIds((prev) => (prev.length > 1 ? [prev[0]] : prev));
-                  setAcknowledged(false);
-                  setLongConfirmInput("");
                 }}
                 className={`cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
                   isFull
@@ -348,10 +333,7 @@ export default function TimedGrantDialog({
                   type="button"
                   size="sm"
                   variant={preset === String(item.sec) ? "default" : "outline"}
-                  onClick={() => {
-                    setPreset(String(item.sec));
-                    setLongConfirmInput("");
-                  }}
+                  onClick={() => setPreset(String(item.sec))}
                 >
                   {t(item.label)}
                 </Button>
@@ -360,10 +342,7 @@ export default function TimedGrantDialog({
                 type="button"
                 size="sm"
                 variant={preset === "custom" ? "default" : "outline"}
-                onClick={() => {
-                  setPreset("custom");
-                  setLongConfirmInput("");
-                }}
+                onClick={() => setPreset("custom")}
               >
                 {t("自定义小时")}
               </Button>
@@ -372,10 +351,7 @@ export default function TimedGrantDialog({
                   type="button"
                   size="sm"
                   variant={preset === "custom_days" ? "default" : "outline"}
-                  onClick={() => {
-                    setPreset("custom_days");
-                    setLongConfirmInput("");
-                  }}
+                  onClick={() => setPreset("custom_days")}
                 >
                   {t("自定义天数")}
                 </Button>
@@ -389,16 +365,9 @@ export default function TimedGrantDialog({
                   max={24}
                   step={1}
                   value={customHours}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "") {
-                      setCustomHours("");
-                      return;
-                    }
-                    const n = Math.max(1, Math.min(24, Math.floor(Number(val) || 1)));
-                    setCustomHours(String(n));
-                    setLongConfirmInput("");
-                  }}
+                  aria-label={t("自定义小时")}
+                  aria-invalid={!durationSec}
+                  onChange={(e) => setCustomHours(e.target.value)}
                   className="w-24 font-mono"
                 />
                 <span className="text-caption text-muted-foreground">{t("小时（1–24，上限 24 小时）")}</span>
@@ -411,16 +380,9 @@ export default function TimedGrantDialog({
                   max={7}
                   step={1}
                   value={customDays}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "") {
-                      setCustomDays("");
-                      return;
-                    }
-                    const n = Math.max(1, Math.min(7, Math.floor(Number(val) || 1)));
-                    setCustomDays(String(n));
-                    setLongConfirmInput("");
-                  }}
+                  aria-label={t("自定义天数")}
+                  aria-invalid={!durationSec}
+                  onChange={(e) => setCustomDays(e.target.value)}
                   className="w-24 font-mono"
                 />
                 <span className="text-caption text-muted-foreground">{t("天（1–7，上限 7 天）")}</span>
@@ -517,7 +479,7 @@ export default function TimedGrantDialog({
           </label>
           {longConfirm.required ? (
             <div className="flex flex-col gap-1.5">
-              <span className={`text-caption font-medium ${isFull ? "text-status-error" : "text-status-warning"}`}>
+              <span id="long-duration-label" className={`text-caption font-medium ${isFull ? "text-status-error" : "text-status-warning"}`}>
                 {longConfirm.kind === "days"
                   ? t("超过 24 小时的沙箱免审批需二次确认：请输入天数数字「{0}」", longConfirm.expected)
                   : t("超过 4 小时的完全放行需二次确认：请输入时长数字「{0}」", longConfirm.expected)}
@@ -525,6 +487,7 @@ export default function TimedGrantDialog({
               <Input
                 type="text"
                 inputMode="numeric"
+                aria-labelledby="long-duration-label"
                 value={longConfirmInput}
                 onChange={(e) => setLongConfirmInput(e.target.value)}
                 placeholder={t("输入 {0}", longConfirm.expected)}
@@ -534,6 +497,9 @@ export default function TimedGrantDialog({
           ) : null}
         </div>
 
+        <p className={durationSec ? "break-words text-caption text-muted-foreground" : "text-caption text-status-warning"}>
+          {summary}
+        </p>
         <DialogFooter className="gap-2 pt-1">
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             {t("取消")}
@@ -541,7 +507,7 @@ export default function TimedGrantDialog({
           <Button
             type="button"
             variant={isFull ? "danger" : "warning"}
-            disabled={selectedIds.length === 0 || !acknowledged || !longConfirmOk || countdown > 0 || submitting}
+            disabled={!canSubmit}
             onClick={() => void submit()}
           >
             <AlertTriangle data-icon="inline-start" className="size-4" />

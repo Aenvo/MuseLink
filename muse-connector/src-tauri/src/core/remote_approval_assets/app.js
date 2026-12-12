@@ -69,8 +69,6 @@
       rmConfirmSelectedAbort: "收回所选并中止（{0}）",
       rmConfirmAll: "收回全部授权",
       rmConfirmAllAbort: "收回全部并中止",
-      toastTimedOffIdle: "已收回限时免审批授权。",
-      toastTimedOffAborted: "已收回限时免审批并中止 {0} 个运行中命令。",
       sessionsTitle: "允许目录 4 小时授权",
       sessionsSub: "曾点击「允许此目录 4 小时」的沙箱内会话授权。",
       sessionsRevokeAll: "全部撤销",
@@ -150,8 +148,12 @@
       errSaveFailed: "本机保存失败，会话仍有效，请重试。",
       errGeneric: "操作失败：",
       toastApproved: "已处理审批决定。",
+      rmResult: "已收回 {0} 项，跳过已变更或失效的 {1} 项。中止 {2} 个命令，清除 {3} 个会话。",
+      tmInvalidDuration: "请填写范围内的整数时长。",
+      tmChoose: "请选择 Muse",
+      tmHoursShort: "{0} 小时",
+      tmEnds: "预计结束时间 {0}",
       toastTimedOn: "已开启限时免审批窗口。",
-      toastTimedOff: "已收回限时免审批并中止运行中命令。",
       toastSessionsOff: "已撤销目录 4 小时授权。",
       toastTokenDisabled: "已停用该 Muse 并中止其命令。",
       toastRevoked: "当前审批设备会话已被撤销，请重新配对。",
@@ -258,8 +260,6 @@
       rmConfirmSelectedAbort: "Revoke & Abort ({0})",
       rmConfirmAll: "Revoke All Grants",
       rmConfirmAllAbort: "Revoke All & Abort",
-      toastTimedOffIdle: "Timed auto-approve revoked.",
-      toastTimedOffAborted: "Timed auto-approve revoked and {0} running command(s) aborted.",
       sessionsTitle: "4-Hour Folder Grants",
       sessionsSub: "Sandboxed directory sessions approved via \"Allow Folder 4h\".",
       sessionsRevokeAll: "Revoke All",
@@ -339,8 +339,12 @@
       errSaveFailed: "Could not save changes on the host; session is still active. Please retry.",
       errGeneric: "Action failed: ",
       toastApproved: "Approval decision submitted.",
+      rmResult: "Revoked {0}, skipped {1} changed or expired. Stopped {2} commands and cleared {3} sessions.",
+      tmInvalidDuration: "Enter a whole number within the allowed range.",
+      tmChoose: "Select a Muse",
+      tmHoursShort: "{0} h",
+      tmEnds: "Ends around {0}",
       toastTimedOn: "Timed auto-approve enabled.",
-      toastTimedOff: "Timed auto-approve revoked and running jobs aborted.",
       toastSessionsOff: "4-hour folder grant revoked.",
       toastTokenDisabled: "Muse disabled and running commands aborted.",
       toastRevoked: "This browser session was revoked. Please pair again.",
@@ -447,8 +451,6 @@
       rmConfirmSelectedAbort: "選択を取り消して中断（{0}）",
       rmConfirmAll: "すべて取り消す",
       rmConfirmAllAbort: "すべて取り消して中断",
-      toastTimedOffIdle: "期限付き自動承認を取り消しました。",
-      toastTimedOffAborted: "期限付き自動承認を取り消し、実行中のコマンド {0} 件を中断しました。",
       sessionsTitle: "フォルダ 4 時間許可",
       sessionsSub: "「このフォルダを 4 時間許可」で付与されたサンドボックス内セッションです。",
       sessionsRevokeAll: "すべて取消",
@@ -528,8 +530,12 @@
       errSaveFailed: "ホスト側で保存できなかったためセッションは有効なままです。再試行してください。",
       errGeneric: "操作に失敗しました：",
       toastApproved: "承認結果を送信しました。",
+      rmResult: "{0} 件を取り消し、変更・失効した {1} 件を除外しました。コマンド {2} 件を中止し、セッション {3} 件を解除しました。",
+      tmInvalidDuration: "範囲内の整数を入力してください。",
+      tmChoose: "Muse を選択してください",
+      tmHoursShort: "{0} 時間",
+      tmEnds: "終了予定 {0}",
       toastTimedOn: "期限付き自動承認を開始しました。",
-      toastTimedOff: "期限付き自動承認を取り消し、実行中コマンドを中断しました。",
       toastSessionsOff: "4 時間フォルダ許可を取り消しました。",
       toastTokenDisabled: "Muse を停止し実行中コマンドを中断しました。",
       toastRevoked: "このブラウザの承認セッションは取り消されました。",
@@ -636,8 +642,6 @@
       rmConfirmSelectedAbort: "선택 회수 및 중단 ({0})",
       rmConfirmAll: "모든 권한 회수",
       rmConfirmAllAbort: "모두 회수 및 중단",
-      toastTimedOffIdle: "시간 제한 자동 승인을 회수했습니다.",
-      toastTimedOffAborted: "시간 제한 자동 승인을 회수하고 실행 중인 명령 {0}건을 중단했습니다.",
       sessionsTitle: "폴더 4시간 허용",
       sessionsSub: "「이 폴더 4시간 허용」으로 부여된 샌드박스 내 세션 권한입니다.",
       sessionsRevokeAll: "모두 철회",
@@ -717,8 +721,12 @@
       errSaveFailed: "호스트에 저장하지 못해 세션이 유지되고 있습니다. 다시 시도하세요.",
       errGeneric: "작업 실패: ",
       toastApproved: "승인 결정을 전송했습니다.",
+      rmResult: "{0}건을 회수하고 변경되거나 만료된 {1}건을 건너뛰었습니다. 명령 {2}개를 중단하고 세션 {3}개를 해제했습니다.",
+      tmInvalidDuration: "허용 범위 안의 정수를 입력하세요.",
+      tmChoose: "Muse를 선택하세요",
+      tmHoursShort: "{0}시간",
+      tmEnds: "종료 예정 {0}",
       toastTimedOn: "시간 제한 자동 승인이 켜졌습니다.",
-      toastTimedOff: "시간 제한 자동 승인을 회수하고 실행 중인 명령을 중단했습니다.",
       toastSessionsOff: "4시간 폴더 권한을 철회했습니다.",
       toastTokenDisabled: "Muse를 비활성화하고 명령을 중단했습니다.",
       toastRevoked: "이 브라우저의 승인 세션이 회수되었습니다. 다시 페어링하세요.",
@@ -796,7 +804,7 @@
   let modalSelectedTokens = new Set();
 
   // Revoke modal state
-  let revokeSelectedTokens = new Set();
+  let revokeSelectedGrants = new Set();
   let revokeSubmitting = false;
 
   const $ = (id) => document.getElementById(id);
@@ -917,6 +925,10 @@
   function errorMessage(code, retryAfterSec) {
     const d = t();
     switch (code) {
+      case "invalid_duration":
+        return d.tmInvalidDuration;
+      case "exec_disabled":
+        return d.tmNoExecToken;
       case "invalid_code":
         return d.errInvalidCode;
       case "pairing_locked":
@@ -1369,9 +1381,9 @@
       revokeBtn.textContent = d.btnRevoke;
       revokeBtn.addEventListener("click", () => {
         if ((g.running_jobs || 0) > 0 || (g.active_sessions || 0) > 0) {
-          openRevokeModal([g.token_id]);
+          openRevokeModal([g.grant_id]);
         } else {
-          void handleRevokeTimed([g.token_id], false, false, revokeBtn);
+          void handleRevokeTimed([g.grant_id], false, false, revokeBtn);
         }
       });
 
@@ -1738,6 +1750,7 @@
     renderBanner();
     renderPending();
     renderTimedGrants();
+    if (!$("timed-modal-backdrop").classList.contains("hidden")) updateModalCopy();
     renderSessions();
     renderTokens();
     renderRecent();
@@ -1759,24 +1772,19 @@
     }
   }
 
-  async function handleRevokeTimed(tokenIds, abortRunning, clearSessions, triggerBtn) {
+  async function handleRevokeTimed(grantIds, abortRunning, clearSessions, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = true;
     try {
       const payload = {
         abort_running: Boolean(abortRunning),
         clear_sessions: Boolean(clearSessions),
       };
-      if (Array.isArray(tokenIds) && tokenIds.length > 0) {
-        payload.token_ids = tokenIds;
-      }
+      payload.grant_ids = grantIds;
       const res = await apiPost("/approval/api/timed-grants/revoke", payload);
       if (res.state) applyState(res.state);
-      const aborted = (res.outcome && res.outcome.aborted_jobs) || 0;
-      showToast(
-        aborted > 0
-          ? t().toastTimedOffAborted.replace("{0}", String(aborted))
-          : t().toastTimedOffIdle
-      );
+      const result = res.outcome;
+      showToast(t().rmResult.replace("{0}", result.revoked_grants).replace("{1}", result.skipped_grants)
+        .replace("{2}", result.aborted_jobs).replace("{3}", result.cleared_sessions));
       return true;
     } catch (err) {
       showToast(errorMessage(err.code));
@@ -1789,10 +1797,10 @@
   function openRevokeModal(preselectedIds) {
     const grants = (appState && appState.timed_grants) || [];
     if (grants.length === 0) return;
-    if (Array.isArray(preselectedIds) && preselectedIds.length > 0) {
-      revokeSelectedTokens = new Set(preselectedIds.filter((id) => grants.some((g) => g.token_id === id)));
+    if (Array.isArray(preselectedIds)) {
+      revokeSelectedGrants = new Set(preselectedIds.filter((id) => grants.some((g) => g.grant_id === id)));
     } else {
-      revokeSelectedTokens = new Set(grants.map((g) => g.token_id));
+      revokeSelectedGrants = new Set(grants.map((g) => g.grant_id));
     }
     $("rm-abort-checkbox").checked = true;
     $("rm-sessions-checkbox").checked = true;
@@ -1808,9 +1816,9 @@
   function renderRevokeModal() {
     const d = t();
     const grants = (appState && appState.timed_grants) || [];
-    const validIds = new Set(grants.map((g) => g.token_id));
-    for (const id of Array.from(revokeSelectedTokens)) {
-      if (!validIds.has(id)) revokeSelectedTokens.delete(id);
+    const validIds = new Set(grants.map((g) => g.grant_id));
+    for (const id of Array.from(revokeSelectedGrants)) {
+      if (!validIds.has(id)) revokeSelectedGrants.delete(id);
     }
 
     $("rm-title").textContent = d.rmTitle;
@@ -1818,7 +1826,7 @@
     $("rm-list-label").textContent = d.rmListLabel;
     $("rm-cancel-btn").textContent = d.tmCancel;
 
-    const allSelected = grants.length > 0 && revokeSelectedTokens.size === grants.length;
+    const allSelected = grants.length > 0 && revokeSelectedGrants.size === grants.length;
     $("rm-toggle-all-btn").textContent = allSelected ? d.rmUnselectAll : d.rmToggleAll;
 
     const runningGrants = grants.filter((g) => (g.running_jobs || 0) > 0);
@@ -1826,13 +1834,13 @@
     $("rm-select-running-btn").classList.toggle("hidden", !hasMixedRunning);
     $("rm-select-running-btn").textContent = d.rmSelectRunning;
     $("rm-selected-count").textContent = d.tmSelectedCount
-      .replace("{0}", String(revokeSelectedTokens.size))
+      .replace("{0}", String(revokeSelectedGrants.size))
       .replace("{1}", String(grants.length));
 
     const listEl = $("rm-grant-list");
     listEl.textContent = "";
     for (const g of grants) {
-      const checked = revokeSelectedTokens.has(g.token_id);
+      const checked = revokeSelectedGrants.has(g.grant_id);
       const item = document.createElement("label");
       item.className = `check-item ${checked ? "is-selected" : ""}`;
 
@@ -1841,8 +1849,8 @@
       cb.className = `ack-checkbox ${g.tier === "full" ? "tier-full" : ""}`;
       cb.checked = checked;
       cb.addEventListener("change", () => {
-        if (cb.checked) revokeSelectedTokens.add(g.token_id);
-        else revokeSelectedTokens.delete(g.token_id);
+        if (cb.checked) revokeSelectedGrants.add(g.grant_id);
+        else revokeSelectedGrants.delete(g.grant_id);
         renderRevokeModal();
       });
 
@@ -1894,7 +1902,7 @@
       listEl.append(item);
     }
 
-    const selectedGrants = grants.filter((g) => revokeSelectedTokens.has(g.token_id));
+    const selectedGrants = grants.filter((g) => revokeSelectedGrants.has(g.grant_id));
     const selectedRunning = selectedGrants.reduce((acc, g) => acc + (g.running_jobs || 0), 0);
     const selectedSessions = selectedGrants.reduce((acc, g) => acc + (g.active_sessions || 0), 0);
     const abortChecked = $("rm-abort-checkbox").checked;
@@ -1950,12 +1958,12 @@
 
   async function submitRevokeModal() {
     const grants = (appState && appState.timed_grants) || [];
-    const selectedIds = grants.filter((g) => revokeSelectedTokens.has(g.token_id)).map((g) => g.token_id);
+    const selectedIds = grants.filter((g) => revokeSelectedGrants.has(g.grant_id)).map((g) => g.grant_id);
     if (selectedIds.length === 0 || revokeSubmitting) return;
-    const allSelected = selectedIds.length === grants.length;
-    const abortRunning = $("rm-abort-checkbox").checked;
+    const abortRunning = $("rm-abort-checkbox").checked &&
+      grants.some(g => revokeSelectedGrants.has(g.grant_id) && g.running_jobs > 0);
     const selectedSessions = grants
-      .filter((g) => revokeSelectedTokens.has(g.token_id))
+      .filter((g) => revokeSelectedGrants.has(g.grant_id))
       .reduce((acc, g) => acc + (g.active_sessions || 0), 0);
     const clearSessions = selectedSessions > 0 && $("rm-sessions-checkbox").checked;
 
@@ -1963,7 +1971,7 @@
     renderRevokeModal();
     $("rm-error").classList.add("hidden");
     try {
-      const ok = await handleRevokeTimed(allSelected ? null : selectedIds, abortRunning, clearSessions);
+      const ok = await handleRevokeTimed(selectedIds, abortRunning, clearSessions);
       if (ok) closeRevokeModal();
     } finally {
       revokeSubmitting = false;
@@ -2001,23 +2009,16 @@
 
   function getSelectedGrantTokenIds() {
     const tokens = getExecTokens();
-    if (tokens.length <= 1) {
-      const val = $("tm-token-select").value;
-      return val ? [val] : [];
-    }
     return tokens.filter((tok) => modalSelectedTokens.has(tok.id)).map((tok) => tok.id);
   }
 
   function getSelectedDurationSec() {
-    if (modalPreset === "custom") {
-      const h = Math.max(1, Math.min(24, parseInt($("tm-hours-input").value || "1", 10) || 1));
-      return h * 3600;
-    }
-    if (modalPreset === "custom_days" && modalTier === "sandbox") {
-      const days = Math.max(1, Math.min(7, parseInt($("tm-days-input").value || "1", 10) || 1));
-      return days * 86400;
-    }
-    return parseInt(modalPreset, 10) || 1800;
+    if (modalPreset !== "custom" && modalPreset !== "custom_days") return Number(modalPreset);
+    const days = modalPreset === "custom_days";
+    const raw = $(days ? "tm-days-input" : "tm-hours-input").value;
+    if (!/^[0-9]+$/.test(raw) || Number(raw) < 1 || Number(raw) > (days ? 7 : 24) ||
+        (days && modalTier !== "sandbox")) return 0;
+    return Number(raw) * (days ? 86400 : 3600);
   }
 
   function getLongConfirmExpected() {
@@ -2038,22 +2039,9 @@
     const isMulti = tokens.length > 1;
     const isFull = modalTier === "full";
 
-    $("tm-token-select").classList.toggle("hidden", isMulti);
-    $("tm-token-checklist").classList.toggle("hidden", !isMulti);
     $("tm-token-toolbar").classList.toggle("hidden", !isMulti);
     $("tm-full-single-hint").classList.toggle("hidden", !(isMulti && isFull));
     $("tm-full-single-hint").textContent = d.tmFullSingleHint;
-
-    if (!isMulti) {
-      $("tm-overwrite-hint").classList.toggle("hidden", !grantsByToken.has($("tm-token-select").value));
-      $("tm-overwrite-hint").textContent = d.tmOverwriteHint.replace("{0}", "1");
-      return;
-    }
-
-    if (isFull && modalSelectedTokens.size > 1) {
-      const first = tokens.find((tok) => modalSelectedTokens.has(tok.id));
-      modalSelectedTokens = new Set(first ? [first.id] : []);
-    }
 
     const ungranted = tokens.filter((tok) => !grantsByToken.has(tok.id));
     const toolbarBtn = $("tm-select-ungranted-btn");
@@ -2076,7 +2064,7 @@
       .replace("{1}", String(tokens.length));
 
     const box = $("tm-token-checklist");
-    box.textContent = "";
+    box.textContent = tokens.length ? "" : d.tmNoExecToken;
     for (const tok of tokens) {
       const checked = modalSelectedTokens.has(tok.id);
       const activeGrant = grantsByToken.get(tok.id);
@@ -2167,6 +2155,8 @@
     if (parts[1]) el.append(document.createTextNode(parts[1]));
   }
 
+  let modalIntent;
+  let modalSubmitting = false;
   function updateModalCopy() {
     const d = t();
     const isFull = modalTier === "full";
@@ -2174,6 +2164,18 @@
       modalPreset = "1800";
     }
     const selectedIds = getSelectedGrantTokenIds();
+    if (isFull && selectedIds.length > 1) selectedIds.length = 1;
+    modalSelectedTokens = new Set(selectedIds);
+    const intent = JSON.stringify([selectedIds.slice().sort(), modalTier, modalPreset,
+      $("tm-hours-input").value, $("tm-days-input").value]);
+    if (modalIntent !== intent) {
+      modalIntent = intent;
+      $("tm-error").classList.add("hidden");
+      $("tm-ack-checkbox").checked = false;
+      $("tm-long-confirm-input").value = "";
+      $("tm-pin-input").value = "";
+      startModalCountdownIfNeeded();
+    }
     $("tm-title").textContent = isFull ? d.tmTitleFull : d.tmTitleSandbox;
     $("tm-lead").textContent = isFull
       ? d.tmLeadFull
@@ -2263,7 +2265,15 @@
     const pinOk = !needsPin || $("tm-pin-input").value.trim().length > 0;
     const btn = $("tm-confirm-btn");
     btn.className = `btn ${isFull ? "btn-danger-confirm" : "btn-warn-confirm"}`;
-    btn.disabled = !ack || tokenIds.length === 0 || !longConfirmOk || !pinOk || modalCountdownLeft > 0;
+    const names = getExecTokens().filter(tok => modalSelectedTokens.has(tok.id)).map(tok => tok.display_name);
+    const duration = modalPreset === "custom_days" ? d.timedDaysShort.replace("{0}", String(durSec / 86400))
+      : modalPreset === "custom" ? d.tmHoursShort.replace("{0}", String(durSec / 3600)) : $("tm-preset-" + modalPreset).textContent;
+    $("tm-summary").textContent = [names.join(", ") || d.tmChoose, isFull ? d.tmTierFull : d.tmTierSandbox,
+      durSec ? duration : d.tmInvalidDuration,
+      durSec ? d.tmEnds.replace("{0}", new Date(Date.now() + durSec * 1000).toLocaleString(lang)) : ""].filter(Boolean).join(" · ");
+    $("tm-hours-input").setAttribute("aria-invalid", String(modalPreset === "custom" && !durSec));
+    $("tm-days-input").setAttribute("aria-invalid", String(modalPreset === "custom_days" && !durSec));
+    btn.disabled = modalSubmitting || !durSec || !ack || tokenIds.length === 0 || !longConfirmOk || !pinOk || modalCountdownLeft > 0;
     btn.textContent = "";
     btn.append(
       createWarnIcon(),
@@ -2277,21 +2287,13 @@
 
   function openTimedModal() {
     const tokens = getExecTokens();
-    const select = $("tm-token-select");
-    select.textContent = "";
+    modalIntent = null;
     if (tokens.length === 0) {
       showToast(t().tmNoExecToken);
       return;
     }
     const activeIds = new Set(((appState && appState.timed_grants) || []).map((g) => g.token_id));
     const preferred = tokens.find((tok) => !activeIds.has(tok.id)) || tokens[0];
-    for (const tok of tokens) {
-      const opt = document.createElement("option");
-      opt.value = tok.id;
-      opt.textContent = `${tok.display_name} (${tok.token_hint})`;
-      select.append(opt);
-    }
-    select.value = preferred.id;
     modalSelectedTokens = new Set([preferred.id]);
     modalTier = "sandbox";
     modalPreset = "1800";
@@ -2303,7 +2305,6 @@
     $("tm-error").classList.add("hidden");
     $("timed-modal-backdrop").classList.remove("hidden");
     updateModalCopy();
-    startModalCountdownIfNeeded();
   }
 
   function closeTimedModal() {
@@ -2312,12 +2313,15 @@
   }
 
   async function submitTimedModal() {
+    updateModalConfirmState();
+    if ($("tm-confirm-btn").disabled) return;
     const tokenIds = getSelectedGrantTokenIds();
     if (tokenIds.length === 0) return;
     const durationSec = getSelectedDurationSec();
     const pin = $("tm-pin-input").value.trim();
     const errEl = $("tm-error");
     errEl.classList.add("hidden");
+    modalSubmitting = true;
     $("tm-confirm-btn").disabled = true;
     try {
       const res = await apiPost("/approval/api/timed-grants", {
@@ -2333,6 +2337,8 @@
     } catch (err) {
       errEl.textContent = errorMessage(err.code);
       errEl.classList.remove("hidden");
+    } finally {
+      modalSubmitting = false;
       updateModalConfirmState();
     }
   }
@@ -2623,35 +2629,21 @@
     if (modalTier === "full" && modalPreset === "custom_days") {
       modalPreset = "1800";
     }
-    $("tm-ack-checkbox").checked = false;
-    $("tm-long-confirm-input").value = "";
     updateModalCopy();
-    startModalCountdownIfNeeded();
   });
 
   $("tm-preset-row").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sec]");
     if (!btn || btn.dataset.sec === modalPreset) return;
     modalPreset = btn.dataset.sec;
-    $("tm-long-confirm-input").value = "";
     updateModalCopy();
-    startModalCountdownIfNeeded();
   });
 
-  $("tm-hours-input").addEventListener("input", () => {
-    $("tm-long-confirm-input").value = "";
-    updateModalCopy();
-    startModalCountdownIfNeeded();
-  });
-  $("tm-days-input").addEventListener("input", () => {
-    $("tm-long-confirm-input").value = "";
-    updateModalCopy();
-    startModalCountdownIfNeeded();
-  });
+  $("tm-hours-input").addEventListener("input", updateModalCopy);
+  $("tm-days-input").addEventListener("input", updateModalCopy);
   $("tm-long-confirm-input").addEventListener("input", updateModalConfirmState);
   $("tm-ack-checkbox").addEventListener("change", updateModalConfirmState);
   $("tm-pin-input").addEventListener("input", updateModalConfirmState);
-  $("tm-token-select").addEventListener("change", updateModalCopy);
 
   // Revoke modal listeners
   $("rm-close-btn").addEventListener("click", closeRevokeModal);
@@ -2662,23 +2654,23 @@
   });
   $("rm-toggle-all-btn").addEventListener("click", () => {
     const grants = (appState && appState.timed_grants) || [];
-    if (revokeSelectedTokens.size === grants.length) {
-      revokeSelectedTokens = new Set();
+    if (revokeSelectedGrants.size === grants.length) {
+      revokeSelectedGrants = new Set();
     } else {
-      revokeSelectedTokens = new Set(grants.map((g) => g.token_id));
+      revokeSelectedGrants = new Set(grants.map((g) => g.grant_id));
     }
     renderRevokeModal();
   });
   $("rm-select-running-btn").addEventListener("click", () => {
     const grants = (appState && appState.timed_grants) || [];
-    revokeSelectedTokens = new Set(
-      grants.filter((g) => (g.running_jobs || 0) > 0).map((g) => g.token_id)
+    revokeSelectedGrants = new Set(
+      grants.filter((g) => (g.running_jobs || 0) > 0).map((g) => g.grant_id)
     );
     renderRevokeModal();
   });
   $("rm-pick-all-btn").addEventListener("click", () => {
     const grants = (appState && appState.timed_grants) || [];
-    revokeSelectedTokens = new Set(grants.map((g) => g.token_id));
+    revokeSelectedGrants = new Set(grants.map((g) => g.grant_id));
     renderRevokeModal();
   });
   $("rm-abort-checkbox").addEventListener("change", renderRevokeModal);
