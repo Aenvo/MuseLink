@@ -65,16 +65,21 @@ export default function TimedGrantDialog({
     ? validCustom ? Number(rawDuration) * (days ? 86400 : 3600) : 0
     : Number(preset);
 
-  const selectedNames = tokens.filter(tok => selectedIds.includes(tok.id)).map(tok => formatTokenLabel(tok));
+  const selectedTokens = tokens.filter(tok => selectedIds.includes(tok.id));
+  const selectedNames = selectedTokens.map(tok => {
+    const label = formatTokenLabel(tok);
+    const chars = Array.from(label);
+    return chars.length > 20 ? chars.slice(0, 12).join("") + "… (" + tok.token_hint + ")" : label;
+  });
   const presetChoice = PRESET_SECONDS.find(item => item.sec === durationSec);
   const durationLabel = custom
     ? days ? t("{0}天", rawDuration) : t("{0} 小时", rawDuration)
     : presetChoice && t(presetChoice.label);
   const summary = [
-    selectedNames.join(", ") || t("请选择 Muse"),
+    selectedNames.length > 1 ? t("已选 {0}/{1}", selectedNames.length, tokens.length) : selectedNames.join(", ") || t("请选择 Muse"),
     isFull ? t("完全放行") : t("沙箱内免审批"),
     durationSec ? durationLabel : t("请填写范围内的整数时长。"),
-    durationSec ? t("预计结束时间 {0}", new Date(Date.now() + durationSec * 1000).toLocaleString(language)) : null,
+    durationSec ? t("预计结束时间 {0}", new Date(Date.now() + durationSec * 1000).toLocaleString(language, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })) : null,
   ].filter(Boolean).join(" · ");
 
   const longConfirm = useMemo(() => {
@@ -192,22 +197,20 @@ export default function TimedGrantDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] sm:max-w-[520px] gap-4 overflow-y-auto rounded-2xl border-border bg-card p-6">
-        <DialogHeader className="gap-1.5">
+      <DialogContent className="grant-dialog">
+        <DialogHeader className="gap-1.5 pr-5">
           <DialogTitle className="flex items-center gap-2 text-[17px] leading-6 font-bold text-foreground">
             <AlertTriangle className={isFull ? "size-[18px] shrink-0 text-status-error" : "size-[18px] shrink-0 text-status-warning"} />
             <span>{isFull ? t("要开启完全放行吗？") : t("要开启沙箱内限时免审批吗？")}</span>
           </DialogTitle>
-          <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
+          <DialogDescription className={isFull ? "text-caption text-status-error" : "text-caption text-muted-foreground"}>
             {isFull
-              ? t("选定的 Muse 令牌将在限定时间内直接运行高风险与非沙箱命令。")
-              : selectedIds.length > 1
-                ? t("已选的 {0} 个 Muse 令牌将在限定时间内同时自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。", selectedIds.length)
-                : t("选定的 Muse 令牌将在限定时间内自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。")}
+              ? t("高风险命令和沙箱外命令无需审批，可修改或删除本机文件。")
+              : t("仅自动批准沙箱内的中低风险命令，其他命令仍需审批。")}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-4 text-sm">
+        <div className="grant-body">
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-caption font-medium text-muted-foreground">{t("Muse 令牌")}</span>
@@ -235,9 +238,7 @@ export default function TimedGrantDialog({
                 <ScrollArea
                   type="hover"
                   scrollHideDelay={150}
-                  className={isMultiMode
-                    ? "[&>[data-slot=scroll-area-viewport]]:min-h-[128px] [&>[data-slot=scroll-area-viewport]]:max-h-[208px]"
-                    : undefined}
+                  className="[&>[data-slot=scroll-area-viewport]]:max-h-[180px]"
                 >
                   <div className="flex flex-col gap-1.5">
                     {tokens.map((tok) => {
@@ -279,7 +280,7 @@ export default function TimedGrantDialog({
                 </ScrollArea>
               </div>
             )}
-            {isMultiMode && isFull ? (
+            {isMultiMode && isFull && !selectedIds.length ? (
               <p className="text-xs text-muted-foreground">
                 {t("请选择一个 Muse 完全放行。")}
               </p>
@@ -390,60 +391,62 @@ export default function TimedGrantDialog({
             ) : null}
           </div>
 
-          {/* MuseLink capability & risk breakdown */}
-          <div className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-transparent p-4">
-            <div className="flex items-start gap-3">
-              <div
-                className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
-                  isFull ? "bg-red-500/20 text-red-400" : "bg-blue-500/20 text-blue-400"
-                }`}
-              >
-                {isFull ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">
-                  {isFull ? t("跳出写受限沙箱") : t("限定在写受限沙箱内")}
+          <details>
+            <summary className="cursor-pointer text-caption text-muted-foreground">{t("权限与风险详情")}</summary>
+            <div className="flex flex-col gap-3 pt-3">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
+                    isFull ? "bg-muted text-status-error" : "bg-muted text-foreground"
+                  }`}
+                >
+                  {isFull ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
                 </div>
-                <p className="text-caption leading-5 text-muted-foreground">
-                  {isFull
-                    ? t("允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件")
-                    : t("写入仍被锁死在当前授权项目目录与临时目录内；跳出沙箱或触碰敏感目录依然会弹窗确认")}
-                </p>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">
+                    {isFull ? t("跳出写受限沙箱") : t("限定在写受限沙箱内")}
+                  </div>
+                  <p className="text-caption leading-5 text-muted-foreground">
+                    {isFull
+                      ? t("允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件")
+                      : t("仅可写入授权项目和临时目录，访问敏感目录仍需确认。")}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-start gap-3">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-zinc-400/20 text-zinc-200">
-                <Terminal className="size-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">
-                  {isFull ? t("高危命令与系统变更") : t("开发工具与只读系统诊断")}
+              <div className="flex items-start gap-3">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                  <Terminal className="size-4" />
                 </div>
-                <p className="text-caption leading-5 text-muted-foreground">
-                  {isFull
-                    ? t("无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码")
-                    : t("自动放行沙箱内的脚本、依赖安装及只读诊断（查事件日志、驱动、服务状态），高危修改仍需确认")}
-                </p>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">
+                    {isFull ? t("高危命令与系统变更") : t("开发工具与只读系统诊断")}
+                  </div>
+                  <p className="text-caption leading-5 text-muted-foreground">
+                    {isFull
+                      ? t("无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码")
+                      : t("自动放行沙箱内的脚本、依赖安装及只读诊断（查事件日志、驱动、服务状态），高危修改仍需确认")}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-start gap-3">
-              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-                <Globe className="size-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground">
-                  {isFull ? t("网络访问与本机数据读取") : t("网络请求与高危拦截")}
+              <div className="flex items-start gap-3">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                  <Globe className="size-4" />
                 </div>
-                <p className="text-caption leading-5 text-muted-foreground">
-                  {isFull
-                    ? t("命令可访问外部网络、下载并运行远端脚本，且可读取当前系统账户有权限查看的本机文件")
-                    : t("可在沙箱内发起常规依赖下载或联网请求，但远端下载即执行等高危行为仍会拦截确认")}
-                </p>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">
+                    {isFull ? t("网络访问与本机数据读取") : t("网络请求与高危拦截")}
+                  </div>
+                  <p className="text-caption leading-5 text-muted-foreground">
+                    {isFull
+                      ? t("命令可访问外部网络、下载并运行远端脚本，且可读取当前系统账户有权限查看的本机文件")
+                      : t("可在沙箱内发起常规依赖下载或联网请求，但远端下载即执行等高危行为仍会拦截确认")}
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
+          </details>
 
           <label className="flex cursor-pointer items-center gap-2 text-caption text-foreground">
             <input
@@ -497,10 +500,10 @@ export default function TimedGrantDialog({
           ) : null}
         </div>
 
-        <p className={durationSec ? "break-words text-caption text-muted-foreground" : "text-caption text-status-warning"}>
+        <p title={summary} className={durationSec ? "grant-summary text-muted-foreground" : "grant-summary text-status-warning"}>
           {summary}
         </p>
-        <DialogFooter className="gap-2 pt-1">
+        <DialogFooter className="grant-actions">
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             {t("取消")}
           </Button>

@@ -6,6 +6,11 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Improvements
+- **Grant dialogs** keep the summary and actions in view on desktop and web. Expand the risk details as needed.
+- **Revoking grants** preserves running commands and project sessions by default. The result only shows relevant counts.
+- **Sandbox recovery** lets you check again and resume commands if previously enabled.
+
 ### Fixes
 - **Timed grant selection** stays empty after clearing, even if a Muse disappears or is disabled during a refresh.
 - **Full auto-approval** now asks you to choose one Muse on desktop and remote when switching from a multiple selection.

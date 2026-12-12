@@ -25,6 +25,7 @@ before(async () => {
   }
   const entry = output.find(a => a.isEntry).fileName;
   const css = output.find(a => a.fileName.endsWith(".css")).fileName;
+  assets.set("/approval/icon.png", await readFile("src-tauri/icons/128x128.png"));
   assets.set("/", '<link rel="stylesheet" href="/' + css + '"><div id="root"></div><script type="module" src="/' + entry + '"></script>');
   for (const file of ["index.html", "app.js", "app.css"]) {
     assets.set("/approval/" + file, await readFile("src-tauri/src/core/remote_approval_assets/" + file));
@@ -46,7 +47,7 @@ async function setup(t, remote = false, patch = {}) {
     const path = new URL(route.request().url()).pathname;
     const body = assets.get(path);
     if (!body) return route.abort();
-    const contentType = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : "text/html";
+    const contentType = path.endsWith(".png") ? "image/png" : path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : "text/html";
     return route.fulfill({ contentType: contentType + "; charset=utf-8", body });
   });
   const state = { authenticated: true, csrf_token: "fake", seq: 10, exec_enabled: true,
@@ -187,6 +188,49 @@ for (const remote of [false, true]) {
     assert.equal(remote ? args.duration_sec : args.durationSec, 3600);
   });
 
+  test(surface + " keeps the grant decision visible when details expand", async t => {
+    const { page } = await setup(t, remote);
+    await page.setViewportSize(remote ? { width: 390, height: 690 } : { width: 480, height: 400 });
+    await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+    const confirm = remote ? page.locator("#tm-confirm-btn") : page.getByRole("dialog").getByRole("button", { name: "确认开启" });
+    const details = page.getByText("权限与风险详情", { exact: true });
+    const body = page.locator(remote ? "#timed-modal-backdrop .modal-body" : ".grant-body");
+    await details.click();
+    await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.getByText("网络请求与高危拦截").waitFor();
+    const box = await confirm.boundingBox();
+    const content = await body.boundingBox();
+    assert(box.y >= content.y + content.height - 1);
+    assert(box.y + box.height <= page.viewportSize().height);
+  });
+
+  for (const optIn of [false, true]) {
+    test(surface + " revocation needs explicit consent for commands and sessions: " + optIn, async t => {
+      const active = { ...grant("A"), running_jobs: 1, active_sessions: 1 };
+      const { page, update, calls } = await setup(t, remote, { timed_grants: [active] });
+      await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
+      const modal = page.getByRole("dialog");
+      const abort = modal.getByRole("checkbox", { name: /同时中止/ });
+      const sessions = modal.getByRole("checkbox", { name: /同时清除/ });
+      assert(!await abort.isChecked());
+      assert(!await sessions.isChecked());
+      await abort.check();
+      await sessions.check();
+      await update({ timed_grants: [{ ...active, running_jobs: 2 }] });
+      assert(!await abort.isChecked());
+      assert(!await sessions.isChecked());
+      if (optIn) {
+        await abort.check();
+        await sessions.check();
+      }
+      await (remote ? page.locator("#rm-confirm-btn") : modal.getByRole("button", { name: /^收回/ })).click();
+      const [{ args }] = await calls();
+      assert.equal(remote ? args.abort_running : args.abortRunning, optIn);
+      assert.equal(remote ? args.clear_sessions : args.clearSessions, optIn);
+      if (remote) await page.getByText("已收回 1 项授权", { exact: true }).waitFor();
+    });
+  }
+
   test(surface + " sends grant IDs for both single revoke and select all", async t => {
     const timed_grants = [grant("A"), grant("B")];
     const { page, calls } = await setup(t, remote, { timed_grants });
@@ -269,11 +313,19 @@ test("empty folder draft, cancelled picker and last disk do not narrow the displ
 });
 
 test("failed sandbox probe disables effective controls and offers a recovery path", async t => {
-  const { page, update } = await setup(t, false, {
+  const { page, update, calls } = await setup(t, false, {
     exec_enabled: false, exec_available: false, sandbox_backend: "unsupported",
   });
   assert.equal(await page.locator("#exec-enabled-switch").getAttribute("aria-checked"), "false");
+  await page.getByText("已暂停", { exact: true }).waitFor();
+  assert(!await page.getByText(/Seatbelt/).isVisible());
+  await page.getByText("详情", { exact: true }).click();
   await page.getByText(/Seatbelt/).waitFor();
+  await page.getByRole("button", { name: "重新检测" }).click();
+  assert.deepEqual((await calls()).map(call => call.command), ["recheck_sandbox"]);
+  await update({ desktop: { exec_enabled: false } });
+  assert.equal(await page.getByText("取消自动恢复").count(), 0);
+  await page.getByText("已关闭", { exact: true }).waitFor();
   assert.equal(await page.locator("#auto-exec-switch").count(), 0);
   await update({ platform: "linux" });
   await page.getByText(/bubblewrap/).waitFor();

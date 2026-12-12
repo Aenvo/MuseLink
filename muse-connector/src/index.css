@@ -203,3 +203,20 @@ html:hover::-webkit-scrollbar-thumb:hover, html:hover *::-webkit-scrollbar-thumb
   [data-sonner-toast].setup-guide-toast { max-width: calc(100vw - 9rem); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+/* Keep the decision and its consequences visible while scrolling grant options. */
+[data-slot="dialog-content"].grant-dialog {
+  @apply flex max-h-[92dvh] flex-col gap-3 overflow-hidden rounded-2xl bg-card p-5 sm:max-w-[520px];
+}
+.grant-body {
+  @apply -mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-1 py-1 text-sm;
+}
+.grant-body > * {
+  flex-shrink: 0;
+}
+.grant-summary {
+  @apply line-clamp-2 shrink-0 border-t pt-3 text-caption break-all;
+}
+.grant-dialog .grant-actions {
+  @apply flex-row flex-wrap justify-end gap-2;
+}

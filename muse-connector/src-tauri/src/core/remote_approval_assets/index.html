@@ -245,40 +245,43 @@
         </div>
 
         <!-- Structured Risk Capability Card -->
-        <div class="risk-panel" id="tm-risk-panel">
-          <div class="risk-item">
-            <span id="tm-cap1-ico" class="risk-ico risk-ico-blue" aria-hidden="true"></span>
-            <div class="risk-copy">
-              <div class="risk-item-title" id="tm-cap1-title"></div>
-              <div class="risk-item-desc" id="tm-cap1-desc"></div>
+        <details id="tm-details">
+          <summary id="tm-details-label"></summary>
+          <div class="risk-panel" id="tm-risk-panel">
+            <div class="risk-item">
+              <span id="tm-cap1-ico" class="risk-ico risk-ico-blue" aria-hidden="true"></span>
+              <div class="risk-copy">
+                <div class="risk-item-title" id="tm-cap1-title"></div>
+                <div class="risk-item-desc" id="tm-cap1-desc"></div>
+              </div>
+            </div>
+            <div class="risk-item">
+              <span class="risk-ico risk-ico-slate" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" x2="20" y1="19" y2="19"></line>
+                </svg>
+              </span>
+              <div class="risk-copy">
+                <div class="risk-item-title" id="tm-cap2-title"></div>
+                <div class="risk-item-desc" id="tm-cap2-desc"></div>
+              </div>
+            </div>
+            <div class="risk-item">
+              <span class="risk-ico risk-ico-cyan" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
+                  <path d="M2 12h20"></path>
+                </svg>
+              </span>
+              <div class="risk-copy">
+                <div class="risk-item-title" id="tm-cap3-title"></div>
+                <div class="risk-item-desc" id="tm-cap3-desc"></div>
+              </div>
             </div>
           </div>
-          <div class="risk-item">
-            <span class="risk-ico risk-ico-slate" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="4 17 10 11 4 5"></polyline>
-                <line x1="12" x2="20" y1="19" y2="19"></line>
-              </svg>
-            </span>
-            <div class="risk-copy">
-              <div class="risk-item-title" id="tm-cap2-title"></div>
-              <div class="risk-item-desc" id="tm-cap2-desc"></div>
-            </div>
-          </div>
-          <div class="risk-item">
-            <span class="risk-ico risk-ico-cyan" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
-                <path d="M2 12h20"></path>
-              </svg>
-            </span>
-            <div class="risk-copy">
-              <div class="risk-item-title" id="tm-cap3-title"></div>
-              <div class="risk-item-desc" id="tm-cap3-desc"></div>
-            </div>
-          </div>
-        </div>
+        </details>
 
         <label class="checkbox-row">
           <input id="tm-ack-checkbox" class="ack-checkbox" type="checkbox" />
@@ -295,10 +298,10 @@
           <input id="tm-pin-input" class="input input-mono" type="password" autocomplete="off" />
         </label>
 
-        <div id="tm-summary" class="muted small"></div>
-        <div id="tm-error" class="alert alert-danger hidden"></div>
+        <div id="tm-error" role="alert" class="alert alert-danger hidden"></div>
       </div>
 
+      <div id="tm-summary" class="muted small"></div>
       <div class="modal-actions">
         <button id="tm-cancel-btn" class="btn btn-secondary" type="button"></button>
         <button id="tm-confirm-btn" class="btn btn-warn-confirm" type="button" disabled></button>
@@ -342,23 +345,20 @@
           <div id="rm-grant-list" class="check-list-box"></div>
         </div>
 
-        <label class="checkbox-row">
-          <input id="rm-abort-checkbox" class="ack-checkbox tier-full" type="checkbox" checked />
+        <label id="rm-abort-row" class="checkbox-row hidden">
+          <input id="rm-abort-checkbox" class="ack-checkbox tier-full" type="checkbox" />
           <span id="rm-abort-label"></span>
         </label>
 
         <label id="rm-sessions-row" class="checkbox-row hidden">
-          <input id="rm-sessions-checkbox" class="ack-checkbox" type="checkbox" checked />
+          <input id="rm-sessions-checkbox" class="ack-checkbox" type="checkbox" />
           <span id="rm-sessions-label"></span>
         </label>
 
-        <div id="rm-warning-box" class="revoke-warn-box hidden"></div>
-        <div id="rm-error" class="alert alert-danger hidden"></div>
       </div>
 
-      <div class="modal-actions modal-actions-flex">
+      <div class="modal-actions">
         <button id="rm-cancel-btn" class="btn btn-secondary" type="button"></button>
-        <button id="rm-pick-all-btn" class="btn btn-outline hidden" type="button"></button>
         <button id="rm-confirm-btn" class="btn btn-danger-confirm" type="button" disabled></button>
       </div>
     </div>

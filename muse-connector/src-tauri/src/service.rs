@@ -2327,6 +2327,14 @@ impl ServiceController {
         self.exec.attach_notifier(notifier);
     }
 
+    pub async fn recheck_sandbox(&self) -> bool {
+        // Refresh capability only. A concurrent opt-out must remain in effect.
+        let _operation = self.runtime.lock().await;
+        let available = self.exec.refresh_backend().is_some();
+        self.status.send_modify(|_| {});
+        available
+    }
+
     pub async fn set_exec_enabled(&self, enabled: bool) -> Result<(), String> {
         if enabled && !crate::core::sandbox::platform_exec_supported() {
             return Err(msg(
@@ -4185,6 +4193,7 @@ mod tests {
                 assert_eq!(roots["exec"], enabled);
             }
         };
+        assert!(!controller.recheck_sandbox().await);
         assert_effective(false).await;
         assert!(controller.set_exec_enabled(true).await.is_err());
         assert!(profile.load_desktop().unwrap().exec_enabled);
@@ -4204,13 +4213,17 @@ mod tests {
             SandboxBackend::LinuxLandlock,
         ] {
             TEST_BACKEND.set(Some(backend));
-            controller.set_exec_enabled(true).await.unwrap();
+            assert!(controller.recheck_sandbox().await);
             assert_effective(true).await;
             TEST_BACKEND.set(Some(SandboxBackend::Unsupported));
             assert!(controller.set_exec_enabled(true).await.is_err());
             assert_effective(false).await;
         }
         controller.set_exec_enabled(false).await.unwrap();
+        assert!(!profile.load_desktop().unwrap().exec_enabled);
+        TEST_BACKEND.set(Some(SandboxBackend::MacosSeatbelt));
+        assert!(controller.recheck_sandbox().await);
+        assert_effective(false).await;
         assert!(!profile.load_desktop().unwrap().exec_enabled);
         TEST_BACKEND.set(None);
         controller.set_exec_enabled(true).await.unwrap();

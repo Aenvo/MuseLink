@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import FileAccessPanel from "@/components/file-access-panel";
 import RemoteApprovalPanel from "@/components/remote-approval-panel";
@@ -57,6 +58,14 @@ export default function Roots({
 
   const busy = !!bridge.busy;
   const execEnabled = snapshot.exec_enabled;
+  const sandboxMissing = snapshot.sandbox_backend === "unsupported";
+  const paused = sandboxMissing && snapshot.desktop.exec_enabled;
+  const recheckSandbox = async () => {
+    const result = await bridge.run<boolean>(t("正在检测沙箱"), "recheck_sandbox");
+    if (!result.ok) return;
+    if (result.data) toast.success(t("沙箱可用"));
+    else toast.warning(t("沙箱仍不可用，请查看详情。"));
+  };
   const execAvailable = snapshot.exec_available;
   const execSessions = snapshot.exec_sessions;
   const safeSessionPage = Math.min(Math.max(1, sessionPage), totalSessionPages);
@@ -93,36 +102,47 @@ export default function Roots({
                       {t("允许 Muse 执行本机命令")}
                     </label>
                     <Badge
-                      variant="outline"
+                      variant={paused ? "warning" : "outline"}
                       className={execEnabled ? "border-status-success text-status-success" : undefined}
                     >
-                      {execEnabled ? t("写受限沙箱") : t("已关闭")}
+                      {execEnabled ? t("写受限沙箱") : paused ? t("已暂停") : t("已关闭")}
                     </Badge>
                   </div>
-                  <p className="text-caption text-muted-foreground">
-                    {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 Shell。命令默认运行在写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
-                  </p>
+                  {sandboxMissing ? (
+                    <div className="flex flex-col gap-2 text-caption">
+                      <p role="status" className="text-status-warning">
+                        {paused ? t("沙箱不可用。重新检测或重启时，检测通过后会自动恢复。") : t("沙箱不可用，暂时无法开启命令执行。")}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={recheckSandbox}>
+                          {t("重新检测")}
+                        </Button>
+                        {paused && (
+                          <Button type="button" size="sm" variant="ghost" disabled={busy}
+                            onClick={() => void bridge.run(t("正在关闭命令执行"), "set_exec_enabled", { enabled: false })}>
+                            {t("取消自动恢复")}
+                          </Button>
+                        )}
+                      </div>
+                      <details className="text-muted-foreground">
+                        <summary className="cursor-pointer">{t("详情")}</summary>
+                        <p>{snapshot.platform === "macos"
+                          ? t("请检查系统的 Seatbelt 沙箱工具 /usr/bin/sandbox-exec 是否可用。")
+                          : snapshot.platform === "linux"
+                            ? t("请安装 bubblewrap 或启用 Landlock。")
+                            : t("请检查系统沙箱是否可用。")}</p>
+                      </details>
+                    </div>
+                  ) : (
+                    <p className="text-caption text-muted-foreground">
+                      {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 Shell。命令默认运行在写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
+                    </p>
+                  )}
                   {snapshot.file_access?.mode === "full" && execEnabled ? (
                     <p className="text-caption text-muted-foreground">
                       {t("整机磁盘授权下，命令沙箱仅在具体子文件夹内运行，不可直接以盘符根目录作为工作目录。")}
                     </p>
                   ) : null}
-                  {snapshot.sandbox_backend === "unsupported" && (
-                    <div role="status" className="text-caption text-status-warning">
-                      {snapshot.platform === "macos"
-                        ? t("未检测到可用的 Seatbelt 沙箱。请检查 /usr/bin/sandbox-exec 后重新开启命令执行。")
-                        : t("未检测到可用的沙箱。请安装 bubblewrap 或启用 Landlock，再重新开启命令执行。")}
-                      {snapshot.desktop.exec_enabled && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          {t("已保留开启偏好，重启时将重新检测。")}
-                          <Button size="sm" variant="outline" disabled={busy}
-                            onClick={() => void bridge.run(t("正在关闭命令执行"), "set_exec_enabled", { enabled: false })}>
-                            {t("取消自动恢复")}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  )}
                   {!snapshot.agent_enabled ? (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <span className="text-caption text-status-warning">
@@ -141,7 +161,7 @@ export default function Roots({
                 <Switch
                   id="exec-enabled-switch"
                   checked={execEnabled}
-                  disabled={busy || !snapshot.agent_enabled}
+                  disabled={busy || !snapshot.agent_enabled || sandboxMissing}
                   onCheckedChange={(next) => {
                     if (next) {
                       confirm({

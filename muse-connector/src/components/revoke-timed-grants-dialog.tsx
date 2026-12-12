@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
@@ -32,8 +32,12 @@ export function formatTimedRemaining(msLeft: number, t: ReturnType<typeof useLan
 
 export function reportRevocation(result: RevokeTimedOutcome, t: ReturnType<typeof useLanguage>["t"]) {
   const notify = result.skipped_grants ? toast.warning : toast.success;
-  notify(t("已收回 {0} 项，跳过已变更或失效的 {1} 项。中止 {2} 个命令，清除 {3} 个会话。",
-    result.revoked_grants, result.skipped_grants, result.aborted_jobs, result.cleared_sessions));
+  notify([
+    result.revoked_grants && t("已收回 {0} 项授权", result.revoked_grants),
+    result.skipped_grants && t("已跳过 {0} 项已变更或失效的授权", result.skipped_grants),
+    result.aborted_jobs && t("已中止 {0} 个运行中命令", result.aborted_jobs),
+    result.cleared_sessions && t("已清除 {0} 个会话", result.cleared_sessions),
+  ].filter(Boolean).join(" · ") || t("没有可收回的授权"));
 }
 
 export default function RevokeTimedGrantsDialog({
@@ -50,7 +54,7 @@ export default function RevokeTimedGrantsDialog({
   const { t } = useLanguage();
   const grants = bridge.snapshot?.timed_grants ?? [];
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [abortRunning, setAbortRunning] = useState(true);
+  const [abortRunning, setAbortRunning] = useState(false);
   const [clearSessions, setClearSessions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -64,8 +68,6 @@ export default function RevokeTimedGrantsDialog({
 
   useEffect(() => {
     if (!open) return;
-    setAbortRunning(true);
-    setClearSessions(false);
     const valid = new Set(grants.map((g) => g.grant_id));
     if (preselectedIds) {
       const next = preselectedIds.filter((id) => valid.has(id));
@@ -102,6 +104,12 @@ export default function RevokeTimedGrantsDialog({
     () => selectedGrants.reduce((sum, g) => sum + g.active_sessions, 0),
     [selectedGrants],
   );
+  const selectionKey = JSON.stringify(selectedIds);
+  useLayoutEffect(() => {
+    setAbortRunning(false);
+    setClearSessions(false);
+  }, [open, selectionKey, selectedRunningJobs, selectedSessions]);
+
   const willAbort = abortRunning && selectedRunningJobs > 0;
 
   const toggleGrant = (id: string) => {
@@ -132,20 +140,18 @@ export default function RevokeTimedGrantsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] sm:max-w-[520px] gap-4 overflow-y-auto rounded-2xl border-border bg-card p-6">
+      <DialogContent className="grant-dialog">
         <DialogHeader className="gap-1.5">
           <DialogTitle className="flex items-center gap-2 text-[17px] leading-6 font-bold text-foreground">
             <AlertTriangle className={willAbort ? "size-[18px] shrink-0 text-status-error" : "size-[18px] shrink-0 text-status-warning"} />
             <span>{t("收回限时免审批")}</span>
           </DialogTitle>
           <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
-            {isMultiMode
-              ? t("勾选要收回免审批权限的 Muse；正在运行的命令可按需一并中止。")
-              : t("确认收回该 Muse 的限时免审批权限；正在运行的命令可按需一并中止。")}
+            {t("默认只收回免审批权限，正在运行的命令会继续执行。")}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-4 text-sm">
+        <div className="grant-body">
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-caption font-medium text-muted-foreground">{t("活跃的限时免审批")}</span>
@@ -178,7 +184,7 @@ export default function RevokeTimedGrantsDialog({
               <ScrollArea
                 type="hover"
                 scrollHideDelay={150}
-                className="[&>[data-slot=scroll-area-viewport]]:min-h-[136px] [&>[data-slot=scroll-area-viewport]]:max-h-[350px]"
+                className="[&>[data-slot=scroll-area-viewport]]:max-h-[350px]"
               >
                 <div className="flex flex-col gap-1.5">
                   {grants.map((grant) => {
@@ -251,14 +257,14 @@ export default function RevokeTimedGrantsDialog({
                     onChange={(e) => setClearSessions(e.target.checked)}
                     className="size-4 shrink-0 cursor-pointer rounded accent-checkbox-info"
                   />
-                  <span>{t("同时清空关联的 4 小时项目会话的临时授权（{0} 项）", selectedSessions)}</span>
+                  <span>{t("同时清除 4 小时项目会话授权（{0} 项）", selectedSessions)}</span>
                 </label>
               ) : null}
             </div>
           ) : null}
         </div>
 
-        <DialogFooter className="gap-2 pt-1">
+        <DialogFooter className="grant-actions">
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             {t("取消")}
           </Button>

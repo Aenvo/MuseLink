@@ -1062,7 +1062,7 @@ select,
   width: 100%;
   max-width: 512px;
   max-height: 92vh;
-  overflow-y: auto;
+  max-height: 92dvh;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
@@ -1121,9 +1121,43 @@ select,
 }
 
 .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  margin: -3px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
+}
+
+#tm-details summary {
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+#tm-details[open] summary {
+  margin-bottom: 8px;
+}
+
+#tm-summary {
+  flex-shrink: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+#tm-lead.full {
+  color: var(--status-error);
 }
 
 .segmented {
@@ -1563,7 +1597,7 @@ select,
   }
 
   .modal-body {
-    gap: 14px;
+    gap: 12px;
   }
 
   .seg-btn {
@@ -1574,13 +1608,24 @@ select,
 
   .preset-row {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 8px;
   }
 
   .preset-btn {
-    width: 100%;
-    height: 40px;
+    grid-column: span 2;
+    min-height: 40px;
+    height: auto;
+    padding: 6px 4px;
+    overflow-wrap: anywhere;
+  }
+
+  .preset-btn[data-sec^="custom"] {
+    grid-column: span 3;
+  }
+
+  .preset-row:has(#tm-custom-days-btn.hidden) #tm-custom-btn {
+    grid-column: 1 / -1;
   }
 
   .risk-panel {
@@ -1787,27 +1832,4 @@ select,
   background: rgba(245, 158, 11, 0.12);
   color: var(--status-warning);
   border: 1px solid rgba(245, 158, 11, 0.32);
-}
-
-.revoke-warn-box {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--danger-border);
-  background: var(--danger-surface);
-  color: var(--danger-foreground);
-  font-size: 12.5px;
-  line-height: 18px;
-}
-
-.revoke-warn-box.tone-warn {
-  border-color: rgba(245, 158, 11, 0.4);
-  background: rgba(245, 158, 11, 0.1);
-  color: var(--status-warning);
-}
-
-.modal-actions-flex {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
 }

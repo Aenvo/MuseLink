@@ -41,7 +41,6 @@
       timedDaysShort: "{0}天",
       bannerMultiSuffix: "等 {0} 个令牌",
       bannerKillBtn: "收回授权",
-      tmLeadMultiSandbox: "已选的 {0} 个 Muse 令牌将在限定时间内同时自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。",
       tmSelectUngranted: "全选未授权",
       tmSelectAll: "全选",
       tmClearSelection: "清空",
@@ -53,22 +52,15 @@
       tmDaysUnit: "天（1–7，上限 7 天）",
       tmLongDaysConfirmLabel: "超过 24 小时的沙箱免审批需二次确认：请输入天数数字「{0}」",
       rmTitle: "收回限时免审批",
-      rmLead: "勾选要收回免审批权限的 Muse；正在运行的命令可按需一并中止。",
+      rmLead: "默认只收回免审批权限，正在运行的命令会继续执行。",
       rmListLabel: "活跃的限时免审批",
       rmToggleAll: "全选",
       rmUnselectAll: "取消全选",
       rmSelectRunning: "仅选运行中",
-      rmAbortLabel: "同时中止所选 Muse 正在运行的命令（将中止 {0} 个命令）",
-      rmAbortLabelIdle: "同时中止所选 Muse 正在运行的命令（所选当前无运行中命令）",
-      rmSessionsLabel: "同时清空所选 Muse 的 4 小时项目会话授权（共 {0} 项）",
-      rmWarnAllAbort: "将收回全部 {0} 个 Muse 的限时免审批，并立即中止其 {1} 个运行中命令。",
-      rmWarnAllIdle: "将收回全部 {0} 个 Muse 的限时免审批，当前无运行中命令受影响。",
-      rmWarnPartialAbort: "将收回所选 {0} 个 Muse 的限时免审批，并立即中止其 {1} 个运行中命令。",
-      rmPickAllBtn: "一键收回全部",
-      rmConfirmSelected: "收回所选（{0}）",
-      rmConfirmSelectedAbort: "收回所选并中止（{0}）",
-      rmConfirmAll: "收回全部授权",
-      rmConfirmAllAbort: "收回全部并中止",
+      rmAbortLabel: "同时中止所选 Muse 正在运行的所有命令（{0} 个）",
+      rmSessionsLabel: "同时清除 4 小时项目会话授权（{0} 项）",
+      rmConfirmSelected: "收回 {0} 项授权",
+      rmConfirmSelectedAbort: "收回并中止 {0} 个命令",
       sessionsTitle: "允许目录 4 小时授权",
       sessionsSub: "曾点击「允许此目录 4 小时」的沙箱内会话授权。",
       sessionsRevokeAll: "全部撤销",
@@ -101,8 +93,8 @@
       tierSandboxShort: "沙箱内免审批",
       tmTitleFull: "要开启完全放行吗？",
       tmTitleSandbox: "要开启沙箱内限时免审批吗？",
-      tmLeadFull: "选定的 Muse 令牌将在限定时间内直接运行高风险与非沙箱命令。",
-      tmLeadSandbox: "选定的 Muse 令牌将在限定时间内自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。",
+      tmLeadFull: "高风险命令和沙箱外命令无需审批，可修改或删除本机文件。",
+      tmLeadSandbox: "仅自动批准沙箱内的中低风险命令，其他命令仍需审批。",
       tmTokenLabel: "Muse 令牌",
       tmTierLabel: "自动执行档位",
       tmTierSandbox: "沙箱内免审批",
@@ -116,7 +108,7 @@
       tmCap1TitleFull: "跳出写受限沙箱",
       tmCap1TitleSandbox: "限定在写受限沙箱内",
       tmCap1DescFull: "允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件",
-      tmCap1DescSandbox: "写入仍被锁死在当前授权项目目录与临时目录内；跳出沙箱或触碰敏感目录依然会弹窗确认",
+      tmCap1DescSandbox: "仅可写入授权项目和临时目录，访问敏感目录仍需确认。",
       tmCap2TitleFull: "高危命令与系统变更",
       tmCap2TitleSandbox: "开发工具与只读系统诊断",
       tmCap2DescFull: "无需逐次确认即可执行受控 Shell 脚本、修改系统配置与服务、强制删除或推送代码",
@@ -148,7 +140,12 @@
       errSaveFailed: "本机保存失败，会话仍有效，请重试。",
       errGeneric: "操作失败：",
       toastApproved: "已处理审批决定。",
-      rmResult: "已收回 {0} 项，跳过已变更或失效的 {1} 项。中止 {2} 个命令，清除 {3} 个会话。",
+      tmDetails: "权限与风险详情",
+      rmRevoked: "已收回 {0} 项授权",
+      rmSkipped: "已跳过 {0} 项已变更或失效的授权",
+      rmStopped: "已中止 {0} 个运行中命令",
+      rmCleared: "已清除 {0} 个会话",
+      rmEmpty: "没有可收回的授权",
       tmInvalidDuration: "请填写范围内的整数时长。",
       tmChoose: "请选择 Muse",
       tmHoursShort: "{0} 小时",
@@ -232,7 +229,6 @@
       timedDaysShort: "{0}d",
       bannerMultiSuffix: "+{0} more",
       bannerKillBtn: "Revoke",
-      tmLeadMultiSandbox: "The {0} selected Muse tokens will auto-approve low/medium sandboxed commands for the selected duration; high-risk and unsandboxed commands still require manual approval.",
       tmSelectUngranted: "Select ungranted",
       tmSelectAll: "Select all",
       tmClearSelection: "Clear",
@@ -244,22 +240,15 @@
       tmDaysUnit: "days (1–7 max)",
       tmLongDaysConfirmLabel: "Sandbox auto-approve over 24h requires confirmation: type \"{0}\"",
       rmTitle: "Revoke Timed Auto-Approve",
-      rmLead: "Select the Muse tokens to revoke. Running commands can optionally be aborted together.",
+      rmLead: "By default, revoking auto-approval leaves running commands in progress.",
       rmListLabel: "Active Timed Grants",
       rmToggleAll: "Select all",
       rmUnselectAll: "Unselect all",
       rmSelectRunning: "Running only",
-      rmAbortLabel: "Also abort running commands for selected Muse(s) ({0} running)",
-      rmAbortLabelIdle: "Also abort running commands for selected Muse(s) (none running)",
-      rmSessionsLabel: "Also clear 4-hour folder sessions for selected Muse(s) ({0} active)",
-      rmWarnAllAbort: "This will revoke all {0} timed grants and immediately abort {1} running command(s).",
-      rmWarnAllIdle: "This will revoke all {0} timed grants. No running commands are affected.",
-      rmWarnPartialAbort: "This will revoke {0} selected timed grant(s) and immediately abort {1} running command(s).",
-      rmPickAllBtn: "Revoke All",
-      rmConfirmSelected: "Revoke Selected ({0})",
-      rmConfirmSelectedAbort: "Revoke & Abort ({0})",
-      rmConfirmAll: "Revoke All Grants",
-      rmConfirmAllAbort: "Revoke All & Abort",
+      rmAbortLabel: "Also stop all running commands for the selected Muse tokens ({0})",
+      rmSessionsLabel: "Also clear 4-hour project sessions ({0})",
+      rmConfirmSelected: "Revoke ({0})",
+      rmConfirmSelectedAbort: "Revoke and stop ({0})",
       sessionsTitle: "4-Hour Folder Grants",
       sessionsSub: "Sandboxed directory sessions approved via \"Allow Folder 4h\".",
       sessionsRevokeAll: "Revoke All",
@@ -292,8 +281,8 @@
       tierSandboxShort: "Sandbox Auto",
       tmTitleFull: "Enable Full Auto-Approve?",
       tmTitleSandbox: "Enable Sandbox Auto-Approve?",
-      tmLeadFull: "The selected Muse token will directly run high-risk and unsandboxed commands for the selected duration.",
-      tmLeadSandbox: "The selected Muse token will auto-approve low/medium sandboxed commands; high-risk and unsandboxed commands still require manual approval.",
+      tmLeadFull: "High-risk commands and commands outside the sandbox can run without approval and may change or delete local files.",
+      tmLeadSandbox: "Only low- and medium-risk sandboxed commands run without approval. Other commands still require approval.",
       tmTokenLabel: "Muse Token",
       tmTierLabel: "Auto-Execution Tier",
       tmTierSandbox: "Sandbox Auto",
@@ -307,7 +296,7 @@
       tmCap1TitleFull: "Escape write-restricted sandbox",
       tmCap1TitleSandbox: "Stays inside write-restricted sandbox",
       tmCap1DescFull: "Commands may leave the project folder and modify or delete any file writable by your OS user account",
-      tmCap1DescSandbox: "Writes remain locked to the authorized project folder and temp dir; unsandboxed or sensitive-path requests still prompt",
+      tmCap1DescSandbox: "Writes are limited to the authorized project and temporary folders. Sensitive folders still require confirmation.",
       tmCap2TitleFull: "High-risk commands & system changes",
       tmCap2TitleSandbox: "Dev tools & read-only diagnostics",
       tmCap2DescFull: "Run shell scripts, modify system configuration/services, force-delete files, or push code without per-command prompts",
@@ -339,7 +328,12 @@
       errSaveFailed: "Could not save changes on the host; session is still active. Please retry.",
       errGeneric: "Action failed: ",
       toastApproved: "Approval decision submitted.",
-      rmResult: "Revoked {0}, skipped {1} changed or expired. Stopped {2} commands and cleared {3} sessions.",
+      tmDetails: "Permissions and risks",
+      rmRevoked: "Grants revoked: {0}",
+      rmSkipped: "Changed or expired grants skipped: {0}",
+      rmStopped: "Commands stopped: {0}",
+      rmCleared: "Sessions cleared: {0}",
+      rmEmpty: "No grants to revoke",
       tmInvalidDuration: "Enter a whole number within the allowed range.",
       tmChoose: "Select a Muse",
       tmHoursShort: "{0} h",
@@ -423,7 +417,6 @@
       timedDaysShort: "{0}日",
       bannerMultiSuffix: "ほか {0} 件",
       bannerKillBtn: "許可を取り消す",
-      tmLeadMultiSandbox: "選択した {0} 件の Muse トークンは指定時間内、サンドボックス内の中低リスクコマンドを自動許可します。高リスク・非サンドボックスは引き続き手動確認が必要です。",
       tmSelectUngranted: "未許可を全選択",
       tmSelectAll: "すべて選択",
       tmClearSelection: "クリア",
@@ -435,22 +428,15 @@
       tmDaysUnit: "日（1–7、上限 7 日）",
       tmLongDaysConfirmLabel: "24 時間を超えるサンドボックス自動承認は追加確認が必要です：日数「{0}」を入力してください",
       rmTitle: "期限付き自動承認を取り消す",
-      rmLead: "自動承認を取り消す Muse を選択してください。実行中のコマンドもまとめて中断できます。",
+      rmLead: "既定では自動承認のみを取り消し、実行中のコマンドはそのまま続行します。",
       rmListLabel: "有効な期限付き自動承認",
       rmToggleAll: "すべて選択",
       rmUnselectAll: "選択解除",
       rmSelectRunning: "実行中のみ",
-      rmAbortLabel: "選択した Muse の実行中コマンドも中断する（{0} 件実行中）",
-      rmAbortLabelIdle: "選択した Muse の実行中コマンドも中断する（実行中なし）",
-      rmSessionsLabel: "選択した Muse の 4 時間フォルダ許可もクリアする（計 {0} 件）",
-      rmWarnAllAbort: "全 {0} 件の自動承認を取り消し、実行中のコマンド {1} 件を直ちに中断します。",
-      rmWarnAllIdle: "全 {0} 件の自動承認を取り消します。実行中のコマンドはありません。",
-      rmWarnPartialAbort: "選択した {0} 件の自動承認を取り消し、実行中のコマンド {1} 件を直ちに中断します。",
-      rmPickAllBtn: "すべて取り消す",
-      rmConfirmSelected: "選択を取り消す（{0}）",
-      rmConfirmSelectedAbort: "選択を取り消して中断（{0}）",
-      rmConfirmAll: "すべて取り消す",
-      rmConfirmAllAbort: "すべて取り消して中断",
+      rmAbortLabel: "選択した Muse の実行中のコマンドをすべて中断する（{0} 件）",
+      rmSessionsLabel: "4 時間のプロジェクトセッション許可も解除する（{0} 件）",
+      rmConfirmSelected: "{0} 件取り消す",
+      rmConfirmSelectedAbort: "取り消して {0} 件中断",
       sessionsTitle: "フォルダ 4 時間許可",
       sessionsSub: "「このフォルダを 4 時間許可」で付与されたサンドボックス内セッションです。",
       sessionsRevokeAll: "すべて取消",
@@ -483,8 +469,8 @@
       tierSandboxShort: "サンドボックス自動",
       tmTitleFull: "完全許可を有効にしますか？",
       tmTitleSandbox: "サンドボックス内一時自動承認を有効にしますか？",
-      tmLeadFull: "選択した Muse トークンは指定時間内、高リスクおよび非サンドボックスコマンドを直接実行します。",
-      tmLeadSandbox: "選択した Muse トークンは指定時間内、サンドボックス内の中低リスクコマンドを自動許可します。高リスク・非サンドボックスは引き続き手動確認が必要です。",
+      tmLeadFull: "高リスクのコマンドやサンドボックス外のコマンドも承認なしで実行でき、ローカルファイルの変更や削除が可能になります。",
+      tmLeadSandbox: "サンドボックス内の低・中リスクのコマンドのみ自動承認します。ほかのコマンドには承認が必要です。",
       tmTokenLabel: "Muse トークン",
       tmTierLabel: "自動実行レベル",
       tmTierSandbox: "サンドボックス自動",
@@ -498,7 +484,7 @@
       tmCap1TitleFull: "書き込み制限サンドボックス外での実行",
       tmCap1TitleSandbox: "書き込み制限サンドボックス内に限定",
       tmCap1DescFull: "プロジェクトフォルダー外のファイルも、現在の OS アカウント権限で変更・削除できます",
-      tmCap1DescSandbox: "書き込みは許可済みプロジェクトと一時フォルダーに限定され、非サンドボックスや機密領域は引き続き確認が出ます",
+      tmCap1DescSandbox: "書き込みは許可したプロジェクトと一時フォルダに限られます。機密フォルダへのアクセスには確認が必要です。",
       tmCap2TitleFull: "高リスクコマンドとシステム変更",
       tmCap2TitleSandbox: "開発ツールと読み取り専用診断",
       tmCap2DescFull: "シェルスクリプト、システム設定・サービス変更、強制削除やコードプッシュを確認なしで実行します",
@@ -530,7 +516,12 @@
       errSaveFailed: "ホスト側で保存できなかったためセッションは有効なままです。再試行してください。",
       errGeneric: "操作に失敗しました：",
       toastApproved: "承認結果を送信しました。",
-      rmResult: "{0} 件を取り消し、変更・失効した {1} 件を除外しました。コマンド {2} 件を中止し、セッション {3} 件を解除しました。",
+      tmDetails: "権限とリスクの詳細",
+      rmRevoked: "許可を {0} 件取り消しました",
+      rmSkipped: "変更または失効した許可を {0} 件スキップしました",
+      rmStopped: "実行中のコマンドを {0} 件中断しました",
+      rmCleared: "セッションを {0} 件解除しました",
+      rmEmpty: "取り消せる許可はありません",
       tmInvalidDuration: "範囲内の整数を入力してください。",
       tmChoose: "Muse を選択してください",
       tmHoursShort: "{0} 時間",
@@ -614,7 +605,6 @@
       timedDaysShort: "{0}일",
       bannerMultiSuffix: "외 {0}개",
       bannerKillBtn: "권한 회수",
-      tmLeadMultiSandbox: "선택한 {0}개의 Muse 토큰이 지정 시간 동안 샌드박스 내 중·저위험 명령을 동시에 자동 승인합니다. 고위험·비샌드박스는 계속 수동 확인이 필요합니다.",
       tmSelectUngranted: "미허용 전체 선택",
       tmSelectAll: "전체 선택",
       tmClearSelection: "선택 해제",
@@ -626,22 +616,15 @@
       tmDaysUnit: "일 (1–7, 최대 7일)",
       tmLongDaysConfirmLabel: "24시간 초과 샌드박스 자동 승인은 추가 확인이 필요합니다: 일수 숫자 \"{0}\" 입력",
       rmTitle: "시간 제한 자동 승인 회수",
-      rmLead: "자동 승인을 회수할 Muse를 선택하세요. 실행 중인 명령도 함께 중단할 수 있습니다.",
+      rmLead: "기본적으로 자동 승인 권한만 회수하며 실행 중인 명령은 계속됩니다.",
       rmListLabel: "활성 시간 제한 자동 승인",
       rmToggleAll: "전체 선택",
       rmUnselectAll: "선택 해제",
       rmSelectRunning: "실행 중만 선택",
-      rmAbortLabel: "선택한 Muse의 실행 중인 명령도 함께 중단 ({0}건 실행 중)",
-      rmAbortLabelIdle: "선택한 Muse의 실행 중인 명령도 함께 중단 (실행 중인 명령 없음)",
-      rmSessionsLabel: "선택한 Muse의 4시간 폴더 세션도 함께 초기화 (총 {0}건)",
-      rmWarnAllAbort: "전체 {0}개 Muse의 자동 승인을 회수하고 실행 중인 명령 {1}건을 즉시 중단합니다.",
-      rmWarnAllIdle: "전체 {0}개 Muse의 자동 승인을 회수합니다. 실행 중인 명령은 없습니다.",
-      rmWarnPartialAbort: "선택한 {0}개 Muse의 자동 승인을 회수하고 실행 중인 명령 {1}건을 즉시 중단합니다.",
-      rmPickAllBtn: "모두 회수",
-      rmConfirmSelected: "선택 회수 ({0})",
-      rmConfirmSelectedAbort: "선택 회수 및 중단 ({0})",
-      rmConfirmAll: "모든 권한 회수",
-      rmConfirmAllAbort: "모두 회수 및 중단",
+      rmAbortLabel: "선택한 Muse에서 실행 중인 모든 명령도 중단({0}개)",
+      rmSessionsLabel: "4시간 프로젝트 세션 권한도 삭제({0}개)",
+      rmConfirmSelected: "권한 {0}개 회수",
+      rmConfirmSelectedAbort: "회수 및 명령 {0}개 중단",
       sessionsTitle: "폴더 4시간 허용",
       sessionsSub: "「이 폴더 4시간 허용」으로 부여된 샌드박스 내 세션 권한입니다.",
       sessionsRevokeAll: "모두 철회",
@@ -674,8 +657,8 @@
       tierSandboxShort: "샌드박스 자동",
       tmTitleFull: "전체 허용을 켜시겠습니까?",
       tmTitleSandbox: "샌드박스 내 시간 제한 자동 승인을 켜시겠습니까?",
-      tmLeadFull: "선택한 Muse 토큰이 지정 시간 동안 고위험 및 비샌드박스 명령을 바로 실행합니다.",
-      tmLeadSandbox: "선택한 Muse 토큰이 지정 시간 동안 샌드박스 내 중·저위험 명령을 자동 승인합니다. 고위험·비샌드박스는 계속 수동 확인이 필요합니다.",
+      tmLeadFull: "고위험 명령과 샌드박스 밖의 명령도 승인 없이 실행되어 로컬 파일을 변경하거나 삭제할 수 있습니다.",
+      tmLeadSandbox: "샌드박스 내 저위험 및 중위험 명령만 자동 승인합니다. 다른 명령에는 승인이 필요합니다.",
       tmTokenLabel: "Muse 토큰",
       tmTierLabel: "자동 실행 단계",
       tmTierSandbox: "샌드박스 자동",
@@ -689,7 +672,7 @@
       tmCap1TitleFull: "쓰기 제한 샌드박스 해제",
       tmCap1TitleSandbox: "쓰기 제한 샌드박스 내부로 제한",
       tmCap1DescFull: "프로젝트 폴더 제한을 벗어나 현재 시스템 계정이 쓸 수 있는 모든 위치의 파일을 수정·삭제할 수 있습니다",
-      tmCap1DescSandbox: "쓰기는 허용된 프로젝트 폴더와 임시 폴더로 고정되며, 비샌드박스나 민감 경로 접근은 계속 확인 팝업이 뜹니다",
+      tmCap1DescSandbox: "허용한 프로젝트와 임시 폴더에만 쓸 수 있습니다. 민감한 폴더에 접근하려면 확인이 필요합니다.",
       tmCap2TitleFull: "고위험 명령 및 시스템 변경",
       tmCap2TitleSandbox: "개발 도구 및 읽기 전용 진단",
       tmCap2DescFull: "매번 확인 없이 셸 스크립트 실행, 시스템 설정·서비스 변경, 강제 삭제 및 코드 푸시를 수행합니다",
@@ -721,7 +704,12 @@
       errSaveFailed: "호스트에 저장하지 못해 세션이 유지되고 있습니다. 다시 시도하세요.",
       errGeneric: "작업 실패: ",
       toastApproved: "승인 결정을 전송했습니다.",
-      rmResult: "{0}건을 회수하고 변경되거나 만료된 {1}건을 건너뛰었습니다. 명령 {2}개를 중단하고 세션 {3}개를 해제했습니다.",
+      tmDetails: "권한 및 위험 상세 정보",
+      rmRevoked: "권한 {0}개 회수",
+      rmSkipped: "변경되거나 만료된 권한 {0}개 건너뜀",
+      rmStopped: "실행 중인 명령 {0}개 중단",
+      rmCleared: "세션 {0}개 삭제",
+      rmEmpty: "회수할 권한이 없습니다",
       tmInvalidDuration: "허용 범위 안의 정수를 입력하세요.",
       tmChoose: "Muse를 선택하세요",
       tmHoursShort: "{0}시간",
@@ -805,6 +793,7 @@
 
   // Revoke modal state
   let revokeSelectedGrants = new Set();
+  let revokeScope;
   let revokeSubmitting = false;
 
   const $ = (id) => document.getElementById(id);
@@ -1783,8 +1772,13 @@
       const res = await apiPost("/approval/api/timed-grants/revoke", payload);
       if (res.state) applyState(res.state);
       const result = res.outcome;
-      showToast(t().rmResult.replace("{0}", result.revoked_grants).replace("{1}", result.skipped_grants)
-        .replace("{2}", result.aborted_jobs).replace("{3}", result.cleared_sessions));
+      const d = t();
+      showToast([
+        result.revoked_grants && d.rmRevoked.replace("{0}", result.revoked_grants),
+        result.skipped_grants && d.rmSkipped.replace("{0}", result.skipped_grants),
+        result.aborted_jobs && d.rmStopped.replace("{0}", result.aborted_jobs),
+        result.cleared_sessions && d.rmCleared.replace("{0}", result.cleared_sessions),
+      ].filter(Boolean).join(" · ") || d.rmEmpty);
       return true;
     } catch (err) {
       showToast(errorMessage(err.code));
@@ -1802,10 +1796,9 @@
     } else {
       revokeSelectedGrants = new Set(grants.map((g) => g.grant_id));
     }
-    $("rm-abort-checkbox").checked = true;
-    $("rm-sessions-checkbox").checked = true;
-    $("rm-error").classList.add("hidden");
+    revokeScope = null;
     $("revoke-modal-backdrop").classList.remove("hidden");
+    $("revoke-modal-backdrop").querySelector(".modal-body").scrollTop = 0;
     renderRevokeModal();
   }
 
@@ -1905,55 +1898,26 @@
     const selectedGrants = grants.filter((g) => revokeSelectedGrants.has(g.grant_id));
     const selectedRunning = selectedGrants.reduce((acc, g) => acc + (g.running_jobs || 0), 0);
     const selectedSessions = selectedGrants.reduce((acc, g) => acc + (g.active_sessions || 0), 0);
-    const abortChecked = $("rm-abort-checkbox").checked;
-
-    $("rm-abort-label").textContent = selectedRunning > 0
-      ? d.rmAbortLabel.replace("{0}", String(selectedRunning))
-      : d.rmAbortLabelIdle;
-    $("rm-sessions-row").classList.toggle("hidden", selectedSessions <= 0);
-    if (selectedSessions > 0) {
-      $("rm-sessions-label").textContent = d.rmSessionsLabel.replace("{0}", String(selectedSessions));
+    const scope = JSON.stringify([[...revokeSelectedGrants], selectedRunning, selectedSessions]);
+    if (revokeScope !== scope) {
+      revokeScope = scope;
+      $("rm-abort-checkbox").checked = false;
+      $("rm-sessions-checkbox").checked = false;
     }
+    $("rm-abort-row").classList.toggle("hidden", !selectedRunning);
+    $("rm-abort-label").textContent = d.rmAbortLabel.replace("{0}", selectedRunning);
+    $("rm-sessions-row").classList.toggle("hidden", !selectedSessions);
+    $("rm-sessions-label").textContent = d.rmSessionsLabel.replace("{0}", selectedSessions);
 
-    const warnBox = $("rm-warning-box");
-    const willAbort = abortChecked && selectedRunning > 0;
-    if (selectedGrants.length === 0) {
-      warnBox.classList.add("hidden");
-    } else if (allSelected) {
-      warnBox.classList.remove("hidden");
-      warnBox.classList.toggle("tone-warn", !willAbort);
-      warnBox.textContent = willAbort
-        ? d.rmWarnAllAbort
-            .replace("{0}", String(selectedGrants.length))
-            .replace("{1}", String(selectedRunning))
-        : d.rmWarnAllIdle.replace("{0}", String(selectedGrants.length));
-    } else if (willAbort) {
-      warnBox.classList.remove("hidden");
-      warnBox.classList.remove("tone-warn");
-      warnBox.textContent = d.rmWarnPartialAbort
-        .replace("{0}", String(selectedGrants.length))
-        .replace("{1}", String(selectedRunning));
-    } else {
-      warnBox.classList.add("hidden");
-    }
-
-    const pickAllBtn = $("rm-pick-all-btn");
-    pickAllBtn.classList.toggle("hidden", grants.length <= 1 || allSelected);
-    pickAllBtn.textContent = d.rmPickAllBtn;
-
+    const willAbort = $("rm-abort-checkbox").checked && selectedRunning > 0;
     const confirmBtn = $("rm-confirm-btn");
     confirmBtn.disabled = selectedGrants.length === 0 || revokeSubmitting;
-    confirmBtn.className = `btn ${willAbort || allSelected ? "btn-danger-confirm" : "btn-warn-confirm"}`;
-    if (allSelected) {
-      confirmBtn.textContent = willAbort ? d.rmConfirmAllAbort : d.rmConfirmAll;
-    } else {
-      confirmBtn.textContent = (willAbort ? d.rmConfirmSelectedAbort : d.rmConfirmSelected)
-        .replace("{0}", String(selectedGrants.length));
-    }
-
-    const warnSvg = $("rm-warn-svg");
-    warnSvg.classList.toggle("warn-red", willAbort || allSelected);
-    warnSvg.classList.toggle("warn-amber", !(willAbort || allSelected));
+    confirmBtn.className = `btn ${willAbort ? "btn-danger-confirm" : "btn-warn-confirm"}`;
+    confirmBtn.textContent = willAbort
+      ? d.rmConfirmSelectedAbort.replace("{0}", selectedRunning)
+      : d.rmConfirmSelected.replace("{0}", selectedGrants.length);
+    $("rm-warn-svg").classList.toggle("warn-red", willAbort);
+    $("rm-warn-svg").classList.toggle("warn-amber", !willAbort);
   }
 
   async function submitRevokeModal() {
@@ -1969,7 +1933,6 @@
 
     revokeSubmitting = true;
     renderRevokeModal();
-    $("rm-error").classList.add("hidden");
     try {
       const ok = await handleRevokeTimed(selectedIds, abortRunning, clearSessions);
       if (ok) closeRevokeModal();
@@ -2040,7 +2003,7 @@
     const isFull = modalTier === "full";
 
     $("tm-token-toolbar").classList.toggle("hidden", !isMulti);
-    $("tm-full-single-hint").classList.toggle("hidden", !(isMulti && isFull));
+    $("tm-full-single-hint").classList.toggle("hidden", !(isMulti && isFull && modalSelectedTokens.size === 0));
     $("tm-full-single-hint").textContent = d.tmFullSingleHint;
 
     const ungranted = tokens.filter((tok) => !grantsByToken.has(tok.id));
@@ -2177,11 +2140,9 @@
       startModalCountdownIfNeeded();
     }
     $("tm-title").textContent = isFull ? d.tmTitleFull : d.tmTitleSandbox;
-    $("tm-lead").textContent = isFull
-      ? d.tmLeadFull
-      : selectedIds.length > 1
-        ? d.tmLeadMultiSandbox.replace("{0}", String(selectedIds.length))
-        : d.tmLeadSandbox;
+    $("tm-lead").textContent = isFull ? d.tmLeadFull : d.tmLeadSandbox;
+    $("tm-lead").classList.toggle("full", isFull);
+    $("tm-details-label").textContent = d.tmDetails;
     $("tm-token-label").textContent = d.tmTokenLabel;
     $("tm-tier-label").textContent = d.tmTierLabel;
     $("tm-tier-sandbox").textContent = d.tmTierSandbox;
@@ -2265,12 +2226,18 @@
     const pinOk = !needsPin || $("tm-pin-input").value.trim().length > 0;
     const btn = $("tm-confirm-btn");
     btn.className = `btn ${isFull ? "btn-danger-confirm" : "btn-warn-confirm"}`;
-    const names = getExecTokens().filter(tok => modalSelectedTokens.has(tok.id)).map(tok => tok.display_name);
+    const names = getExecTokens().filter(tok => modalSelectedTokens.has(tok.id)).map(tok => {
+      const chars = Array.from(tok.display_name);
+      return chars.length > 20 ? chars.slice(0, 12).join("") + "… (" + tok.token_hint + ")" : tok.display_name;
+    });
     const duration = modalPreset === "custom_days" ? d.timedDaysShort.replace("{0}", String(durSec / 86400))
       : modalPreset === "custom" ? d.tmHoursShort.replace("{0}", String(durSec / 3600)) : $("tm-preset-" + modalPreset).textContent;
-    $("tm-summary").textContent = [names.join(", ") || d.tmChoose, isFull ? d.tmTierFull : d.tmTierSandbox,
+    const target = names.length > 1
+      ? d.tmSelectedCount.replace("{0}", names.length).replace("{1}", getExecTokens().length)
+      : names.join(", ") || d.tmChoose;
+    $("tm-summary").textContent = [target, isFull ? d.tmTierFull : d.tmTierSandbox,
       durSec ? duration : d.tmInvalidDuration,
-      durSec ? d.tmEnds.replace("{0}", new Date(Date.now() + durSec * 1000).toLocaleString(lang)) : ""].filter(Boolean).join(" · ");
+      durSec ? d.tmEnds.replace("{0}", new Date(Date.now() + durSec * 1000).toLocaleString(lang, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })) : ""].filter(Boolean).join(" · ");
     $("tm-hours-input").setAttribute("aria-invalid", String(modalPreset === "custom" && !durSec));
     $("tm-days-input").setAttribute("aria-invalid", String(modalPreset === "custom_days" && !durSec));
     btn.disabled = modalSubmitting || !durSec || !ack || tokenIds.length === 0 || !longConfirmOk || !pinOk || modalCountdownLeft > 0;
@@ -2288,6 +2255,7 @@
   function openTimedModal() {
     const tokens = getExecTokens();
     modalIntent = null;
+    $("tm-details").open = false;
     if (tokens.length === 0) {
       showToast(t().tmNoExecToken);
       return;
@@ -2304,6 +2272,7 @@
     $("tm-pin-input").value = "";
     $("tm-error").classList.add("hidden");
     $("timed-modal-backdrop").classList.remove("hidden");
+    $("timed-modal-backdrop").querySelector(".modal-body").scrollTop = 0;
     updateModalCopy();
   }
 
@@ -2337,6 +2306,7 @@
     } catch (err) {
       errEl.textContent = errorMessage(err.code);
       errEl.classList.remove("hidden");
+      errEl.scrollIntoView({ block: "nearest" });
     } finally {
       modalSubmitting = false;
       updateModalConfirmState();
@@ -2666,11 +2636,6 @@
     revokeSelectedGrants = new Set(
       grants.filter((g) => (g.running_jobs || 0) > 0).map((g) => g.grant_id)
     );
-    renderRevokeModal();
-  });
-  $("rm-pick-all-btn").addEventListener("click", () => {
-    const grants = (appState && appState.timed_grants) || [];
-    revokeSelectedGrants = new Set(grants.map((g) => g.grant_id));
     renderRevokeModal();
   });
   $("rm-abort-checkbox").addEventListener("change", renderRevokeModal);

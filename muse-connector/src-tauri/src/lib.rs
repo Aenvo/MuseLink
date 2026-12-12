@@ -225,6 +225,10 @@ async fn revoke_all_agent_tokens(state: tauri::State<'_, Services>) -> Result<()
     state.revoke_all_agent_tokens().await
 }
 #[tauri::command]
+async fn recheck_sandbox(state: tauri::State<'_, Services>) -> Result<bool, String> {
+    Ok(state.recheck_sandbox().await)
+}
+#[tauri::command]
 async fn set_exec_enabled(enabled: bool, state: tauri::State<'_, Services>) -> Result<(), String> {
     state.set_exec_enabled(enabled).await
 }
@@ -2212,6 +2216,7 @@ pub fn run() {
             rotate_agent_token,
             revoke_agent_token,
             revoke_all_agent_tokens,
+            recheck_sandbox,
             set_exec_enabled,
             set_legacy_api_enabled,
             resolve_exec_approval,
