@@ -6,6 +6,8 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+## [v0.6.4] - 2026-12-12
+
 ### Improvements
 - **Sandbox recheck & smooth recovery** lets you recheck the OS sandbox directly and resume command execution according to your saved preference once available.
   - Probes run with a bounded timeout on a blocking pool rather than re-probing before every command or blocking async workers.
