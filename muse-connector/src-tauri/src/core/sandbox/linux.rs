@@ -204,8 +204,8 @@ fn spawn_with_bwrap(
     bwrap_args.push(program.as_os_str().to_os_string());
     bwrap_args.extend(prog_args);
 
-    let proc =
-        spawn_unix_command::<fn() -> io::Result<()>>(bwrap, &bwrap_args, spec, cancel, None)?;
+    let proc = spawn_unix_command::<fn() -> io::Result<()>>(bwrap, &bwrap_args, spec, cancel, None)
+        .map_err(|error| super::wrapper_error(error, bwrap))?;
     Ok((proc, display_cmd))
 }
 
@@ -384,7 +384,17 @@ fn spawn_with_landlock(
         Ok(())
     };
 
-    let proc = spawn_unix_command(&program, &prog_args, spec, cancel, Some(hook))?;
+    // The child can only return errno through Command::spawn. Reserve an
+    // errno for the pre-exec hook so execve errors do not invalidate Landlock.
+    let restricted = move || hook().map_err(|_| io::Error::from_raw_os_error(libc::ENOLINK));
+    let proc =
+        spawn_unix_command(&program, &prog_args, spec, cancel, Some(restricted)).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ENOLINK) {
+                super::backend_error(e)
+            } else {
+                e
+            }
+        })?;
     Ok((proc, display_cmd))
 }
 

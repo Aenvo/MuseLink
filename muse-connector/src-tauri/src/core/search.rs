@@ -16,6 +16,13 @@ use super::access::{
     reject_reparse_ancestors,
 };
 
+pub(crate) mod mixed;
+
+fn next_generation() -> u64 {
+    static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    ID.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
 const INDEX_VERSION: u32 = 1;
 const DEFAULT_RESULTS: usize = 30;
 const MAX_RESULTS: usize = 100;
@@ -572,6 +579,7 @@ impl Drop for DirectoryWatch {
 }
 
 pub struct SearchIndex {
+    generation: std::sync::atomic::AtomicU64,
     cache_path: PathBuf,
     cache_write: Mutex<()>,
     state: Mutex<State>,
@@ -601,6 +609,7 @@ impl SearchIndex {
 
     pub fn new(cache_path: PathBuf) -> Self {
         Self {
+            generation: next_generation().into(),
             cache_path,
             cache_write: Mutex::new(()),
             state: Mutex::new(State::default()),
@@ -611,6 +620,8 @@ impl SearchIndex {
     }
 
     pub fn mark_dirty(&self) {
+        self.generation
+            .store(next_generation(), AtomicOrdering::Release);
         self.dirty.store(true, AtomicOrdering::Release);
         #[cfg(any(windows, target_os = "macos"))]
         self.external_pages.lock().unwrap().clear();
@@ -1015,6 +1026,8 @@ impl SearchIndex {
         let awaiting_reconcile = !state.changed_roots.is_empty();
         let reconcile = awaiting_reconcile && state.next_reconcile.is_none_or(|time| time <= now);
         if state.scan.is_none() && (request.refresh || !state.current || reconcile) {
+            self.generation
+                .store(next_generation(), AtomicOrdering::Release);
             let mut changed = state
                 .root_stamps
                 .iter()

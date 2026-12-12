@@ -286,6 +286,11 @@ fn record_audit(
 }
 
 fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice>) -> Value {
+    // Event sequence drives long polling. A separate capture revision orders
+    // refreshes without an event (including expiry and device name changes).
+    static REVISION: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let mut revision = REVISION.lock().unwrap();
+    *revision += 1;
     // Changes during snapshot construction must wake the following poll.
     let seq = state.exec().map_or(0, |exec| exec.event_sequence());
     let remote = state.remote_approval();
@@ -311,16 +316,7 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         });
     };
 
-    let (pending_approvals, timed_grants, sessions, recent_execs) = match state.exec() {
-        Some(exec) => (
-            exec.pending_approvals(),
-            exec.active_timed_grants(),
-            exec.active_sessions(),
-            exec.recent_executions(),
-        ),
-        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-    };
-
+    let views = state.exec().map(|e| e.views()).unwrap_or_default();
     let tokens: Vec<Value> = state
         .access()
         .map(|access| {
@@ -339,6 +335,7 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
                         "display_name": display_name,
                         "note": t.note,
                         "token_hint": t.token_hint,
+                        "grant_version": t.grant_version,
                         "enabled": t.enabled,
                         "effective_exec": t.effective_exec,
                         "effective_roots": t.effective_roots,
@@ -364,11 +361,14 @@ fn build_state_payload(state: &ApiState, auth: Option<&AuthenticatedRemoteDevice
         "pin_locked_until_ms": remote_snap.as_ref().and_then(|s| s.pin_locked_until_ms),
         "active_clients": remote_snap.as_ref().map_or(0, |s| s.active_clients),
         "seq": seq,
-        "pending_approvals": pending_approvals,
-        "timed_grants": timed_grants,
-        "sessions": sessions,
+        "run_id": state.exec().map(|exec| &exec.run_id),
+        "revision": *revision,
+        "server_now_ms": chrono::Utc::now().timestamp_millis(),
+        "pending_approvals": views.pending_approvals,
+        "timed_grants": views.timed_grants,
+        "sessions": views.sessions,
         "tokens": tokens,
-        "recent_execs": recent_execs,
+        "recent_execs": views.recent_execs,
     })
 }
 
@@ -806,6 +806,7 @@ async fn api_decide_approval(
 
 #[derive(Deserialize)]
 struct TimedGrantRequest {
+    expected: Option<super::exec_runtime::GrantExpectation>,
     #[serde(default)]
     token_id: Option<String>,
     #[serde(default)]
@@ -891,8 +892,19 @@ async fn api_grant_timed(State(state): State<ApiState>, req: Request) -> Respons
         device_id: device.device_id.clone(),
         label: device.label.clone(),
     };
-    match exec.grant_timed_auto_approve_batch(&token_ids, payload.tier, payload.duration_sec, actor)
-    {
+    let Some(expected) = payload.expected.as_ref() else {
+        return json_response(
+            StatusCode::CONFLICT,
+            json!({"error":super::exec_runtime::ERR_GRANT_CHANGED}),
+        );
+    };
+    match exec.grant_timed_auto_approve_batch(
+        &token_ids,
+        payload.tier,
+        payload.duration_sec,
+        actor,
+        expected,
+    ) {
         Ok(views) => {
             let joined_ids: Vec<&str> = views.iter().map(|v| v.token_id.as_str()).collect();
             record_audit(
@@ -918,6 +930,9 @@ async fn api_grant_timed(State(state): State<ApiState>, req: Request) -> Respons
                     "state": build_state_payload(&state, Some(&device)),
                 }),
             )
+        }
+        Err(msg) if msg == super::exec_runtime::ERR_GRANT_CHANGED => {
+            json_response(StatusCode::CONFLICT, json!({"error":msg}))
         }
         Err(msg) => json_response(StatusCode::BAD_REQUEST, json!({"error": msg})),
     }

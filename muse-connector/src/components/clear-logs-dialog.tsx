@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { Notice } from "@/components/feedback";
@@ -41,9 +42,23 @@ export default function ClearLogsDialog({
     setError(null);
   }, [open, defaultScope]);
 
+  const loaded = bridge.snapshot?.token_store_state === "loaded" && !bridge.snapshot.setup_error;
+  const [verified, setVerified] = useState(false);
+  useEffect(() => {
+    setVerified(false);
+    if (!open || !loaded) return;
+    let current = true;
+    void invoke<boolean>("can_prune_audit").then(ok => {
+      if (current) setVerified(ok);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [open, loaded, bridge.snapshot?.agent_token_version]);
+  const trusted = loaded && verified;
+  const blocked = scope === "deleted_muses" && !trusted;
   const busy = submitting || !!bridge.busy;
 
   const handleConfirm = async () => {
+    if (blocked) return;
     setSubmitting(true);
     setError(null);
     const res = await bridge.run<ClearLogsOutcome>(t("正在清除日志"), "clear_logs", { scope });
@@ -90,7 +105,7 @@ export default function ClearLogsDialog({
               name="clear-logs-scope"
               value="deleted_muses"
               checked={scope === "deleted_muses"}
-              disabled={busy}
+              disabled={busy || !trusted}
               onChange={() => setScope("deleted_muses")}
               className="mt-0.5 size-4 shrink-0 cursor-pointer accent-checkbox-info"
             />
@@ -99,7 +114,7 @@ export default function ClearLogsDialog({
                 {t("仅清除已删除 Muse 的日志")}
               </span>
               <span className="text-caption leading-5 text-muted-foreground">
-                {t("仅清理已删除 Muse 令牌的访问日志与历史归档，保留当前活跃 Muse 的日志和全部运行日志。")}
+                {trusted ? t("清理所有已删除 Muse 的访问日志及归档，不受当前筛选限制。保留归属不明的记录和运行日志。") : t("无法核实令牌列表，暂不能按 Muse 清理。")}
               </span>
             </div>
           </label>
@@ -144,7 +159,7 @@ export default function ClearLogsDialog({
           <Button
             type="button"
             variant={scope === "all" ? "danger" : "warning"}
-            disabled={busy}
+            disabled={busy || blocked}
             onClick={() => void handleConfirm()}
           >
             {submitting ? t("正在处理…") : t("清除日志")}

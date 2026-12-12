@@ -62,6 +62,8 @@ impl Drop for Runtime {
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub run_id: String,
+    pub revision: u64,
+    pub server_now_ms: i64,
     pub profile: crate::profile::ProfileKind,
     pub initialized: bool,
     pub connection_configured: bool,
@@ -71,6 +73,7 @@ pub struct Snapshot {
     pub(crate) index_status: IndexStatus,
     pub agent_enabled: bool,
     pub agent_ready: bool,
+    pub token_store_state: &'static str,
     pub agent_token_version: Option<String>,
     pub agent_tokens: Vec<AgentTokenView>,
     pub exec_supported: bool,
@@ -134,6 +137,7 @@ pub struct ClearLogsOutcome {
 pub struct ServiceController {
     pub profile: RuntimeProfile,
     pub api: ApiState,
+    pub(crate) history: crate::log_history::History,
     pub logs: Arc<Audit>,
     access: Arc<AccessRuntime>,
     exec: Arc<ExecRuntime>,
@@ -150,7 +154,7 @@ pub struct ServiceController {
     tools: std::sync::Mutex<Option<(Instant, Value)>>,
     tailscale_preflight: std::sync::Mutex<Option<(Instant, crate::tunnel::TailscalePreflight)>>,
     last_peer_notify: std::sync::Mutex<Option<Instant>>,
-    run_id: String,
+    snapshot_revision: std::sync::Mutex<u64>,
     port_override: Option<u16>,
     pub exiting: AtomicBool,
     maintenance: AtomicBool,
@@ -366,6 +370,7 @@ impl ServiceController {
             profile,
             api,
             logs,
+            history: Default::default(),
             access,
             exec,
             remote_approval,
@@ -388,11 +393,7 @@ impl ServiceController {
             tools: std::sync::Mutex::new(None),
             tailscale_preflight: std::sync::Mutex::new(None),
             last_peer_notify: std::sync::Mutex::new(None),
-            run_id: format!(
-                "{}-{}",
-                std::process::id(),
-                chrono::Utc::now().timestamp_millis()
-            ),
+            snapshot_revision: std::sync::Mutex::new(0),
             port_override,
             exiting: AtomicBool::new(false),
             maintenance: AtomicBool::new(false),
@@ -418,6 +419,9 @@ impl ServiceController {
         controller
     }
     pub fn snapshot(&self) -> Snapshot {
+        // Serialize collectors, not mutations. The revision orders both IPC and events.
+        let mut revision = self.snapshot_revision.lock().unwrap();
+        *revision += 1;
         let initialized = self.initialized.load(Ordering::Relaxed);
         let legacy_api_enabled = self.api.legacy_api_enabled();
         let legacy_active = legacy_api_enabled && initialized;
@@ -442,8 +446,11 @@ impl ServiceController {
         } else if !service_running {
             self.ntfs_service_observed.store(false, Ordering::Release);
         }
+        let views = self.exec.views();
         Snapshot {
-            run_id: self.run_id.clone(),
+            revision: *revision,
+            server_now_ms: chrono::Utc::now().timestamp_millis(),
+            run_id: self.exec.run_id.clone(),
             profile: self.profile.kind,
             initialized,
             connection_configured: legacy_active || agent_enabled,
@@ -454,6 +461,7 @@ impl ServiceController {
             index_status: self.access.index_status(),
             agent_enabled,
             agent_ready,
+            token_store_state: self.access.token_store_state(),
             agent_token_version: self.access.agent_token_version(),
             agent_tokens,
             exec_supported: crate::core::sandbox::platform_exec_supported(),
@@ -462,11 +470,11 @@ impl ServiceController {
             sandbox_backend,
             legacy_api_enabled,
             legacy_api_can_enable,
-            pending_approvals: self.exec.pending_approvals(),
+            pending_approvals: views.pending_approvals,
             pending_connection_switch: self.connection_switch.pending_view(),
-            exec_sessions: self.exec.active_sessions(),
-            timed_grants: self.exec.active_timed_grants(),
-            recent_execs: self.exec.recent_executions(),
+            exec_sessions: views.sessions,
+            timed_grants: views.timed_grants,
+            recent_execs: views.recent_execs,
             remote_approval: self.remote_approval.snapshot(),
             setup_error,
             file_access_warnings: self.access.load_warnings_snapshot(),
@@ -1378,14 +1386,21 @@ impl ServiceController {
         self.connection_switch.has_pending()
     }
 
+    pub(crate) fn can_prune_audit(&self) -> bool {
+        self.access.can_prune_audit()
+    }
+
     pub async fn clear_logs(&self, scope: ClearLogsScope) -> Result<ClearLogsOutcome, String> {
         let api = self.api.clone();
         let runtime = self.logs.clone();
         match scope {
             ClearLogsScope::All => tokio::task::spawn_blocking(move || {
-                api.audit().clear()?;
+                let audit = api.audit().prepare_clear()?;
+                let logs = runtime.prepare_clear()?;
+                audit.commit()?;
+                let result = logs.commit();
                 api.clear_health_probe_audit_states();
-                runtime.clear()?;
+                result.map_err(|_| Audit::partial_clear_error())?;
                 Ok::<ClearLogsOutcome, String>(ClearLogsOutcome { removed: 0 })
             })
             .await
@@ -1398,42 +1413,9 @@ impl ServiceController {
                 )
             })?,
             ClearLogsScope::DeletedMuses => {
-                let active_tokens = self.access.agent_token_views(false);
-                let mut active_ids = std::collections::HashSet::with_capacity(active_tokens.len());
-                let mut active_names =
-                    std::collections::HashSet::with_capacity(active_tokens.len() * 2);
-                for tok in active_tokens {
-                    active_ids.insert(tok.id);
-                    if let Some(name) = tok
-                        .muse_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        active_names.insert(name.to_string());
-                    }
-                    if let Some(prev) = tok
-                        .previous_muse_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        active_names.insert(prev.to_string());
-                    }
-                    let note = tok.note.trim();
-                    if !note.is_empty() {
-                        active_names.insert(note.to_string());
-                    }
-                    active_names.insert(crate::core::agent_tokens::format_token_label(
-                        tok.muse_name.as_deref(),
-                        &tok.note,
-                        &tok.token_hint,
-                    ));
-                }
+                let access = self.access.clone();
                 tokio::task::spawn_blocking(move || {
-                    let removed = api
-                        .audit()
-                        .prune_deleted_muse_entries(&active_ids, &active_names)?;
+                    let removed = access.prune_audit(api.audit())?;
                     Ok::<ClearLogsOutcome, String>(ClearLogsOutcome { removed })
                 })
                 .await
@@ -2408,9 +2390,13 @@ impl ServiceController {
 
     pub async fn recheck_sandbox(&self) -> bool {
         // 先在阻塞线程池执行探针，避免持异步锁阻塞 Tokio worker。
+        let revision = self.exec.begin_probe();
         let probe = Self::probe_sandbox_async().await;
         let _operation = self.runtime.lock().await;
-        let available = self.exec.apply_probe(probe);
+        let available = self
+            .exec
+            .apply_probe(revision, probe)
+            .unwrap_or_else(|| self.exec.cached_probe().is_some());
         self.status.send_modify(|_| {});
         available
     }
@@ -2424,16 +2410,34 @@ impl ServiceController {
                 "이 플랫폼에서는 아직 로컬 명령 실행을 지원하지 않습니다",
             ));
         }
+        let revision = self.exec.begin_probe();
         let probe = if enabled {
             Some(Self::probe_sandbox_async().await)
         } else {
             None
         };
         let _operation = self.runtime.lock().await;
-        if let Some(probe) = probe
-            && !self.exec.apply_probe(probe)
-        {
+        let available = match probe {
+            None => true,
+            Some(probe) => self.exec.apply_probe(revision, probe).ok_or_else(|| {
+                msg(
+                    "沙箱状态已变化，请重新检查。",
+                    "The sandbox state changed. Check it again.",
+                    "サンドボックスの状態が変わりました。再確認してください。",
+                    "샌드박스 상태가 변경되었습니다. 다시 확인하세요.",
+                )
+            })?,
+        };
+        if !available {
             self.status.send_modify(|_| {});
+            if cfg!(windows) {
+                return Err(msg(
+                    "无法创建 Windows 受限令牌，请检查系统权限。",
+                    "Could not create a Windows restricted token. Check system permissions.",
+                    "Windows の制限トークンを作成できません。システム権限を確認してください。",
+                    "Windows 제한 토큰을 만들 수 없습니다. 시스템 권한을 확인하세요.",
+                ));
+            }
             if cfg!(target_os = "macos") {
                 return Err(msg(
                     "未检测到可用的 macOS 系统沙箱（/usr/bin/sandbox-exec 不可用）",
@@ -2815,7 +2819,8 @@ impl ServiceController {
         Ok(())
     }
 
-    pub fn grant_timed_auto_approve(
+    #[cfg(test)]
+    fn grant_timed_auto_approve(
         &self,
         token_id: &str,
         tier: TimedGrantTier,
@@ -2826,18 +2831,62 @@ impl ServiceController {
         Ok(views.remove(0))
     }
 
-    pub fn grant_timed_auto_approve_batch(
+    #[cfg(test)]
+    fn grant_timed_auto_approve_batch(
         &self,
         token_ids: &[String],
         tier: TimedGrantTier,
         duration_sec: u64,
     ) -> Result<Vec<TimedGrantView>, String> {
-        let views = self.exec.grant_timed_auto_approve_batch(
-            token_ids,
-            tier,
-            duration_sec,
-            ApprovalActor::LocalDesktop,
-        )?;
+        let view = self.snapshot();
+        let mut targets = serde_json::Map::new();
+        for token in view
+            .agent_tokens
+            .iter()
+            .filter(|t| token_ids.contains(&t.id))
+        {
+            let grant = view.timed_grants.iter().find(|g| g.token_id == token.id);
+            targets.insert(
+                token.id.clone(),
+                serde_json::json!({
+                    "grant_version": token.grant_version, "grant_id": grant.map(|g| &g.grant_id),
+                }),
+            );
+        }
+        let expected =
+            serde_json::from_value(serde_json::json!({"run_id":view.run_id,"targets":targets}))
+                .unwrap();
+        self.grant_timed_checked(token_ids, tier, duration_sec, &expected)
+    }
+
+    pub(crate) fn grant_timed_checked(
+        &self,
+        token_ids: &[String],
+        tier: TimedGrantTier,
+        duration_sec: u64,
+        expected: &crate::core::exec_runtime::GrantExpectation,
+    ) -> Result<Vec<TimedGrantView>, String> {
+        let views = self
+            .exec
+            .grant_timed_auto_approve_batch(
+                token_ids,
+                tier,
+                duration_sec,
+                ApprovalActor::LocalDesktop,
+                expected,
+            )
+            .map_err(|error| {
+                if error == crate::core::exec_runtime::ERR_GRANT_CHANGED {
+                    msg(
+                        "授权对象或权限已变化，请重新确认。",
+                        "The selected Muse or its permissions changed. Review and confirm again.",
+                        "対象の Muse または権限が変更されました。もう一度確認してください。",
+                        "선택한 Muse 또는 권한이 변경되었습니다. 다시 확인하세요.",
+                    )
+                } else {
+                    error
+                }
+            })?;
         for view in &views {
             self.logs.runtime_entry(
                 "warning",
@@ -7013,6 +7062,66 @@ mod tests {
         let pair_body: Value = pair_resp.json().await.unwrap();
         let csrf = pair_body["csrf_token"].as_str().unwrap().to_owned();
 
+        let mut targets = serde_json::Map::new();
+        for grant in &granted {
+            let token = pair_body["tokens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == grant.token_id)
+                .unwrap();
+            targets.insert(
+                grant.token_id.clone(),
+                json!({"grant_version": token["grant_version"],"grant_id":grant.grant_id}),
+            );
+        }
+        let expected = json!({"run_id":pair_body["run_id"],"targets":targets});
+        assert_eq!(expected["run_id"], controller.snapshot().run_id);
+        // Only one stale member is sufficient to reject the entire batch.
+        for case in 0..4 {
+            let mut stale = expected.clone();
+            match case {
+                0 => stale["run_id"] = json!("old-service"),
+                1 => stale["targets"][&tok_b.token.id]["grant_version"] = json!("old-credential"),
+                2 => stale["targets"][&tok_b.token.id]["grant_id"] = json!("old-grant"),
+                _ => {
+                    stale["targets"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(&tok_b.token.id);
+                }
+            }
+            let parsed = serde_json::from_value(stale).unwrap();
+            assert!(
+                controller
+                    .grant_timed_checked(
+                        &[tok_a.token.id.clone(), tok_b.token.id.clone()],
+                        TimedGrantTier::Sandbox,
+                        61,
+                        &parsed
+                    )
+                    .is_err()
+            );
+            assert!(granted.iter().all(|g| {
+                controller
+                    .snapshot()
+                    .timed_grants
+                    .iter()
+                    .any(|current| g.grant_id == current.grant_id)
+            }));
+        }
+
+        let no_intent = client.post(format!("{origin}/approval/api/timed-grants"))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({"token_ids":[tok_a.token.id], "tier":"sandbox", "duration_sec":61,"confirmed":true}))
+            .send().await.unwrap();
+        assert_eq!(no_intent.status(), 409);
+        assert_eq!(
+            no_intent.json::<Value>().await.unwrap()["error"],
+            "grant_changed"
+        );
+
         // Tier 2 > 24h without PIN -> 403 pin_required
         let no_pin = client
             .post(format!("{origin}/approval/api/timed-grants"))
@@ -7022,6 +7131,7 @@ mod tests {
                 "token_ids": [tok_a.token.id, tok_b.token.id],
                 "tier": "sandbox",
                 "duration_sec": 3 * 86400,
+                "expected": expected,
                 "confirmed": true,
             }))
             .send()
@@ -7040,6 +7150,7 @@ mod tests {
                 "token_ids": [tok_a.token.id, tok_b.token.id],
                 "tier": "sandbox",
                 "duration_sec": 3 * 86400,
+                "expected": expected,
                 "confirmed": true,
                 "pin": "9527",
             }))
@@ -7047,6 +7158,51 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(with_pin.status(), 200);
+        let renewed = controller.snapshot().timed_grants;
+        let replay = client
+            .post(format!("{origin}/approval/api/timed-grants"))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(
+                &json!({"token_ids":[tok_a.token.id,tok_b.token.id],"expected":expected,
+            "tier":"sandbox","duration_sec":61,"confirmed":true}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 409);
+        assert_eq!(
+            replay.json::<Value>().await.unwrap()["error"],
+            "grant_changed"
+        );
+        assert!(renewed.iter().all(|g| {
+            controller
+                .snapshot()
+                .timed_grants
+                .iter()
+                .any(|current| g.grant_id == current.grant_id)
+        }));
+
+        // A fresh intent accepts a non-preset whole-second duration.
+        let mut fresh = expected.clone();
+        for grant in &renewed {
+            fresh["targets"][&grant.token_id]["grant_id"] = json!(grant.grant_id);
+        }
+        let seconds = client
+            .post(format!("{origin}/approval/api/timed-grants"))
+            .header(COOKIE, &cookie_pair)
+            .header("x-muselink-csrf", &csrf)
+            .json(&json!({
+                "token_ids": [tok_a.token.id, tok_b.token.id],
+                "tier":"sandbox", "duration_sec":61, "confirmed":true, "expected":fresh
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(seconds.status(), 200);
+        let seconds = controller.snapshot().timed_grants;
+        assert_eq!(seconds.len(), 2);
+        assert!(seconds.iter().all(|g| g.duration_sec == 61));
 
         // A stale dialog, an empty selection and a legacy request must not revoke renewals.
         let remote_revoke = |body: Value| {
@@ -8859,5 +9015,60 @@ mod tests {
         reopened.shutdown().await;
         drop(reopened);
         let _ = std::fs::remove_dir_all(&profile.home);
+    }
+
+    #[tokio::test]
+    async fn full_clear_preflights_both_log_kinds_before_any_removal() {
+        let profile = profile();
+        profile.initialize_development().unwrap();
+        let home = profile.home.clone();
+        let path = home.join("audit.log");
+        let line = "{\"code\":200}\n";
+        std::fs::write(&path, line).unwrap();
+        std::fs::create_dir(home.join("server.log.1")).unwrap();
+        let controller = ServiceController::open_inner(profile, Some(0));
+        let cursor = controller.api.audit().recent(None, 100).last_seq;
+        assert!(controller.clear_logs(ClearLogsScope::All).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), line);
+        assert!(!controller.api.audit().recent(Some(cursor), 100).gap);
+        std::fs::remove_dir(home.join("server.log.1")).unwrap();
+        controller.clear_logs(ClearLogsScope::All).await.unwrap();
+        assert!(!path.exists());
+        assert!(controller.api.audit().recent(Some(cursor), 100).gap);
+        controller.shutdown().await;
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_requires_verified_store_even_when_no_tokens_are_visible() {
+        let profile = profile();
+        profile.initialize_development().unwrap();
+        let home = profile.home.clone();
+        let store = home.join("agent-tokens.json");
+        let path = home.join("audit.log");
+        let line = "{\"token_id\":\"test-token\"}\n";
+        for (kind, data) in [
+            ("missing", None),
+            ("invalid", Some("corrupt")),
+            ("loaded", Some(r#"{"version":1,"tokens":[]}"#)),
+        ] {
+            if let Some(data) = data {
+                std::fs::write(&store, data).unwrap();
+            }
+            std::fs::write(&path, line).unwrap();
+            let controller = ServiceController::open_inner(profile.clone(), Some(0));
+            assert_eq!(controller.snapshot().token_store_state, kind);
+            let cursor = controller.api.audit().recent(None, 100).last_seq;
+            let result = controller.clear_logs(ClearLogsScope::DeletedMuses).await;
+            if kind == "loaded" {
+                assert_eq!(result.unwrap().removed, 1);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), line);
+                assert!(!controller.api.audit().recent(Some(cursor), 100).gap);
+            }
+            controller.shutdown().await;
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

@@ -34,7 +34,7 @@ pub(crate) fn open_directory(path: &std::path::Path) -> Result<std::fs::File, Er
     Ok(file)
 }
 
-fn identify(file: &std::fs::File) -> Result<DirectoryId, Error> {
+pub(crate) fn identify(file: &std::fs::File) -> Result<DirectoryId, Error> {
     #[cfg(unix)]
     let (volume, object) = {
         use std::os::unix::fs::MetadataExt;
@@ -44,4 +44,32 @@ fn identify(file: &std::fs::File) -> Result<DirectoryId, Error> {
     #[cfg(windows)]
     let (volume, object) = windows::file_id(file)?;
     Ok(DirectoryId { volume, object })
+}
+
+#[test]
+fn streamed_write_rejects_a_replaced_destination() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(super::token::generate());
+    std::fs::create_dir(&dir).unwrap();
+    let root = std::fs::canonicalize(&dir).unwrap();
+    let target = super::path_guard::Resolved {
+        path: root.join("export.csv"),
+        root: root.clone(),
+        requested_root: dir.clone(),
+        requested_relative: "export.csv".into(),
+        reject_reparse: true,
+    };
+    std::fs::write(&target.path, "initial").unwrap();
+    let result = write_with(&target, |temp| {
+        temp.write_all(b"data")?;
+        std::fs::rename(&target.path, root.join("old"))?;
+        std::fs::write(&target.path, "replacement")
+    });
+    assert!(matches!(result, Err(Error::Changed)));
+    assert_eq!(
+        std::fs::read_to_string(&target.path).unwrap(),
+        "replacement"
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
 }

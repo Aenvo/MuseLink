@@ -6,6 +6,19 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Fixes and improvements
+- **Log cleanup** removes only entries linked to confirmed deleted Muses and is disabled when the token list cannot be verified.
+  - Cleanup covers all deleted Muses. Name-only entries stay. After an interrupted replacement, MuseLink rebuilds the redacted cache from disk before retry.
+  - Before clearing all logs, MuseLink checks both access and runtime logs and their archives.
+- **Grants and approvals** stay current when responses arrive out of order. Narrow windows keep the target, tier and duration visible during confirmation.
+  - Approvals, sessions and timed grants expire at the earlier clock deadline. Screen readers announce activation, imminent expiry and termination.
+  - Rotating a selected token, changing where it can run commands or replacing an existing grant requires fresh confirmation. A change to one selection cancels the entire batch.
+- **Windows search** pages through combined local and SMB results and identifies incomplete shares.
+  - Pages respect the count and 48 KiB limits. Changes to the query, identity, access, root directory or index require a fresh search.
+- **History exports** apply current filters to the latest logs and save the previewed selection. You can confirm a partial export if entries are missing or truncated.
+  - Local filtering and chunked writes reduce transfers. Pausing freezes only the list.
+- **Sandbox checks** run again after an identified sandbox launch failure without replaying the command.
+
 ## [v0.6.4] - 2026-12-12
 
 ### Improvements

@@ -181,6 +181,7 @@ pub struct AgentTokenUpdate {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentTokenView {
+    pub grant_version: String,
     pub id: String,
     pub muse_name: Option<String>,
     pub previous_muse_name: Option<String>,

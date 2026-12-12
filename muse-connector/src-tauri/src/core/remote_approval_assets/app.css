@@ -1836,3 +1836,8 @@ select,
   gap: 8px;
   flex-wrap: wrap;
 }
+
+#tm-lead { display: flex; gap: 4px; }
+#tm-target { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#tm-summary { flex-shrink: 0; }
+.announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

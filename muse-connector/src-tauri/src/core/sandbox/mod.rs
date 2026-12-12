@@ -112,7 +112,11 @@ pub(crate) fn probe_sandbox_with_override(test_override: Option<SandboxBackend>)
     #[cfg(target_os = "linux")]
     let backend = linux::detect_backend(&linux);
     #[cfg(windows)]
-    let backend = SandboxBackend::WindowsRestrictedToken;
+    let backend = if windows::token_available() {
+        SandboxBackend::WindowsRestrictedToken
+    } else {
+        SandboxBackend::Unsupported
+    };
     #[cfg(target_os = "macos")]
     let backend = macos::detect_backend();
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -145,6 +149,77 @@ impl SpawnedProcess {
     pub(crate) fn terminate(&self) {
         self.inner.terminate();
     }
+}
+
+#[derive(Debug)]
+struct BackendLaunchError(io::Error);
+impl std::fmt::Display for BackendLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for BackendLaunchError {}
+pub(super) fn backend_error(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::Interrupted {
+        return e;
+    }
+    io::Error::new(e.kind(), BackendLaunchError(e))
+}
+// A wrapper can fail for reasons unrelated to the sandbox, including a
+// vanished working directory, argument limits or process-wide resource limits.
+#[cfg(unix)]
+fn wrapper_error(error: io::Error, wrapper: &Path) -> io::Error {
+    use std::os::unix::fs::PermissionsExt;
+    let unavailable = match error.raw_os_error() {
+        Some(libc::ENOEXEC) => true,
+        Some(libc::ENOENT | libc::EACCES | libc::EPERM) => match wrapper.metadata() {
+            Ok(m) => !m.is_file() || m.permissions().mode() & 0o111 == 0,
+            Err(e) => matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ),
+        },
+        _ => false,
+    };
+    if unavailable {
+        backend_error(error)
+    } else {
+        error
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn wrapper_recheck_distinguishes_backend_loss_from_request_and_resource_errors() {
+    let wrapper = std::env::current_exe().unwrap();
+    let missing = std::env::temp_dir().join(super::token::generate());
+    for code in [
+        libc::E2BIG,
+        libc::EAGAIN,
+        libc::ENOMEM,
+        libc::EMFILE,
+        libc::EINTR,
+        libc::ENOENT,
+        libc::EACCES,
+    ] {
+        assert!(!needs_recheck(&wrapper_error(
+            io::Error::from_raw_os_error(code),
+            &wrapper
+        )));
+    }
+    assert!(needs_recheck(&wrapper_error(
+        io::Error::from_raw_os_error(libc::ENOENT),
+        &missing
+    )));
+    assert!(needs_recheck(&wrapper_error(
+        io::Error::from_raw_os_error(libc::ENOEXEC),
+        &wrapper
+    )));
+}
+
+pub(super) fn needs_recheck(e: &io::Error) -> bool {
+    e.get_ref()
+        .is_some_and(|err| err.is::<BackendLaunchError>())
 }
 
 /// 按当前平台启动受控命令，返回统一进程句柄与供审计记录使用的展示命令串。

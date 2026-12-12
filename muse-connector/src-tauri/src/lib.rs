@@ -3,6 +3,7 @@ pub mod capabilities;
 mod clipboard;
 pub mod core;
 mod legacy;
+mod log_history;
 pub mod profile;
 pub mod service;
 mod tray;
@@ -67,31 +68,43 @@ fn focus_main_from_notification(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn get_snapshot(
+async fn get_snapshot(
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
     refresh_dependencies: Option<bool>,
-) -> Value {
-    if refresh_dependencies == Some(true) {
-        state.invalidate_tool_status();
-    }
-    let mut result = serde_json::to_value(state.snapshot()).unwrap();
-    result["autostart"] = if state.profile.is_development() {
-        Value::Null
-    } else {
-        app.autolaunch()
-            .is_enabled()
-            .map(Value::Bool)
-            .unwrap_or(Value::Null)
-    };
-    let install_kind = updater::install_kind(&state.profile);
-    result["platform"] = json!(std::env::consts::OS);
-    result["update_configured"] = json!(updater::is_configured());
-    result["in_app_update_supported"] = json!(install_kind.can_install_in_app());
-    result["auto_update_check_enabled"] =
-        json!(!state.profile.is_development() || updater::debug_auto_check_enabled());
-    result["install_kind"] = json!(install_kind.as_str());
-    result
+) -> Result<Value, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if refresh_dependencies == Some(true) {
+            state.invalidate_tool_status();
+        }
+        let mut result = serde_json::to_value(state.snapshot()).unwrap();
+        result["autostart"] = if state.profile.is_development() {
+            Value::Null
+        } else {
+            app.autolaunch()
+                .is_enabled()
+                .map(Value::Bool)
+                .unwrap_or(Value::Null)
+        };
+        let install_kind = updater::install_kind(&state.profile);
+        result["platform"] = json!(std::env::consts::OS);
+        result["update_configured"] = json!(updater::is_configured());
+        result["in_app_update_supported"] = json!(install_kind.can_install_in_app());
+        result["auto_update_check_enabled"] =
+            json!(!state.profile.is_development() || updater::debug_auto_check_enabled());
+        result["install_kind"] = json!(install_kind.as_str());
+        result
+    })
+    .await
+    .map_err(|_| {
+        profile::msg(
+            "无法读取 MuseLink 状态。",
+            "Could not read MuseLink status.",
+            "MuseLink の状態を読み取れませんでした。",
+            "MuseLink 상태를 읽을 수 없습니다.",
+        )
+    })
 }
 #[tauri::command]
 fn get_status(state: tauri::State<'_, Services>) -> tunnel::TunnelStatus {
@@ -123,11 +136,43 @@ fn get_logs(
     }
 }
 #[tauri::command]
+async fn open_log_history(
+    id: String,
+    state: tauri::State<'_, Services>,
+) -> Result<log_history::Summary, String> {
+    let controller = state.inner().clone();
+    let cancel = controller.history.begin(id);
+    tauri::async_runtime::spawn_blocking(move || {
+        controller
+            .history
+            .load(cancel, [controller.api.audit(), &controller.logs])
+    })
+    .await
+    .map_err(|_| log_history::expired())?
+}
+#[tauri::command]
+fn close_log_history(id: String, state: tauri::State<'_, Services>) {
+    state.history.close(Some(&id));
+}
+#[tauri::command]
+async fn preview_log_history(
+    filter: log_history::Filter,
+    state: tauri::State<'_, Services>,
+) -> Result<log_history::Preview, String> {
+    let controller = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || controller.history.preview(&filter))
+        .await
+        .map_err(|_| log_history::expired())?
+}
+#[tauri::command]
 async fn read_export_logs(
     kind: String,
     history: bool,
     state: tauri::State<'_, Services>,
 ) -> Result<core::audit::LogBatch, String> {
+    if history {
+        return Err(log_history::expired());
+    }
     let controller = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
         "audit" => Ok(controller.api.audit().export_snapshot(history)),
@@ -308,21 +353,27 @@ fn clear_remote_approval_pin(state: tauri::State<'_, Services>) -> Result<(), St
 }
 #[tauri::command]
 async fn grant_timed_auto_approve(
+    expected: core::exec_runtime::GrantExpectation,
     token_id: String,
     tier: core::exec_runtime::TimedGrantTier,
     duration_sec: u64,
     state: tauri::State<'_, Services>,
 ) -> Result<core::exec_runtime::TimedGrantView, String> {
-    state.grant_timed_auto_approve(&token_id, tier, duration_sec)
+    let views = state.grant_timed_checked(&[token_id], tier, duration_sec, &expected)?;
+    views
+        .into_iter()
+        .next()
+        .ok_or_else(|| core::exec_runtime::ERR_GRANT_CHANGED.to_owned())
 }
 #[tauri::command]
 async fn grant_timed_auto_approve_batch(
+    expected: core::exec_runtime::GrantExpectation,
     token_ids: Vec<String>,
     tier: core::exec_runtime::TimedGrantTier,
     duration_sec: u64,
     state: tauri::State<'_, Services>,
 ) -> Result<Vec<core::exec_runtime::TimedGrantView>, String> {
-    state.grant_timed_auto_approve_batch(&token_ids, tier, duration_sec)
+    state.grant_timed_checked(&token_ids, tier, duration_sec, &expected)
 }
 #[tauri::command]
 async fn revoke_timed_auto_approve(
@@ -809,16 +860,27 @@ fn open_index_folder(
         })
 }
 #[tauri::command]
+async fn can_prune_audit(state: tauri::State<'_, Services>) -> Result<bool, String> {
+    let controller = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || controller.can_prune_audit())
+        .await
+        .map_err(|_| log_history::expired())
+}
+
+#[tauri::command]
 async fn clear_logs(
-    scope: Option<service::ClearLogsScope>,
+    scope: service::ClearLogsScope,
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<service::ClearLogsOutcome, String> {
-    let outcome = state
-        .clear_logs(scope.unwrap_or(service::ClearLogsScope::All))
-        .await?;
-    let _ = app.emit("bridge-log-gap", ());
-    Ok(outcome)
+    let generations = || (state.api.audit().cleared_seq(), state.logs.cleared_seq());
+    let before = generations();
+    let outcome = state.clear_logs(scope).await;
+    if before != generations() {
+        state.history.close(None);
+        let _ = app.emit("bridge-log-gap", "cleared");
+    }
+    outcome
 }
 #[tauri::command]
 fn open_logs_folder(
@@ -857,12 +919,18 @@ fn open_logs_folder(
 async fn export_logs(
     default_name: String,
     format: String,
-    content: String,
+    content: Option<String>,
+    filter: Option<log_history::Filter>,
+    coverage: Option<String>,
     redact_private: Option<bool>,
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<Option<String>, String> {
-    const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+    if filter.is_some() && content.is_some() {
+        return Err(log_history::expired());
+    }
+    let content = content.unwrap_or_default();
+    const MAX_EXPORT_BYTES: usize = log_history::MAX_BYTES;
     if content.len() > MAX_EXPORT_BYTES {
         return Err(profile::msg(
             "导出内容过大，请缩小筛选范围后重试",
@@ -900,19 +968,12 @@ async fn export_logs(
     };
     let language = state.desktop_state().language;
     let redact_private = redact_private.unwrap_or(true);
-    let token_redacted = state
-        .logs
-        .redact_text(&state.api.audit().redact_text(&content));
-    let snapshot = state.snapshot();
-    let install_kind = updater::install_kind(&state.profile).as_str();
-    let final_content = prepare_export_payload(
-        &snapshot,
-        install_kind,
-        ext,
-        &token_redacted,
-        redact_private,
-    );
+    let controller = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        let history = filter.as_ref()
+            .map(|f| controller.history.get(&f.id))
+            .transpose()?;
         let picked = app
             .dialog()
             .file()
@@ -939,7 +1000,50 @@ async fn export_logs(
         if path.extension().is_none() {
             path.set_extension(ext);
         }
-        std::fs::write(&path, final_content.as_bytes()).map_err(|_| {
+        let snapshot = controller.snapshot();
+        let install_kind = updater::install_kind(&controller.profile).as_str();
+        let redact = |raw: &str| controller.logs.redact_text(&controller.api.audit().redact_text(raw));
+        let body = if history.is_some() && ext == "csv" {
+            log_history::CSV_HEADER.into()
+        } else {
+            redact(&content)
+        };
+        let coverage = coverage.as_deref().map(redact);
+        let header = export_payload(
+            &snapshot, install_kind, ext, &body, redact_private, coverage.as_deref(),
+        );
+        let literals = collect_export_private_literals(&snapshot);
+        let parent = path.parent().ok_or_else(log_history::expired)?;
+        let root = std::fs::canonicalize(parent).map_err(|_| log_history::expired())?;
+        let name = path.file_name().ok_or_else(log_history::expired)?;
+        let target = core::path_guard::Resolved {
+            path: root.join(name),
+            root,
+            requested_root: parent.to_owned(),
+            requested_relative: name.into(),
+            reject_reparse: true,
+        };
+        core::handle::write_with(&target, |file| {
+            file.write_all(header.as_bytes())?;
+            if let (Some(rows), Some(filter)) = (&history, &filter) {
+                rows.write(filter, ext, &mut *file, |chunk| {
+                    let clean = redact(chunk);
+                    if redact_private {
+                        core::audit::redact_export_private(&clean, &literals)
+                    } else {
+                        clean
+                    }
+                })?;
+            }
+            // Include the environment record and CSV header in the final limit.
+            if file.metadata()?.len() > MAX_EXPORT_BYTES as u64 {
+                return Err(std::io::ErrorKind::FileTooLarge.into());
+            }
+            Ok(())
+        }).map_err(|err| {
+            if matches!(err, core::handle::Error::Io(ref e) if e.kind() == std::io::ErrorKind::FileTooLarge) {
+                return "EXPORT_TOO_LARGE".to_owned();
+            }
             profile::msg(
                 "写入导出文件失败，请检查目标目录权限",
                 "Writing the export file failed; check the target folder permissions",
@@ -998,12 +1102,23 @@ fn csv_escape_cell(value: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn prepare_export_payload(
+    snapshot: &service::Snapshot,
+    install_kind: &str,
+    format: &str,
+    body: &str,
+    private: bool,
+) -> String {
+    export_payload(snapshot, install_kind, format, body, private, None)
+}
+fn export_payload(
     snapshot: &service::Snapshot,
     install_kind: &str,
     format: &str,
     token_redacted_content: &str,
     redact_private: bool,
+    coverage: Option<&str>,
 ) -> String {
     let body = if redact_private {
         let literals = collect_export_private_literals(snapshot);
@@ -1028,6 +1143,7 @@ fn prepare_export_payload(
     let exported_at = core::audit::now_iso();
     let env_snapshot = json!({
         "kind": "environment",
+        "coverage": coverage.and_then(|s| serde_json::from_str::<Value>(s).ok()),
         "ts": exported_at,
         "version": snapshot.version,
         "os": std::env::consts::OS,
@@ -1090,6 +1206,7 @@ fn prepare_export_payload(
             index_state,
             redact_private,
         );
+        let summary = format!("{summary} coverage={}", coverage.unwrap_or("recent"));
         // Align with the 15 CSV columns produced by log-export-dialog.tsx:
         // ts,kind,category,token_id,token_name,actor,result,method,endpoint,root,path,error,message,bytes,persisted
         let env_row = format!(
@@ -2207,6 +2324,9 @@ pub fn run() {
             get_stats,
             get_config,
             get_logs,
+            open_log_history,
+            preview_log_history,
+            close_log_history,
             read_export_logs,
             toggle_connection,
             save_config,
@@ -2260,6 +2380,7 @@ pub fn run() {
             open_local_folder,
             open_index_folder,
             open_logs_folder,
+            can_prune_audit,
             clear_logs,
             export_logs,
             check_legacy,

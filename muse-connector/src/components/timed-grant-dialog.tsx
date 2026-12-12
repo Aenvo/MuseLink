@@ -66,6 +66,10 @@ export default function TimedGrantDialog({
     ? validCustom ? Number(rawDuration) * (days ? 86400 : 3600) : 0
     : Number(preset);
 
+  const selectedNames = tokens.filter(tok => selectedIds.includes(tok.id)).map(tok => formatTokenLabel(tok));
+  const durationLabel = custom
+    ? durationSec ? t(days ? "{0}天" : "{0} 小时", Number(rawDuration)) : "—"
+    : t(PRESET_SECONDS.find(item => item.sec === durationSec)!.label);
   const longConfirm = useMemo(() => {
     if (isFull && durationSec > 4 * 3600) {
       return { required: true, kind: "hours" as const, expected: String(Math.round(durationSec / 3600)) };
@@ -96,7 +100,14 @@ export default function TimedGrantDialog({
     setSelectedIds(prev => prev.every(id => valid.has(id)) ? prev : prev.filter(id => valid.has(id)));
   }, [open, tokens]);
 
-  const selectionKey = JSON.stringify(selectedIds);
+  const expected = {
+    run_id: bridge.snapshot?.run_id,
+    targets: Object.fromEntries(selectedIds.map(id => [id, {
+      grant_version: tokens.find(tok => tok.id === id)?.grant_version,
+      grant_id: grantsByToken.get(id)?.grant_id ?? null,
+    }])),
+  };
+  const selectionKey = JSON.stringify(expected);
   useLayoutEffect(() => {
     if (!open) return;
     setAcknowledged(false);
@@ -165,12 +176,17 @@ export default function TimedGrantDialog({
       const res = await bridge.run(
         t("正在开启限时免审批"),
         "grant_timed_auto_approve_batch",
-        { tokenIds: selectedIds, tier, durationSec },
+        { tokenIds: selectedIds, tier, durationSec, expected },
         selectedIds.length > 1
           ? t("已为 {0} 个 Muse 开启限时免审批窗口", selectedIds.length)
           : t("已开启限时免审批窗口"),
       );
       if (res.ok) onOpenChange(false);
+      else {
+        setAcknowledged(false);
+        setLongConfirmInput("");
+        await bridge.refresh();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -187,16 +203,20 @@ export default function TimedGrantDialog({
             <AlertTriangle className={isFull ? "size-[18px] shrink-0 text-status-error" : "size-[18px] shrink-0 text-status-warning"} />
             <span>{isFull ? t("要开启完全放行吗？") : t("要开启沙箱内限时免审批吗？")}</span>
           </DialogTitle>
-          <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
+          <DialogDescription className="flex min-w-0 gap-1 text-caption leading-[21px] text-muted-foreground">
+            <span className="truncate" title={selectedNames.join(", ")}>{selectedNames.join(", ") || t("请选择 Muse")}</span>
+            <span className="shrink-0">· {isFull ? t("完全放行") : t("沙箱内免审批")} · {durationLabel}</span>
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 text-sm">
+          <p className="text-caption text-muted-foreground">
             {isFull
               ? t("选定的 Muse 令牌将在限定时间内直接运行高风险与非沙箱命令。")
               : selectedIds.length > 1
                 ? t("已选的 {0} 个 Muse 令牌将在限定时间内同时自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。", selectedIds.length)
                 : t("选定的 Muse 令牌将在限定时间内自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。")}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 text-sm">
+          </p>
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-caption font-medium text-muted-foreground">{t("Muse 令牌")}</span>
@@ -221,7 +241,7 @@ export default function TimedGrantDialog({
               <p className="text-caption text-status-warning">{t("暂无具备命令执行权限的已启用 Muse 令牌")}</p>
             ) : !isMultiMode ? (
               <Select value={selectedIds[0] ?? ""} onValueChange={(val) => setSelectedIds(val ? [val] : [])}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger aria-label={t("Muse 令牌")} className="w-full">
                   <SelectValue placeholder={t("请选择 Muse")} />
                 </SelectTrigger>
                 <SelectContent>

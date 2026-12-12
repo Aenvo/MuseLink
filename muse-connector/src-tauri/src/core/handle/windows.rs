@@ -421,11 +421,18 @@ pub(crate) fn mkdir(target: &Resolved) -> Result<(), Error> {
 }
 
 pub(crate) fn write(target: &Resolved, bytes: &[u8]) -> Result<(), Error> {
+    write_with(target, |temp| temp.write_all(bytes))
+}
+
+pub(crate) fn write_with(
+    target: &Resolved,
+    write_body: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<(), Error> {
     let path = relative(target)?;
     let name = path.file_name().ok_or(Error::IsDirectory)?;
     let directories = ensure_directory(target, path.parent().ok_or(Error::Escape)?)?;
     let directory = directories.last().unwrap();
-    match open_relative(
+    let identity = || match open_relative(
         directory,
         name,
         FILE_READ_ATTRIBUTES,
@@ -433,9 +440,11 @@ pub(crate) fn write(target: &Resolved, bytes: &[u8]) -> Result<(), Error> {
         FILE_NON_DIRECTORY_FILE,
         SHARE_FILE,
     ) {
-        Ok(_) | Err(Error::Missing) => (),
-        Err(error) => return Err(error),
-    }
+        Ok(file) => file_id(&file).map(Some),
+        Err(Error::Missing) => Ok(None),
+        Err(error) => Err(error),
+    };
+    let original = identity()?;
 
     let temp = (0..4)
         .find_map(|_| {
@@ -443,7 +452,7 @@ pub(crate) fn write(target: &Resolved, bytes: &[u8]) -> Result<(), Error> {
             match open_relative(
                 directory,
                 OsStr::new(&name),
-                GENERIC_WRITE | DELETE,
+                GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE,
                 FILE_CREATE,
                 FILE_NON_DIRECTORY_FILE,
                 0,
@@ -454,18 +463,41 @@ pub(crate) fn write(target: &Resolved, bytes: &[u8]) -> Result<(), Error> {
         })
         .ok_or(Error::Changed)??;
     let mut temp = temp;
-    let result = (|| {
-        temp.write_all(bytes)?;
+    let result: Result<_, Error> = (|| {
+        write_body(&mut temp)?;
         temp.sync_all()?;
-        rename(&temp, directory, name)
+        if identity().map_err(|_| Error::Changed)? != original {
+            return Err(Error::Changed);
+        }
+        let id = file_id(&temp)?;
+        rename(&temp, directory, name)?;
+        Ok(id)
     })();
     if result.is_err() {
         delete_on_close(&temp)?;
     }
-    result
+    let id = result?;
+    drop(temp);
+    if identity().map_err(|_| Error::Changed)? != Some(id) {
+        return Err(Error::Changed);
+    }
+    Ok(())
 }
 
-fn rename(file: &File, directory: &File, name: &OsStr) -> Result<(), Error> {
+pub(crate) fn private_temp(directory: &File) -> Result<(String, File), Error> {
+    let name = format!(".muse-{}.tmp", crate::core::token::generate());
+    let file = open_relative(
+        directory,
+        OsStr::new(&name),
+        GENERIC_WRITE | GENERIC_READ | DELETE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+        FILE_SHARE_READ,
+    )?;
+    Ok((name, file))
+}
+
+pub(crate) fn rename(file: &File, directory: &File, name: &OsStr) -> Result<(), Error> {
     let wide: Vec<u16> = name.encode_wide().collect();
     let name_size = size_of_val(wide.as_slice());
     let size = (offset_of!(FILE_RENAME_INFORMATION, FileName) + name_size)
@@ -494,7 +526,7 @@ fn rename(file: &File, directory: &File, name: &OsStr) -> Result<(), Error> {
     status_result(status)
 }
 
-fn delete_on_close(file: &File) -> Result<(), Error> {
+pub(crate) fn delete_on_close(file: &File) -> Result<(), Error> {
     let mut io_status = IO_STATUS_BLOCK::default();
     let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
     let status = unsafe {

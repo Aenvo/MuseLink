@@ -27,7 +27,8 @@ Portable archives, Linux packages, and macOS builds are distributed unsigned (ma
 MuseLink is a local bridge that lets the Muse AI assistant access user-authorized files and, optionally, run commands on the user's own computer. This functionality is intentional, documented, and gated:
 
 - File access is limited to folders the user explicitly authorizes, scoped per access token.
-- Command execution is off by default; when enabled, commands run inside authorized project directories with local user approval (or an optional out-of-band remote approval console with PIN) and a native write-restricted sandbox on Windows, Linux, and macOS (fail-closed if unavailable).
+- Command execution is off by default. Windows, Linux, and macOS use a native write-restricted sandbox by default. Requests outside the sandbox require explicit approval or a valid, time-limited full-access grant for that token. Approvals can be managed locally or from a paired remote console.
+- An unavailable sandbox blocks command execution. A sandbox launch failure can trigger a fresh capability check without replaying the command. Recovery preserves the user's preference and does not restore revoked grants.
 - Access tokens are stored hash-only on disk and can be revoked per token.
 - The tool does not bypass any operating-system security mechanism; it runs with the user's own privileges and requires the user's local approval for sensitive actions.
 
