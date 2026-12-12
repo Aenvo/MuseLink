@@ -859,7 +859,7 @@ async fn export_logs(
     app: tauri::AppHandle,
     state: tauri::State<'_, Services>,
 ) -> Result<Option<String>, String> {
-    const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
     if content.len() > MAX_EXPORT_BYTES {
         return Err(profile::msg(
             "导出内容过大，请缩小筛选范围后重试",

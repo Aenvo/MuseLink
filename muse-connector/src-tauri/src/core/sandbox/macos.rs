@@ -12,12 +12,13 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::unix_process::{
-    UnixProcess, is_executable_file, resolve_unix_command, spawn_unix_command,
-    spawn_unsandboxed_unix,
+    UnixProcess, is_executable_file, probe_command_with_timeout, resolve_unix_command,
+    spawn_unix_command, spawn_unsandboxed_unix,
 };
 use super::{ExecSpec, SandboxBackend};
 
@@ -33,16 +34,12 @@ fn probe_sandbox_exec() -> bool {
     else {
         return false;
     };
-    Command::new(SANDBOX_EXEC_PATH)
-        .args(["-p", "(version 1)(allow default)", "--", probe_bin])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    let mut cmd = Command::new(SANDBOX_EXEC_PATH);
+    cmd.args(["-p", "(version 1)(allow default)", "--", probe_bin]);
+    probe_command_with_timeout(cmd, Duration::from_secs(5))
 }
 
-pub(crate) fn detect_backend() -> SandboxBackend {
+pub(super) fn detect_backend() -> SandboxBackend {
     if probe_sandbox_exec() {
         SandboxBackend::MacosSeatbelt
     } else {
@@ -50,7 +47,7 @@ pub(crate) fn detect_backend() -> SandboxBackend {
     }
 }
 
-pub(crate) fn spawn_exec(
+pub(super) fn spawn_exec(
     spec: &ExecSpec,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<(UnixProcess, String)> {

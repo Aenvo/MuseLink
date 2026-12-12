@@ -63,7 +63,8 @@ impl AgentLogKind {
 }
 
 // Bound allocations for oversized files, unusually long lines and very short rows.
-const MAX_EXPORT_ROWS_PER_KIND: usize = 500_000;
+const MAX_EXPORT_ROWS_PER_KIND: usize = 200_000;
+const MAX_EXPORT_TOTAL_BYTES: usize = 48 * 1024 * 1024;
 const MAX_EXPORT_LINE_BYTES: usize = 128 * 1024;
 const MAX_HISTORY_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -459,12 +460,29 @@ impl Audit {
             (files, state.entries.clone(), state.cleared_seq)
         };
         let mut rows = VecDeque::new();
+        let mut total_bytes = 0usize;
         let mut incomplete = false;
         let mut truncated = false;
         let limit = if history {
             MAX_EXPORT_ROWS_PER_KIND
         } else {
             LOG_CACHE_LIMIT
+        };
+        let push_bounded = |rows: &mut VecDeque<LogRecord>,
+                            total_bytes: &mut usize,
+                            truncated: &mut bool,
+                            record: LogRecord| {
+            let record_bytes = record.text.len();
+            while rows.len() >= limit
+                || (!rows.is_empty() && *total_bytes + record_bytes > MAX_EXPORT_TOTAL_BYTES)
+            {
+                if let Some(evicted) = rows.pop_front() {
+                    *total_bytes = total_bytes.saturating_sub(evicted.text.len());
+                }
+                *truncated = true;
+            }
+            *total_bytes += record_bytes;
+            rows.push_back(record);
         };
         for file in files {
             let (mut file, len) = match file {
@@ -501,25 +519,32 @@ impl Audit {
                     incomplete = true;
                     continue;
                 }
-                if rows.len() == limit {
-                    rows.pop_front();
-                    truncated = true;
-                }
-                rows.push_back(LogRecord {
-                    seq: 0,
-                    kind: self.kind.clone(),
-                    text: self.redact(text.trim_end_matches('\r')),
-                    persisted: true,
-                });
+                push_bounded(
+                    &mut rows,
+                    &mut total_bytes,
+                    &mut truncated,
+                    LogRecord {
+                        seq: 0,
+                        kind: self.kind.clone(),
+                        text: self.redact(text.trim_end_matches('\r')),
+                        persisted: true,
+                    },
+                );
             }
         }
 
         // Reconcile occurrences, not a set of strings: two identical events are valid.
         // A memory-only record must survive even when an identical line is on disk.
         let mut remaining = std::collections::HashMap::new();
+        let mut cached_seq_by_text: std::collections::HashMap<&str, VecDeque<u64>> =
+            std::collections::HashMap::new();
         for row in &cached {
             if row.persisted {
                 *remaining.entry(row.text.as_str()).or_insert(0usize) += 1;
+                cached_seq_by_text
+                    .entry(row.text.as_str())
+                    .or_default()
+                    .push_back(row.seq);
             }
         }
         for row in &rows {
@@ -527,6 +552,7 @@ impl Audit {
                 *count = count.saturating_sub(1);
             }
         }
+        let mut extras = Vec::new();
         for row in &cached {
             if row.persisted {
                 // A successful fresh read wins over older cached copies.
@@ -539,11 +565,46 @@ impl Audit {
                 }
                 *count -= 1;
             }
-            if rows.len() == limit {
-                rows.pop_front();
-                truncated = true;
+            extras.push(row.clone());
+        }
+        if !extras.is_empty() {
+            // 按时间顺序稳定合并磁盘记录与内存补齐记录，避免未落盘或刚轮转记录错位排到末尾。
+            let mut disk_rows = std::mem::take(&mut rows);
+            let mut extra_rows = VecDeque::from(extras);
+            total_bytes = 0;
+            while let (Some(disk_front), Some(extra_front)) =
+                (disk_rows.front(), extra_rows.front())
+            {
+                let take_extra = match (
+                    extract_log_ts(&extra_front.text),
+                    extract_log_ts(&disk_front.text),
+                ) {
+                    (Some(et), Some(dt)) if et != dt => et < dt,
+                    (Some(_), Some(_)) => cached_seq_by_text
+                        .get(disk_front.text.as_str())
+                        .and_then(|seqs| seqs.front().copied())
+                        .is_some_and(|disk_seq| extra_front.seq < disk_seq),
+                    (None, Some(_)) => extra_front.persisted,
+                    (Some(_), None) => false,
+                    (None, None) => extra_front.persisted,
+                };
+                if take_extra {
+                    let row = extra_rows.pop_front().unwrap();
+                    push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+                } else {
+                    let row = disk_rows.pop_front().unwrap();
+                    if let Some(seqs) = cached_seq_by_text.get_mut(row.text.as_str()) {
+                        seqs.pop_front();
+                    }
+                    push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+                }
             }
-            rows.push_back(row.clone());
+            for row in disk_rows {
+                push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+            }
+            for row in extra_rows {
+                push_bounded(&mut rows, &mut total_bytes, &mut truncated, row);
+            }
         }
         // A concurrent clear invalidates all the handles above, even on Unix.
         if self
@@ -632,6 +693,13 @@ impl Audit {
         std::fs::rename(&self.path, suffix(&self.path, 1))
     }
 }
+fn extract_log_ts(text: &str) -> Option<&str> {
+    let rest = text.split_once("\"ts\":\"")?.1;
+    let end = rest.find('"')?;
+    let ts = &rest[..end];
+    (!ts.is_empty()).then_some(ts)
+}
+
 fn open_log_snapshot(path: &Path) -> io::Result<(std::fs::File, u64)> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -1288,7 +1356,10 @@ mod tests {
         log.runtime_entry("info", "recovered");
         let retry = log.export_snapshot(true);
         assert_eq!(retry.entries.len(), 2);
-        assert_eq!(retry.entries.iter().filter(|e| !e.persisted).count(), 1);
+        assert!(!retry.entries[0].persisted);
+        assert!(retry.entries[0].text.contains("unsaved"));
+        assert!(retry.entries[1].persisted);
+        assert!(retry.entries[1].text.contains("recovered"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

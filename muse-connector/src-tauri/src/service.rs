@@ -2327,10 +2327,27 @@ impl ServiceController {
         self.exec.attach_notifier(notifier);
     }
 
+    async fn probe_sandbox_async() -> crate::core::sandbox::SandboxProbe {
+        #[cfg(test)]
+        let test_override = crate::core::sandbox::TEST_BACKEND.get();
+        #[cfg(not(test))]
+        let test_override = None;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::core::sandbox::probe_sandbox_with_override(test_override)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            crate::core::sandbox::probe_sandbox_with_override(Some(
+                crate::core::sandbox::SandboxBackend::Unsupported,
+            ))
+        })
+    }
+
     pub async fn recheck_sandbox(&self) -> bool {
-        // Refresh capability only. A concurrent opt-out must remain in effect.
+        // 先在阻塞线程池执行探针，避免持异步锁阻塞 Tokio worker。
+        let probe = Self::probe_sandbox_async().await;
         let _operation = self.runtime.lock().await;
-        let available = self.exec.refresh_backend().is_some();
+        let available = self.exec.apply_probe(probe);
         self.status.send_modify(|_| {});
         available
     }
@@ -2344,8 +2361,15 @@ impl ServiceController {
                 "이 플랫폼에서는 아직 로컬 명령 실행을 지원하지 않습니다",
             ));
         }
+        let probe = if enabled {
+            Some(Self::probe_sandbox_async().await)
+        } else {
+            None
+        };
         let _operation = self.runtime.lock().await;
-        if enabled && self.exec.refresh_backend().is_none() {
+        if let Some(probe) = probe
+            && !self.exec.apply_probe(probe)
+        {
             self.status.send_modify(|_| {});
             if cfg!(target_os = "macos") {
                 return Err(msg(
@@ -4214,6 +4238,7 @@ mod tests {
         ] {
             TEST_BACKEND.set(Some(backend));
             assert!(controller.recheck_sandbox().await);
+            assert_eq!(controller.snapshot().sandbox_backend, backend);
             assert_effective(true).await;
             TEST_BACKEND.set(Some(SandboxBackend::Unsupported));
             assert!(controller.set_exec_enabled(true).await.is_err());

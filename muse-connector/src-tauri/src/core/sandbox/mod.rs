@@ -91,6 +91,7 @@ thread_local! {
 
 /// Keep the Linux backend and its verified executable/ABI together. A concurrent
 /// retry must not replace the result between this command's probe and launch.
+#[derive(Clone, Debug)]
 pub(crate) struct SandboxProbe {
     pub(crate) backend: SandboxBackend,
     #[cfg(target_os = "linux")]
@@ -98,6 +99,14 @@ pub(crate) struct SandboxProbe {
 }
 
 pub(crate) fn probe_sandbox() -> SandboxProbe {
+    #[cfg(test)]
+    let test_override = TEST_BACKEND.get();
+    #[cfg(not(test))]
+    let test_override: Option<SandboxBackend> = None;
+    probe_sandbox_with_override(test_override)
+}
+
+pub(crate) fn probe_sandbox_with_override(test_override: Option<SandboxBackend>) -> SandboxProbe {
     #[cfg(target_os = "linux")]
     let linux = linux::probe();
     #[cfg(target_os = "linux")]
@@ -108,8 +117,7 @@ pub(crate) fn probe_sandbox() -> SandboxProbe {
     let backend = macos::detect_backend();
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let backend = SandboxBackend::Unsupported;
-    #[cfg(test)]
-    let backend = TEST_BACKEND.get().unwrap_or(backend);
+    let backend = test_override.unwrap_or(backend);
     SandboxProbe {
         backend,
         #[cfg(target_os = "linux")]

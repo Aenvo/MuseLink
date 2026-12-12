@@ -1,10 +1,13 @@
-// Run with pnpm -C muse-connector test:reliability. Uses installed Chrome or CHROME_PATH.
+// Run with pnpm -C muse-connector test:reliability (or node --test muse-connector/tests/reliability.test.mjs).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { test, before, after } from "node:test";
+import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { chromium } from "playwright-core";
 
+const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 let browser;
 const assets = new Map();
 const tokens = ["A", "B", "C"].map(id => ({
@@ -18,17 +21,19 @@ const log = (seq, id = "A", code = 403, path = "needle") => ({ kind: "audit", se
 
 before(async () => {
   const { output } = await build({
-    logLevel: "error", build: { write: false, rollupOptions: { input: "tests/reliability.jsx" } },
+    root: projectDir,
+    logLevel: "error",
+    build: { write: false, rollupOptions: { input: resolve(projectDir, "tests/reliability.jsx") } },
   });
   for (const asset of output) {
     assets.set("/" + asset.fileName, asset.type === "chunk" ? asset.code : asset.source);
   }
   const entry = output.find(a => a.isEntry).fileName;
   const css = output.find(a => a.fileName.endsWith(".css")).fileName;
-  assets.set("/approval/icon.png", await readFile("src-tauri/icons/128x128.png"));
+  assets.set("/approval/icon.png", await readFile(resolve(projectDir, "src-tauri/icons/128x128.png")));
   assets.set("/", '<link rel="stylesheet" href="/' + css + '"><div id="root"></div><script type="module" src="/' + entry + '"></script>');
   for (const file of ["index.html", "app.js", "app.css"]) {
-    assets.set("/approval/" + file, await readFile("src-tauri/src/core/remote_approval_assets/" + file));
+    assets.set("/approval/" + file, await readFile(resolve(projectDir, "src-tauri/src/core/remote_approval_assets/" + file)));
   }
   browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" });
 });
@@ -120,16 +125,12 @@ for (const remote of [false, true]) {
     const selected = () => choices.evaluateAll(inputs => inputs.map(input => input.checked));
     const tier = full => remote ? page.locator(full ? "#tm-tier-full" : "#tm-tier-sandbox")
       : page.getByRole("button", { name: full ? "完全放行" : "沙箱内免审批", exact: true });
-    const checkboxStyle = () => choices.first().evaluate(el => {
-      const style = getComputedStyle(el);
-      return [el.type, style.borderWidth, style.borderRadius, style.accentColor];
-    });
-    const sandbox = await checkboxStyle();
-    assert.equal(sandbox[0], "checkbox");
+    assert.equal(await choices.first().evaluate(el => el.type), "checkbox");
     // Deselect A, then choose B before A. Neither click order nor list order should decide.
     for (const index of [0, 1, 0]) await choices.nth(index).click();
     assert.deepEqual(await selected(), [true, true, false]);
     await tier(true).click();
+    assert.equal(await choices.first().evaluate(el => el.type), "radio");
     assert.deepEqual(await selected(), [false, false, false]);
     await update({ tokens: [...tokens].reverse() });
     assert.deepEqual(await selected(), [false, false, false]);
@@ -140,12 +141,6 @@ for (const remote of [false, true]) {
     assert.deepEqual(await selected(), [false, false, true]);
     await choices.first().click();
     assert.deepEqual(await selected(), [true, false, false]);
-    const full = await checkboxStyle();
-    assert.deepEqual(full.slice(0, 3), sandbox.slice(0, 3));
-    assert.notEqual(full[3], sandbox[3]);
-    await choices.first().click();
-    assert.deepEqual(await selected(), [false, false, false]);
-    assert.deepEqual((await checkboxStyle()).slice(0, 3), ["checkbox", "0px", "4px"]);
   });
 
   test(surface + " rejects invalid durations and resets long confirmations", async t => {
@@ -207,7 +202,7 @@ for (const remote of [false, true]) {
     await page.setViewportSize(remote ? { width: 390, height: 690 } : { width: 480, height: 400 });
     await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
     const confirm = remote ? page.locator("#tm-confirm-btn") : page.getByRole("dialog").getByRole("button", { name: "确认开启" });
-    const body = page.locator(remote ? "#timed-modal-backdrop .modal-body" : ".grant-body");
+    const body = page.locator(remote ? "#timed-modal-backdrop .modal-body" : '[data-slot="dialog-content"] > .overflow-y-auto');
     assert.equal(await body.locator("details").count(), 0);
     const subtitle = page.locator(remote ? "#tm-lead" : '[data-slot="dialog-description"]');
     const mutedColor = await subtitle.evaluate(el => getComputedStyle(el).color);
@@ -224,29 +219,28 @@ for (const remote of [false, true]) {
     assert.equal(await body.locator("details").count(), 0);
   });
 
-  for (const optIn of [false, true]) {
-    test(surface + " revocation needs explicit consent for commands and sessions: " + optIn, async t => {
+  for (const abortChoice of [true, false]) {
+    test(surface + " revocation defaults to aborting running jobs and preserves choices across polls: " + abortChoice, async t => {
       const active = { ...grant("A"), running_jobs: 1, active_sessions: 1 };
       const { page, update, calls } = await setup(t, remote, { timed_grants: [active] });
       await page.locator(remote ? "#timed-switch" : "#auto-exec-switch").click();
       const modal = page.getByRole("dialog");
       const abort = modal.getByRole("checkbox", { name: /同时中止/ });
-      const sessions = modal.getByRole("checkbox", { name: /同时清除/ });
-      assert(!await abort.isChecked());
+      const sessions = modal.getByRole("checkbox", { name: /同时清空/ });
+      assert(await abort.isChecked());
       assert(!await sessions.isChecked());
-      await abort.check();
-      await sessions.check();
-      await update({ timed_grants: [{ ...active, running_jobs: 2 }] });
-      assert(!await abort.isChecked());
-      assert(!await sessions.isChecked());
-      if (optIn) {
-        await abort.check();
-        await sessions.check();
+      if (!abortChoice) {
+        await abort.uncheck();
       }
+      await sessions.check();
+      // Live running_jobs changes must never silently reset user checkboxes.
+      await update({ timed_grants: [{ ...active, running_jobs: 2 }] });
+      assert.equal(await abort.isChecked(), abortChoice);
+      assert(await sessions.isChecked());
       await (remote ? page.locator("#rm-confirm-btn") : modal.getByRole("button", { name: /^收回/ })).click();
       const [{ args }] = await calls();
-      assert.equal(remote ? args.abort_running : args.abortRunning, optIn);
-      assert.equal(remote ? args.clear_sessions : args.clearSessions, optIn);
+      assert.equal(remote ? args.abort_running : args.abortRunning, abortChoice);
+      assert.equal(remote ? args.clear_sessions : args.clearSessions, true);
       if (remote) await page.getByText("已收回 1 项授权", { exact: true }).waitFor();
     });
   }
@@ -288,7 +282,7 @@ test("last folder, failed save, and replacement preserve the visible saved scope
   await update({ fail: true });
   await remove("two");
   await page.getByText("save failed").waitFor();
-  assert.match(await page.getByRole("status").first().innerText(), /one.*two/);
+  assert.match(await page.getByRole("alert").first().innerText(), /one.*two/);
   await update({ fail: false });
   await remove("two");
   assert.deepEqual((await calls()).at(-1).args.policy.roots, { one: "/qa/one" });
@@ -336,16 +330,22 @@ test("failed sandbox probe disables effective controls and offers a recovery pat
   const { page, update, calls } = await setup(t, false, {
     exec_enabled: false, exec_available: false, sandbox_backend: "unsupported",
   });
-  assert.equal(await page.locator("#exec-enabled-switch").getAttribute("aria-checked"), "false");
+  assert.equal(await page.locator("#exec-enabled-switch").getAttribute("aria-checked"), "true");
+  assert(await page.locator("#exec-enabled-switch").isEnabled());
   await page.getByText("已暂停", { exact: true }).waitFor();
-  assert(!await page.getByText(/Seatbelt/).isVisible());
-  await page.getByText("详情", { exact: true }).click();
+  await page.getByText("系统沙箱不可用，命令执行已暂停", { exact: true }).waitFor();
   await page.getByText(/Seatbelt/).waitFor();
+  assert.equal(await page.locator("details").count(), 0);
+  assert.equal(await page.getByText("取消自动恢复").count(), 0);
   await page.getByRole("button", { name: "重新检测" }).click();
   assert.deepEqual((await calls()).map(call => call.command), ["recheck_sandbox"]);
+  await page.locator("#exec-enabled-switch").click();
+  assert.deepEqual((await calls()).at(-1), { command: "set_exec_enabled", args: { enabled: false } });
   await update({ desktop: { exec_enabled: false } });
-  assert.equal(await page.getByText("取消自动恢复").count(), 0);
-  await page.getByText("已关闭", { exact: true }).waitFor();
+  assert.equal(await page.locator("#exec-enabled-switch").getAttribute("aria-checked"), "false");
+  assert(await page.locator("#exec-enabled-switch").isDisabled());
+  await page.getByText("沙箱不可用", { exact: true }).waitFor();
+  await page.getByText("系统沙箱不可用", { exact: true }).waitFor();
   assert.equal(await page.locator("#auto-exec-switch").count(), 0);
   await update({ platform: "linux" });
   await page.getByText(/bubblewrap/).waitFor();
@@ -366,20 +366,20 @@ async function exportFixture(t) {
     await page.evaluate(data => { window.batches = data; }, { audit, runtime });
     await update({ open: true, ...extra });
   };
-  const alert = page.getByRole("alertdialog");
+  const notice = page.getByRole("dialog").getByRole("alert");
   const button = name => page.getByRole("button", { name, exact: true });
-  return { ...fixture, alert, show, button };
+  return { ...fixture, notice, show, button };
 }
 
 test("read failure discards old results, retry reads disk and total failure cannot export", async t => {
-  const { page, alert, show, button, calls } = await exportFixture(t);
+  const { page, notice, show, button, calls } = await exportFixture(t);
   await show([log(1)]);
   await page.getByText(/匹配完成 · 共 1 条/).waitFor();
   await show("reject", "reject");
-  await alert.getByText(/目前没有可导出的记录/).waitFor();
+  await notice.getByText(/目前没有可导出的记录/).waitFor();
   assert.equal(await button("导出可用日志").count(), 0);
   await page.evaluate(rows => { window.batches = { audit: rows, runtime: [] }; }, [log(2)]);
-  await button("重试").click();
+  await notice.getByRole("button", { name: "重试", exact: true }).click();
   await page.getByText(/匹配完成 · 共 1 条/).waitFor();
   const reads = await page.evaluate(() => window.reads.slice(-2));
   assert(reads.every(r => r.command === "read_export_logs" && !r.args.history));
@@ -387,15 +387,15 @@ test("read failure discards old results, retry reads disk and total failure cann
 });
 
 test("partial exports require consent and preserve source, query and memory-only entries", async t => {
-  const { page, alert, show, button, calls } = await exportFixture(t);
+  const { page, notice, show, button, calls } = await exportFixture(t);
   const unsaved = { ...log(1, "A", 403, "wanted"), persisted: false };
   await show({ error: "disk error", entries: [unsaved, log(2, "B")] }, "reject");
-  await alert.getByText(/符合筛选条件的 2 条/).waitFor();
-  await button("返回修改").click();
+  await notice.getByText(/符合筛选条件的 2 条/).waitFor();
+  assert(await button("导出 (2)").isDisabled());
   await choose(page, "#export-token", "A");
   await page.locator("#export-query").fill("wanted");
-  await button("导出 (1)").click();
-  await alert.getByText(/符合筛选条件的 1 条/).waitFor();
+  await notice.getByText(/符合筛选条件的 1 条/).waitFor();
+  assert(await button("导出 (1)").isDisabled());
   assert.deepEqual(await calls(), []);
   await button("导出可用日志").click();
   const [save] = await calls();
@@ -403,27 +403,27 @@ test("partial exports require consent and preserve source, query and memory-only
   assert.equal(save.args.redactPrivate, true);
   assert.equal(JSON.parse(save.args.content).path, "wanted");
   await show([unsaved], []);
-  await alert.getByText("部分日志仅保存在内存中").waitFor();
+  await notice.getByText("部分日志仅保存在内存中").waitFor();
 });
 
 test("unrelated category failure does not block export, and save failure supports retry", async t => {
-  const { page, alert, show, button, calls } = await exportFixture(t);
+  const { page, notice, show, button, calls } = await exportFixture(t);
   await show([log(1)], "reject");
-  await alert.getByText("未能读取").waitFor();
-  await page.keyboard.press("Escape");
+  await notice.getByText(/未能读取/).waitFor();
   await choose(page, "#export-scope", "访问日志");
+  await notice.waitFor({ state: "hidden" });
   await page.evaluate(() => { window.failSave = true; });
   await button("导出 (1)").click();
-  await alert.getByText("日志未能保存").waitFor();
+  await notice.getByText("日志未能保存").waitFor();
   await page.evaluate(() => { window.failSave = false; });
   await button("重新保存").click();
-  await alert.waitFor({ state: "hidden" });
+  await notice.waitFor({ state: "hidden" });
   assert.equal((await calls()).length, 2);
   await button("导出 (1)").waitFor();
 });
 
 test("late data is ignored and local history is opt-in, filterable and reversible", async t => {
-  const { page, update, show, button, alert } = await exportFixture(t);
+  const { page, update, show, button, notice } = await exportFixture(t);
   await page.evaluate(() => {
     window.batches = { audit: new Promise(resolve => { window.late = resolve; }), runtime: [] };
   });
@@ -434,9 +434,10 @@ test("late data is ignored and local history is opt-in, filterable and reversibl
   await page.getByText(/暂无符合条件的日志/).waitFor();
   assert(await button("导出 (0)").isDisabled());
   await show(Array.from({ length: 1001 }, (_, i) => log(i + 1, "A", 200, i ? "new" : "old")));
+  await page.getByText(/匹配完成 · 共 1000 条日志/).waitFor();
   await button("导出 (1000)").waitFor();
-  assert.equal(await alert.count(), 0);
-  await button("加载更早的日志").click();
+  assert.equal(await notice.count(), 0);
+  await page.locator("#export-history").click();
   await button("导出 (1001)").waitFor();
   await page.locator("#export-query").fill("old");
   await button("导出 (1)").waitFor();
@@ -444,26 +445,26 @@ test("late data is ignored and local history is opt-in, filterable and reversibl
   await button("导出 (0)").waitFor();
   assert.equal(await page.locator("#export-query").inputValue(), "old");
   await show({ entries: [log(1)], truncated: true, error: null });
-  await button("加载更早的日志").click();
-  await alert.getByText("部分可用").waitFor();
+  await page.locator("#export-history").click();
+  await notice.getByText(/部分可用/).waitFor();
 });
 
-test("large history can be narrowed after the size dialog without submitting oversized content", async t => {
-  const { page, show, alert, button, calls } = await exportFixture(t);
+test("large history can be narrowed after the size notice without submitting oversized content", async t => {
+  const { page, show, notice, button, calls } = await exportFixture(t);
   await show([], []);
   await page.evaluate(() => {
-    window.batches.audit = Array.from({ length: 2100 }, (_, i) => ({
+    window.batches.audit = Array.from({ length: 4200 }, (_, i) => ({
       kind: "audit", seq: i + 1, persisted: true,
       text: JSON.stringify({ code: 200, path: i ? "x".repeat(8192) : "only-this-entry" }),
     }));
   });
   await page.locator("#export-history").click();
-  await button("导出 (2100)").click();
-  await alert.getByText("导出文件过大").waitFor();
+  await button("导出 (4200)").click();
+  await notice.getByText("导出文件过大").waitFor();
   assert.deepEqual(await calls(), []);
-  await button("返回修改").click();
   await page.locator("#export-query").fill("only-this-entry");
-  await button("CSV").click();
+  await notice.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: /^CSV/ }).click();
   await button("导出 (1)").click();
   const [exported] = await calls();
   assert.equal(exported.args.format, "csv");
@@ -474,12 +475,19 @@ test("missing Muse requires explicit reselection and legacy names cannot match I
   const { page, update } = await setup(t, false, { view: "export", open: false, tokens: [] });
   await page.evaluate(logs => { window.batches.audit = logs; }, [log(1), log(2, "B"), log(3, null)]);
   await update({ open: true, filter: "id:gone" });
-  await page.getByText(/所选 Muse 已不在列表中/).waitFor();
+  await page.getByText("当前筛选的 Muse 已移除", { exact: true }).waitFor();
+  assert.equal(await page.locator("#export-token").innerText(), "已移除的 Muse");
   assert(await page.getByRole("button", { name: "导出 (0)" }).isDisabled());
-  await choose(page, "#export-token", "A");
+  await page.locator("#export-token").click();
+  await page.getByText("已删除（历史记录）", { exact: true }).waitFor();
+  await page.getByRole("option", { name: "A", exact: true }).click();
   await page.getByText(/共 1 条日志/).waitFor();
   await choose(page, "#export-token", "A · B");
   await page.getByText(/共 1 条日志/).waitFor();
+  await update({ open: false });
+  await update({ open: true, filter: "id:gone" });
+  await page.getByRole("button", { name: "切换为全部 Muse", exact: true }).click();
+  await page.getByText(/共 3 条日志/).waitFor();
 });
 
 test("paused counts use the current Muse, result, time and query filters", async t => {

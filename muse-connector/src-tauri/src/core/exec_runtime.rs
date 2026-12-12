@@ -106,14 +106,7 @@ impl TimedGrantTier {
     }
 
     pub(crate) fn valid_duration(self, seconds: u64) -> bool {
-        let unit = if seconds <= 3600 {
-            60
-        } else if seconds <= 86400 {
-            3600
-        } else {
-            86400
-        };
-        (MIN_TIMED_GRANT_SECS..=self.max_duration_secs()).contains(&seconds) && seconds % unit == 0
+        (MIN_TIMED_GRANT_SECS..=self.max_duration_secs()).contains(&seconds)
     }
 
     pub(crate) fn requires_remote_pin(self, duration_sec: u64) -> bool {
@@ -633,7 +626,7 @@ pub(crate) struct ExecRuntime {
     access: Arc<AccessRuntime>,
     home: PathBuf,
     temp_root: PathBuf,
-    capability: RwLock<(bool, SandboxBackend)>,
+    capability: RwLock<(bool, sandbox::SandboxProbe)>,
     approval_ttl_secs: AtomicU64,
     exec_concurrency_limit: AtomicUsize,
     exec_memory_limit_mb: RwLock<Option<u64>>,
@@ -729,11 +722,14 @@ fn authorized_workspace_for(
 impl ExecRuntime {
     pub(crate) fn new(home: &Path, initial_enabled: bool, access: Arc<AccessRuntime>) -> Arc<Self> {
         let (events_tx, _) = tokio::sync::watch::channel(0u64);
+        let probe = sandbox::probe_sandbox();
+        // 保留用户已保存的开启偏好：沙箱不可用时 effective_enabled 严格返回 false（fail-closed），
+        // 待重新检测或重启沙箱可用后按原设置平滑恢复，不中断用户体验。
         Arc::new(Self {
             access,
             home: home.to_path_buf(),
             temp_root: home.join("exec-tmp"),
-            capability: RwLock::new((initial_enabled, sandbox::probe_sandbox().backend)),
+            capability: RwLock::new((initial_enabled, probe)),
             approval_ttl_secs: AtomicU64::new(APPROVAL_TTL_LOCAL_SECS),
             exec_concurrency_limit: AtomicUsize::new(DEFAULT_EXEC_CONCURRENCY_LIMIT),
             exec_memory_limit_mb: RwLock::new(None),
@@ -851,8 +847,9 @@ impl ExecRuntime {
     }
 
     pub(crate) fn capability(&self) -> (SandboxBackend, bool, bool) {
-        let (preferred, backend) = *self.capability.read().unwrap();
-        let enabled = Self::effective_enabled(preferred, backend);
+        let state = self.capability.read().unwrap();
+        let backend = state.1.backend;
+        let enabled = Self::effective_enabled(state.0, backend);
         (backend, enabled, enabled && self.has_workspace())
     }
 
@@ -948,16 +945,24 @@ impl ExecRuntime {
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
-        let (preferred, backend) = *self.capability.read().unwrap();
-        Self::effective_enabled(preferred, backend)
+        let state = self.capability.read().unwrap();
+        Self::effective_enabled(state.0, state.1.backend)
     }
 
-    pub(crate) fn refresh_backend(&self) -> Option<sandbox::SandboxProbe> {
-        let probe = sandbox::probe_sandbox();
+    pub(crate) fn cached_probe(&self) -> Option<sandbox::SandboxProbe> {
+        let state = self.capability.read().unwrap();
+        (state.1.backend != SandboxBackend::Unsupported).then(|| state.1.clone())
+    }
+
+    /// 用新的沙箱探测结果刷新缓存；探测失败时立即停用并中止运行中任务，
+    /// 保留用户既有开关偏好以便沙箱恢复后按原设置平滑恢复。
+    pub(crate) fn apply_probe(&self, probe: sandbox::SandboxProbe) -> bool {
         let backend = probe.backend;
         let previous = {
             let mut state = self.capability.write().unwrap();
-            std::mem::replace(&mut state.1, backend)
+            let prev = state.1.backend;
+            state.1 = probe;
+            prev
         };
         if backend != previous {
             if backend == SandboxBackend::Unsupported {
@@ -966,7 +971,7 @@ impl ExecRuntime {
                 self.notify(ApprovalEvent::Updated);
             }
         }
-        (backend != SandboxBackend::Unsupported).then_some(probe)
+        backend != SandboxBackend::Unsupported
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
@@ -1206,12 +1211,20 @@ impl ExecRuntime {
             ));
         }
         if !tier.valid_duration(duration_sec) {
-            return Err(crate::profile::msg(
-                "请输入有效的整数时长。小时为 1–24，沙箱内还可选 1–7 天。",
-                "Enter a whole duration of 1–24 hours, or 1–7 days for sandbox grants.",
-                "1～24 時間の整数で指定してください。サンドボックス内では 1～7 日も指定できます。",
-                "1~24시간을 정수로 입력하세요. 샌드박스에서는 1~7일도 지정할 수 있습니다.",
-            ));
+            return Err(match tier {
+                TimedGrantTier::Sandbox => crate::profile::msg(
+                    "沙箱内限时免审批时长须在 1 分钟至 7 天之间",
+                    "Sandbox timed auto-approve duration must be between 1 minute and 7 days",
+                    "サンドボックス内の期限付き自動承認は 1 分〜7 日の範囲で指定してください",
+                    "샌드박스 시간 제한 자동 승인 기간은 1분에서 7일 사이여야 합니다",
+                ),
+                TimedGrantTier::Full => crate::profile::msg(
+                    "完全放行时长须在 1 分钟至 24 小时之间",
+                    "Full auto-approve duration must be between 1 minute and 24 hours",
+                    "完全自動承認の期間は 1 分〜24 時間の範囲で指定してください",
+                    "전체 자동 승인 기간은 1분에서 24시간 사이여야 합니다",
+                ),
+            });
         }
         let mut unique_ids = Vec::new();
         let mut seen = HashSet::new();
@@ -2463,8 +2476,8 @@ impl ExecRuntime {
             let job_temp = runtime.temp_root.join(&job_id);
             let memory_limit_mb = runtime.exec_memory_limit_mb();
             let outcome = if !cancel_flag.load(Ordering::Acquire)
-                && let Some(probe) = runtime.refresh_backend()
                 && runtime.is_enabled()
+                && let Some(probe) = runtime.cached_probe()
             {
                 run_process(
                     &probe,
@@ -2991,19 +3004,16 @@ mod tests {
     use crate::profile::{ProfileKind, RuntimeProfile};
 
     #[test]
-    fn duration_boundaries_use_whole_units_and_tier_limits() {
+    fn duration_boundaries_honor_min_and_tier_limits() {
         for tier in [TimedGrantTier::Sandbox, TimedGrantTier::Full] {
-            for invalid in [0, 59, 61, 5400, 86401, 25 * 3600, 8 * 86400, u64::MAX] {
+            for invalid in [0, 59, 8 * 86400, u64::MAX] {
                 assert!(!tier.valid_duration(invalid));
             }
-            for valid in [60, 900, 1800, 3600, 4 * 3600, 5 * 3600, 24 * 3600] {
+            for valid in [60, 900, 1800, 3600, 5400, 4 * 3600, 24 * 3600] {
                 assert!(tier.valid_duration(valid));
             }
-            for days in [2, 7] {
-                assert_eq!(
-                    tier.valid_duration(days * 86400),
-                    tier == TimedGrantTier::Sandbox
-                );
+            for secs in [24 * 3600 + 1, 36 * 3600, 2 * 86400, 7 * 86400] {
+                assert_eq!(tier.valid_duration(secs), tier == TimedGrantTier::Sandbox);
             }
         }
     }

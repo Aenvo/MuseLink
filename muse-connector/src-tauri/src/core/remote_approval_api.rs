@@ -962,13 +962,25 @@ async fn api_revoke_timed(State(state): State<ApiState>, req: Request) -> Respon
         actor,
     );
     let skipped = outcome.skipped_grants;
+    let target_desc = if payload.grant_ids.is_empty() {
+        "none".to_owned()
+    } else {
+        payload
+            .grant_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .take(32)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     record_audit(
         &state,
         "POST",
         "/approval/api/timed-grants/revoke",
         true,
         Some(format!(
-            "revoke_timed:skipped={skipped}:abort={}:clear_sessions={}:revoked={}:aborted={}",
+            "revoke_timed:grants={target_desc}:skipped={skipped}:abort={}:clear_sessions={}:revoked={}:aborted={}",
             payload.abort_running,
             payload.clear_sessions,
             outcome.revoked_grants,

@@ -206,6 +206,37 @@ pub(crate) fn resolve_unix_program(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// 在给定超时内执行轻量沙箱探针命令；超时后强制终止子进程并返回 `false`，避免卡死启动或重检流程。
+pub(crate) fn probe_command_with_timeout(mut cmd: Command, timeout: Duration) -> bool {
+    let Ok(mut child) = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {}
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
 pub(crate) fn resolve_unix_shell(mode: ExecMode) -> io::Result<PathBuf> {
     let candidates: &[&str] = match mode {
         ExecMode::Sh => &["/bin/sh", "/usr/bin/sh"],

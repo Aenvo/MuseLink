@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
-import type { Confirmation } from "@/components/feedback";
+import { Notice, type Confirmation } from "@/components/feedback";
 import type { BridgeModel, RevokeTimedOutcome } from "@/lib/use-bridge";
 
 const SESSIONS_PAGE_SIZE = 6;
@@ -64,7 +64,7 @@ export default function Roots({
     const result = await bridge.run<boolean>(t("正在检测沙箱"), "recheck_sandbox");
     if (!result.ok) return;
     if (result.data) toast.success(t("沙箱可用"));
-    else toast.warning(t("沙箱仍不可用，请查看详情。"));
+    else toast.warning(t("沙箱仍不可用，请检查系统沙箱环境。"));
   };
   const execAvailable = snapshot.exec_available;
   const execSessions = snapshot.exec_sessions;
@@ -95,94 +95,93 @@ export default function Roots({
             </CardHeader>
             <CardContent className="flex flex-col gap-5">
               {/* 1. Master command execution switch */}
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label htmlFor="exec-enabled-switch" className="text-sm font-medium text-foreground">
-                      {t("允许 Muse 执行本机命令")}
-                    </label>
-                    <Badge
-                      variant={paused ? "warning" : "outline"}
-                      className={execEnabled ? "border-status-success text-status-success" : undefined}
-                    >
-                      {execEnabled ? t("写受限沙箱") : paused ? t("已暂停") : t("已关闭")}
-                    </Badge>
-                  </div>
-                  {sandboxMissing ? (
-                    <div className="flex flex-col gap-2 text-caption">
-                      <p role="status" className="text-status-warning">
-                        {paused ? t("沙箱不可用。重新检测或重启时，检测通过后会自动恢复。") : t("沙箱不可用，暂时无法开启命令执行。")}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={recheckSandbox}>
-                          {t("重新检测")}
-                        </Button>
-                        {paused && (
-                          <Button type="button" size="sm" variant="ghost" disabled={busy}
-                            onClick={() => void bridge.run(t("正在关闭命令执行"), "set_exec_enabled", { enabled: false })}>
-                            {t("取消自动恢复")}
-                          </Button>
-                        )}
-                      </div>
-                      <details className="text-muted-foreground">
-                        <summary className="cursor-pointer">{t("详情")}</summary>
-                        <p>{snapshot.platform === "macos"
-                          ? t("请检查系统的 Seatbelt 沙箱工具 /usr/bin/sandbox-exec 是否可用。")
-                          : snapshot.platform === "linux"
-                            ? t("请安装 bubblewrap 或启用 Landlock。")
-                            : t("请检查系统沙箱是否可用。")}</p>
-                      </details>
+              <div className="flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="exec-enabled-switch" className="text-sm font-medium text-foreground">
+                        {t("允许 Muse 执行本机命令")}
+                      </label>
+                      <Badge
+                        variant={paused ? "warning" : sandboxMissing ? "warning" : "outline"}
+                        className={execEnabled ? "border-status-success text-status-success" : undefined}
+                      >
+                        {execEnabled ? t("写受限沙箱") : paused ? t("已暂停") : sandboxMissing ? t("沙箱不可用") : t("已关闭")}
+                      </Badge>
                     </div>
-                  ) : (
                     <p className="text-caption text-muted-foreground">
                       {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 Shell。命令默认运行在写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
                     </p>
-                  )}
-                  {snapshot.file_access?.mode === "full" && execEnabled ? (
-                    <p className="text-caption text-muted-foreground">
-                      {t("整机磁盘授权下，命令沙箱仅在具体子文件夹内运行，不可直接以盘符根目录作为工作目录。")}
+                    {snapshot.file_access?.mode === "full" && execEnabled ? (
+                      <p className="text-caption text-muted-foreground">
+                        {t("整机磁盘授权下，命令沙箱仅在具体子文件夹内运行，不可直接以盘符根目录作为工作目录。")}
+                      </p>
+                    ) : null}
+                    {!snapshot.agent_enabled ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <span className="text-caption text-status-warning">
+                          {t("尚未创建 Muse 专用令牌，请先前往「连接」页创建令牌。")}
+                        </span>
+                        <Button type="button" size="sm" variant="outline" onClick={onManageTokens}>
+                          {t("前往连接页")}
+                        </Button>
+                      </div>
+                    ) : execEnabled && !execAvailable ? (
+                      <p className="text-caption text-status-warning" role="status">
+                        {t("需要授权可读写的项目目录")}
+                      </p>
+                    ) : null}
+                  </div>
+                  <Switch
+                    id="exec-enabled-switch"
+                    checked={execEnabled || paused}
+                    disabled={busy || (!execEnabled && !paused && (!snapshot.agent_enabled || sandboxMissing))}
+                    onCheckedChange={(next) => {
+                      if (next) {
+                        confirm({
+                          title: t("开启 Muse 本机命令执行？"),
+                          description: t("开启后，持有当前 Muse 专用令牌的请求可在授权项目文件夹内运行开发工具与受控 Shell（默认限制于系统写受限沙箱）。高风险与敏感目录操作仍需本机弹窗确认。开启后请重新复制接入说明发给 Muse。"),
+                          action: t("开启命令执行"),
+                          execute: async () =>
+                            (
+                              await bridge.run(
+                                t("正在开启命令执行"),
+                                "set_exec_enabled",
+                                { enabled: true },
+                                t("命令执行已开启，可重新复制接入说明发给 Muse"),
+                              )
+                            ).ok,
+                        });
+                      } else {
+                        void bridge.run(t("正在关闭命令执行"), "set_exec_enabled", { enabled: false }, t("命令执行已关闭"));
+                      }
+                    }}
+                  />
+                </div>
+                {sandboxMissing ? (
+                  <Notice
+                    title={paused ? t("系统沙箱不可用，命令执行已暂停") : t("系统沙箱不可用")}
+                    tone="warning"
+                  >
+                    <p>
+                      {paused
+                        ? t("修复系统沙箱后点击「重新检测」或重启应用即可自动恢复；如不再使用，可直接关闭上方开关。")
+                        : t("当前无法启动系统写受限沙箱，暂时无法开启命令执行。")}
                     </p>
-                  ) : null}
-                  {!snapshot.agent_enabled ? (
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      <span className="text-caption text-status-warning">
-                        {t("尚未创建 Muse 专用令牌，请先前往「连接」页创建令牌。")}
-                      </span>
-                      <Button type="button" size="sm" variant="outline" onClick={onManageTokens}>
-                        {t("前往连接页")}
+                    <p>
+                      {snapshot.platform === "macos"
+                        ? t("请检查系统的 Seatbelt 沙箱工具 /usr/bin/sandbox-exec 是否可用。")
+                        : snapshot.platform === "linux"
+                          ? t("请安装 bubblewrap 或启用 Landlock。")
+                          : t("请检查系统沙箱是否可用。")}
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void recheckSandbox()}>
+                        {t("重新检测")}
                       </Button>
                     </div>
-                  ) : execEnabled && !execAvailable ? (
-                    <p className="text-caption text-status-warning" role="status">
-                      {t("需要授权可读写的项目目录")}
-                    </p>
-                  ) : null}
-                </div>
-                <Switch
-                  id="exec-enabled-switch"
-                  checked={execEnabled}
-                  disabled={busy || !snapshot.agent_enabled || sandboxMissing}
-                  onCheckedChange={(next) => {
-                    if (next) {
-                      confirm({
-                        title: t("开启 Muse 本机命令执行？"),
-                        description: t("开启后，持有当前 Muse 专用令牌的请求可在授权项目文件夹内运行开发工具与受控 Shell（默认限制于系统写受限沙箱）。高风险与敏感目录操作仍需本机弹窗确认。开启后请重新复制接入说明发给 Muse。"),
-                        action: t("开启命令执行"),
-                        execute: async () =>
-                          (
-                            await bridge.run(
-                              t("正在开启命令执行"),
-                              "set_exec_enabled",
-                              { enabled: true },
-                              t("命令执行已开启，可重新复制接入说明发给 Muse"),
-                            )
-                          ).ok,
-                      });
-                    } else {
-                      void bridge.run(t("正在关闭命令执行"), "set_exec_enabled", { enabled: false }, t("命令执行已关闭"));
-                    }
-                  }}
-                />
+                  </Notice>
+                ) : null}
               </div>
 
               {/* Active 4h directory sessions */}

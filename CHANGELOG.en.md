@@ -7,24 +7,22 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 ## [Unreleased]
 
 ### Improvements
-- **Grant dialogs** show permissions and risks inline on desktop and web, with the summary and actions pinned below.
-  - Both tiers use the same checkbox. Sandbox auto-approval supports multiple selections. Full Access allows only one Muse at a time.
-- **Revoking grants** preserves running commands and project sessions by default. The result only shows relevant counts.
-- **Sandbox recovery** lets you check again and resume commands if previously enabled.
+- **Sandbox recheck & smooth recovery** lets you recheck the OS sandbox directly and resume command execution according to your saved preference once available.
+  - Probes run with a bounded timeout on a blocking pool rather than re-probing before every command or blocking async workers.
+- **Compact dialog scrolling** keeps dialog action footers visible inside small viewports while preserving existing component patterns and radio/checkbox semantics.
 
 ### Fixes
-- **Timed grant selection** stays empty after clearing, even if a Muse disappears or is disabled during a refresh.
-- **Full auto-approval** now asks you to choose one Muse on desktop and remote when switching from a multiple selection.
-- **Paused logs** keep the same time window as new entries arrive.
-- **Custom durations** reject blank, fractional and out-of-range values. Changing the Muse, tier or duration resets confirmation.
-- **Selective revocation** now reports how many selected grants were revoked or skipped.
-  - The server checks each grant ID. New, renewed, replaced and reissued grants, jobs and sessions are protected from stale selections.
-- **File access** shows which scope remains active when a last item is removed, a switch is incomplete or a save fails.
-- **Command execution** pauses when the sandbox check fails and shows recovery instructions while preserving your preference.
-- **Remote preferred** alerts the desktop once for outstanding requests six seconds after the last remote client disconnects.
-- **Log exports** can include local history and let you retry or export available entries after a read failure.
-  - Each type defaults to the latest 1,000 entries. Retrying reads from disk again without changing your filters. History includes the current file and up to three rotated files per type. Each export is limited to 16 MiB.
-  - Entries still in memory remain available. A missing Muse never broadens the filter. Paused counts respect the current filters. The CSV environment row now matches the header.
+- **Timed grant selection** stays empty after clearing even if a Muse disappears or is disabled during a refresh, and asks you to choose one Muse when switching from multi-select to Full Access.
+- **Selective revocation** targets exact grant instances, reports revoked and skipped counts, preserves default running-command aborting, and retains revoked grant targets in audit logs.
+  - The server checks each grant ID under a single lock so new, renewed, replaced, or reissued grants and their jobs/sessions are untouched; live polls never reset your abort/session checkboxes.
+- **Custom durations** reject blank, fractional, and out-of-range values on both desktop and web; changing the Muse, tier, or duration resets confirmation.
+- **Paused logs** freeze the time window at the pause timestamp so arriving entries do not shift the view, and paused new-entry counts respect all active filters.
+- **File access** displays a unified notice showing the scope that remains active when removing the last item, leaving a switch incomplete, or failing to save.
+- **Command execution** pauses when the sandbox check fails and shows recovery guidance while preserving your preference.
+- **Remote preferred** alerts the desktop once for outstanding, unexpired requests six seconds after the last remote client disconnects.
+- **Log exports** let you optionally turn on “Include older archived logs” and provide inline retry or confirmed partial export on read errors.
+  - Defaults to the latest 1,000 entries per type; retrying re-reads disk while preserving filters, archived history reads the active file plus up to three rotated archives (without following symlinks, merging memory-only records chronologically), and each export is capped at 32 MiB.
+  - Missing Muse filters never widen silently; the CSV environment row aligns with the 15-column header.
 
 ## [v0.6.3] - 2026-12-10
 

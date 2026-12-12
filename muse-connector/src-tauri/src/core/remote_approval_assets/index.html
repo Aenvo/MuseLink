@@ -212,7 +212,8 @@
               <span id="tm-selected-count" class="muted tiny"></span>
             </div>
           </div>
-          <div id="tm-token-checklist" class="check-list-box"></div>
+          <select id="tm-token-select" class="input select-input"></select>
+          <div id="tm-token-checklist" class="check-list-box hidden"></div>
           <p id="tm-full-single-hint" class="muted tiny hidden"></p>
           <p id="tm-overwrite-hint" class="warn-hint tiny hidden"></p>
         </div>
@@ -242,6 +243,7 @@
             <input id="tm-days-input" aria-labelledby="tm-days-unit" class="input input-mono" type="number" min="1" max="7" step="1" value="3" />
             <span id="tm-days-unit" class="muted small"></span>
           </div>
+          <p id="tm-duration-error" role="alert" class="warn-hint tiny hidden"></p>
         </div>
 
         <!-- Structured Risk Capability Card -->
@@ -298,7 +300,6 @@
         <div id="tm-error" role="alert" class="alert alert-danger hidden"></div>
       </div>
 
-      <div id="tm-summary" class="muted small"></div>
       <div class="modal-actions">
         <button id="tm-cancel-btn" class="btn btn-secondary" type="button"></button>
         <button id="tm-confirm-btn" class="btn btn-warn-confirm" type="button" disabled></button>
@@ -343,7 +344,7 @@
         </div>
 
         <label id="rm-abort-row" class="checkbox-row hidden">
-          <input id="rm-abort-checkbox" class="ack-checkbox tier-full" type="checkbox" />
+          <input id="rm-abort-checkbox" class="ack-checkbox tier-full" type="checkbox" checked />
           <span id="rm-abort-label"></span>
         </label>
 
@@ -352,10 +353,13 @@
           <span id="rm-sessions-label"></span>
         </label>
 
+        <div id="rm-warning-box" class="revoke-warn-box hidden"></div>
+        <div id="rm-error" role="alert" class="alert alert-danger hidden"></div>
       </div>
 
-      <div class="modal-actions">
+      <div class="modal-actions modal-actions-flex">
         <button id="rm-cancel-btn" class="btn btn-secondary" type="button"></button>
+        <button id="rm-pick-all-btn" class="btn btn-outline hidden" type="button"></button>
         <button id="rm-confirm-btn" class="btn btn-danger-confirm" type="button" disabled></button>
       </div>
     </div>

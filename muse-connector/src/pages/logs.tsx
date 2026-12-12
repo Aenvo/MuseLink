@@ -16,6 +16,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Notice } from "@/components/feedback";
 import LogExportDialog, {
+  LogTokenSelectItems,
   buildLogTokenOptions,
   filterLogRows,
   isApprovalEntry,
@@ -457,7 +458,16 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
     : t("已展开全部健康探测，点击折叠");
 
   return <div className="page-stack">
-    {invalidToken && <p role="alert" className="text-caption text-status-warning">{t("所选 Muse 已不在列表中，请重新选择。")}</p>}
+    {invalidToken ? (
+      <Notice title={t("当前筛选的 Muse 已移除")} tone="warning">
+        <p>{t("该 Muse 令牌已删除且暂无相关日志，可切换为「全部 Muse」。")}</p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button type="button" size="sm" variant="outline" onClick={() => setTokenFilter("all")}>
+            {t("切换为全部 Muse")}
+          </Button>
+        </div>
+      </Notice>
+    ) : null}
     {feed.error ? <Notice title={t("日志存储需要检查")} error>{feed.error}</Notice> : null}
     <Card>
       <CardHeader>
@@ -495,7 +505,7 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                <SelectItem value="all">{t("缓存内全部时间")}</SelectItem>
+                <SelectItem value="all">{t("全部时间")}</SelectItem>
                 <SelectItem value="5">{t("最近 5 分钟")}</SelectItem>
                 <SelectItem value="15">{t("最近 15 分钟")}</SelectItem>
                 <SelectItem value="60">{t("最近 1 小时")}</SelectItem>
@@ -539,13 +549,11 @@ function LogView({ bridge, feed }: { bridge: BridgeModel; feed: ReturnType<typeo
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="all">{t("全部 Muse")}</SelectItem>
-                  {invalidToken && <SelectItem disabled value={tokenFilter}>{tokenFilter}</SelectItem>}
-                  {tokenOptions.map(opt => (
-                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
-                  ))}
-                </SelectGroup>
+                <LogTokenSelectItems
+                  tokenOptions={tokenOptions}
+                  invalidToken={invalidToken}
+                  currentValue={tokenFilter}
+                />
               </SelectContent>
             </Select>
           ) : null}

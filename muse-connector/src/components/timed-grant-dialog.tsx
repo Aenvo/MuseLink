@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Globe, ShieldCheck, ShieldOff, Terminal } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatTokenLabel } from "@/lib/agent-setup";
 import type { BridgeModel, TimedGrantTier } from "@/lib/use-bridge";
@@ -32,7 +33,7 @@ export default function TimedGrantDialog({
   onOpenChange: (open: boolean) => void;
   bridge: BridgeModel;
 }) {
-  const { t, language } = useLanguage();
+  const { t } = useLanguage();
   const tokens = useMemo(
     () => (bridge.snapshot?.agent_tokens ?? []).filter((tok) => tok.enabled && tok.effective_exec),
     [bridge.snapshot?.agent_tokens],
@@ -65,23 +66,6 @@ export default function TimedGrantDialog({
     ? validCustom ? Number(rawDuration) * (days ? 86400 : 3600) : 0
     : Number(preset);
 
-  const selectedTokens = tokens.filter(tok => selectedIds.includes(tok.id));
-  const selectedNames = selectedTokens.map(tok => {
-    const label = formatTokenLabel(tok);
-    const chars = Array.from(label);
-    return chars.length > 20 ? chars.slice(0, 12).join("") + "… (" + tok.token_hint + ")" : label;
-  });
-  const presetChoice = PRESET_SECONDS.find(item => item.sec === durationSec);
-  const durationLabel = custom
-    ? days ? t("{0}天", rawDuration) : t("{0} 小时", rawDuration)
-    : presetChoice && t(presetChoice.label);
-  const summary = [
-    selectedNames.length > 1 ? t("已选 {0}/{1}", selectedNames.length, tokens.length) : selectedNames.join(", ") || t("请选择 Muse"),
-    isFull ? t("完全放行") : t("沙箱内免审批"),
-    durationSec ? durationLabel : t("请填写范围内的整数时长。"),
-    durationSec ? t("预计结束时间 {0}", new Date(Date.now() + durationSec * 1000).toLocaleString(language, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })) : null,
-  ].filter(Boolean).join(" · ");
-
   const longConfirm = useMemo(() => {
     if (isFull && durationSec > 4 * 3600) {
       return { required: true, kind: "hours" as const, expected: String(Math.round(durationSec / 3600)) };
@@ -95,7 +79,7 @@ export default function TimedGrantDialog({
   const longConfirmOk = !longConfirm.required || longConfirmInput.trim() === longConfirm.expected;
   const delaySeconds = isFull || durationSec > 24 * 3600 ? 5 : durationSec > 3600 ? 3 : 0;
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!open) return;
     setTier("sandbox");
     setPreset("1800");
@@ -106,14 +90,14 @@ export default function TimedGrantDialog({
     setSelectedIds(preferred ? [preferred.id] : []);
   }, [open]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!open) return;
     const valid = new Set(tokens.map((tok) => tok.id));
     setSelectedIds(prev => prev.every(id => valid.has(id)) ? prev : prev.filter(id => valid.has(id)));
   }, [open, tokens]);
 
   const selectionKey = JSON.stringify(selectedIds);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!open) return;
     setAcknowledged(false);
     setLongConfirmInput("");
@@ -146,7 +130,7 @@ export default function TimedGrantDialog({
 
   const toggleToken = (id: string) => {
     if (isFull) {
-      setSelectedIds(prev => prev.includes(id) ? [] : [id]);
+      setSelectedIds([id]);
       return;
     }
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
@@ -197,20 +181,22 @@ export default function TimedGrantDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="grant-dialog">
-        <DialogHeader className="gap-1.5 pr-5">
+      <DialogContent className="flex max-h-[90dvh] flex-col gap-4 overflow-hidden rounded-2xl border-border bg-card p-6 sm:max-w-[520px]">
+        <DialogHeader className="gap-1.5">
           <DialogTitle className="flex items-center gap-2 text-[17px] leading-6 font-bold text-foreground">
             <AlertTriangle className={isFull ? "size-[18px] shrink-0 text-status-error" : "size-[18px] shrink-0 text-status-warning"} />
             <span>{isFull ? t("要开启完全放行吗？") : t("要开启沙箱内限时免审批吗？")}</span>
           </DialogTitle>
           <DialogDescription className="text-caption leading-[21px] text-muted-foreground">
             {isFull
-              ? t("高风险命令和沙箱外命令无需审批，可修改或删除本机文件。")
-              : t("仅自动批准沙箱内的中低风险命令，其他命令仍需审批。")}
+              ? t("选定的 Muse 令牌将在限定时间内直接运行高风险与非沙箱命令。")
+              : selectedIds.length > 1
+                ? t("已选的 {0} 个 Muse 令牌将在限定时间内同时自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。", selectedIds.length)
+                : t("选定的 Muse 令牌将在限定时间内自动放行沙箱内的中低风险命令；高风险与非沙箱命令仍需人工审批。")}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grant-body">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 text-sm">
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-caption font-medium text-muted-foreground">{t("Muse 令牌")}</span>
@@ -233,12 +219,25 @@ export default function TimedGrantDialog({
             </div>
             {tokens.length === 0 ? (
               <p className="text-caption text-status-warning">{t("暂无具备命令执行权限的已启用 Muse 令牌")}</p>
+            ) : !isMultiMode ? (
+              <Select value={selectedIds[0] ?? ""} onValueChange={(val) => setSelectedIds(val ? [val] : [])}>
+                <SelectTrigger className="w-full">
+                  <SelectValue placeholder={t("请选择 Muse")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {tokens.map((tok) => (
+                    <SelectItem key={tok.id} value={tok.id}>
+                      {formatTokenLabel(tok)} ({tok.token_hint})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             ) : (
               <div className="overflow-hidden rounded-xl border border-border bg-segmented-bg p-1.5">
                 <ScrollArea
                   type="hover"
                   scrollHideDelay={150}
-                  className="[&>[data-slot=scroll-area-viewport]]:max-h-[180px]"
+                  className="[&>[data-slot=scroll-area-viewport]]:max-h-[208px]"
                 >
                   <div className="flex flex-col gap-1.5">
                     {tokens.map((tok) => {
@@ -253,7 +252,7 @@ export default function TimedGrantDialog({
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <input
-                              type="checkbox"
+                              type={isFull ? "radio" : "checkbox"}
                               name="timed-grant-token"
                               checked={checked}
                               onChange={() => toggleToken(tok.id)}
@@ -280,9 +279,11 @@ export default function TimedGrantDialog({
                 </ScrollArea>
               </div>
             )}
-            {isMultiMode && isFull && !selectedIds.length ? (
+            {isMultiMode && isFull ? (
               <p className="text-xs text-muted-foreground">
-                {t("请选择一个 Muse 完全放行。")}
+                {selectedIds.length === 0
+                  ? t("请选择一个 Muse 完全放行。")
+                  : t("完全放行仅支持逐个 Muse 令牌单独开启。")}
               </p>
             ) : null}
             {overwriteCount > 0 ? (
@@ -369,7 +370,7 @@ export default function TimedGrantDialog({
                   aria-label={t("自定义小时")}
                   aria-invalid={!durationSec}
                   onChange={(e) => setCustomHours(e.target.value)}
-                  className="w-24 font-mono"
+                  className="w-24 bg-transparent font-mono aria-invalid:border-status-error"
                 />
                 <span className="text-caption text-muted-foreground">{t("小时（1–24，上限 24 小时）")}</span>
               </div>
@@ -384,16 +385,25 @@ export default function TimedGrantDialog({
                   aria-label={t("自定义天数")}
                   aria-invalid={!durationSec}
                   onChange={(e) => setCustomDays(e.target.value)}
-                  className="w-24 font-mono"
+                  className="w-24 bg-transparent font-mono aria-invalid:border-status-error"
                 />
                 <span className="text-caption text-muted-foreground">{t("天（1–7，上限 7 天）")}</span>
               </div>
             ) : null}
+            {custom && !validCustom ? (
+              <p role="alert" className="text-xs text-status-warning">
+                {t("请填写范围内的整数时长。")}
+              </p>
+            ) : null}
           </div>
 
-          <div className="flex flex-col gap-3 rounded-2xl border border-border/80 p-4">
+          <div className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-transparent p-4">
             <div className="flex items-start gap-3">
-              <div className={`grant-risk-icon ${isFull ? "is-full" : "is-sandbox"}`}>
+              <div
+                className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${
+                  isFull ? "bg-danger-surface text-status-error" : "bg-checkbox-info/20 text-link-accent"
+                }`}
+              >
                 {isFull ? <ShieldOff className="size-4" /> : <ShieldCheck className="size-4" />}
               </div>
               <div className="min-w-0">
@@ -403,13 +413,13 @@ export default function TimedGrantDialog({
                 <p className="text-caption leading-5 text-muted-foreground">
                   {isFull
                     ? t("允许命令突破项目目录限制，以当前系统账户权限修改或删除本机任意可写位置的文件")
-                    : t("仅可写入授权项目和临时目录，访问敏感目录仍需确认。")}
+                    : t("写入仍被锁死在当前授权项目目录与临时目录内；跳出沙箱或触碰敏感目录依然会弹窗确认")}
                 </p>
               </div>
             </div>
 
             <div className="flex items-start gap-3">
-              <div className="grant-risk-icon is-terminal">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-foreground">
                 <Terminal className="size-4" />
               </div>
               <div className="min-w-0">
@@ -425,7 +435,7 @@ export default function TimedGrantDialog({
             </div>
 
             <div className="flex items-start gap-3">
-              <div className="grant-risk-icon is-network">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-checkbox-info/20 text-link-accent">
                 <Globe className="size-4" />
               </div>
               <div className="min-w-0">
@@ -493,10 +503,7 @@ export default function TimedGrantDialog({
           ) : null}
         </div>
 
-        <p title={summary} className={durationSec ? "grant-summary text-muted-foreground" : "grant-summary text-status-warning"}>
-          {summary}
-        </p>
-        <DialogFooter className="grant-actions">
+        <DialogFooter className="shrink-0 gap-2 pt-1">
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             {t("取消")}
           </Button>

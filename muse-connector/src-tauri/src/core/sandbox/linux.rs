@@ -11,12 +11,13 @@ use std::ffi::{CString, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::unix_process::{
-    UnixProcess, is_executable_file, resolve_unix_command, resolve_unix_program,
-    spawn_unix_command, spawn_unsandboxed_unix,
+    UnixProcess, is_executable_file, probe_command_with_timeout, resolve_unix_command,
+    resolve_unix_program, spawn_unix_command, spawn_unsandboxed_unix,
 };
 use super::{ExecSpec, SandboxBackend, collect_unix_sensitive_dirs};
 
@@ -66,27 +67,22 @@ fn find_working_bwrap() -> Option<PathBuf> {
     let probe_bin = ["/bin/true", "/usr/bin/true"]
         .into_iter()
         .find(|p| is_executable_file(Path::new(p)))?;
-    let status = Command::new(&bwrap)
-        .args([
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--unshare-pid",
-            "--die-with-parent",
-            "--new-session",
-            "--",
-            probe_bin,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?;
-    status.success().then_some(bwrap)
+    let mut cmd = Command::new(&bwrap);
+    cmd.args([
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--new-session",
+        "--",
+        probe_bin,
+    ]);
+    probe_command_with_timeout(cmd, Duration::from_secs(5)).then_some(bwrap)
 }
 
 pub(super) fn spawn_exec(

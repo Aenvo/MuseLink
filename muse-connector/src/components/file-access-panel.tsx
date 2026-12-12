@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { Check, ChevronDown, ExternalLink, FolderOpen, Network, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { DropdownMenu } from "radix-ui";
-import type { Confirmation } from "@/components/feedback";
+import { Notice, type Confirmation } from "@/components/feedback";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardTitle } from "@/components/ui/card";
@@ -165,14 +165,17 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
   const missingDisk = showDisks && disks?.length === 0;
   const canEnableAll = saved !== null && (autoSave ? !completeScope(saved) : modeChanged || !completeScope(saved));
   const changed = !saved || accessPolicyKey(policy) !== accessPolicyKey(saved);
-  const effectiveScope = saved && [
+  const effectiveScopeItems = saved ? [
     ...(accessOperations.some(op => saved[op] === "all_local")
       ? saved.disks?.map(alias => diskLabel(t, alias)) ?? [t("所有磁盘")] : []),
     ...Object.entries(saved.roots)
       .filter(([alias]) => accessOperations.some(op => saved[op] === "folders" && folderGrantEnabled(saved, op, alias)))
       .map(([, path]) => path),
     ...Object.values(saved.network_roots ?? {}),
-  ].join(", ");
+  ] : [];
+  const effectiveScope = effectiveScopeItems.length > 3
+    ? t("{0} 等 {1} 项", effectiveScopeItems.slice(0, 2).join(", "), effectiveScopeItems.length)
+    : effectiveScopeItems.join(", ");
   const busy = !!bridge.busy;
   const canSave = !busy && !missingFolder && !missingDisk && !diskConfirmationRequired && changed;
 
@@ -562,11 +565,13 @@ function AccessEditor({ bridge, saved, initialRoots, warnings, platform, develop
       {!autoSave && saved && changed && bridge.snapshot?.exec_enabled && (
         <p className="text-sm text-muted-foreground">{t("保存后，失去授权的命令将停止，其他项目继续运行。")}</p>
       )}
-      {effectiveScope && (changed || error) && (
-        <p role="status" className="break-all text-caption text-status-warning">
-          {t("当前仍生效的范围为 {0}。新设置保存成功后才会生效。", effectiveScope)}
-        </p>
-      )}
+      {effectiveScope && (changed || error) ? (
+        <Notice title={t("当前仍沿用已保存授权")} tone="warning">
+          <span className="break-all">
+            {t("当前仍生效的范围为 {0}。新设置保存成功后才会生效。", effectiveScope)}
+          </span>
+        </Notice>
+      ) : null}
       <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
         <div className="flex min-w-0 flex-col gap-3.5">
           <p className="text-sm font-medium text-foreground">{t("选择 Muse 的文件管理方式")}</p>
