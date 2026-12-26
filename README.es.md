@@ -28,7 +28,7 @@
   <a href="https://github.com/Aenvo/MuseLink/releases"><img alt="Descargas" src="https://img.shields.io/github/downloads/Aenvo/MuseLink/total"></a>
 </p>
 
-![Banner de MuseLink: Muse, ampliado. Tu cuenta, intacta. Interfaz y documentación en chino simplificado, inglés, japonés y coreano, para Windows, macOS y Linux](assets/muselink-banner.jpg)
+![Banner de MuseLink: Muse, ampliado. Tu cuenta, intacta. Interfaz en chino simplificado, inglés, japonés y coreano más documentación en español, para Windows, macOS y Linux](assets/muselink-banner.jpg)
 
 ![Vista general de MuseLink que muestra los contadores de colaboración con agentes locales, el estado de la conexión, el punto de conexión y la actividad de archivos](assets/readme/en/overview.png)
 
