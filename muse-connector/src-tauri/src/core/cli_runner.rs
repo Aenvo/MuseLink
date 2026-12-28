@@ -31,6 +31,9 @@ const MAX_RETAINED_RUNS: usize = 32;
 pub(crate) const MAX_CONCURRENT_AUTO_RUNS: usize = 2;
 const MAX_AUTO_PREFLIGHT_RETRIES: u32 = 3;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+/// The desktop client is a full Electron binary; a cold first launch can take
+/// several seconds before its embedded Node runtime prints the version.
+const DSH_DESKTOP_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const VERIFYING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const AUTH_AUTO_DISPATCH_COOLDOWN: Duration = Duration::from_secs(60);
@@ -57,6 +60,7 @@ pub enum LocalCliTool {
     Claude,
     Codex,
     Antigravity,
+    Dsh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -81,6 +85,7 @@ impl From<LocalCliTool> for TargetWorker {
             LocalCliTool::Claude => Self::Claude,
             LocalCliTool::Codex => Self::Codex,
             LocalCliTool::Antigravity => Self::Antigravity,
+            LocalCliTool::Dsh => Self::Dsh,
         }
     }
 }
@@ -91,14 +96,14 @@ impl TargetWorker {
             Self::Claude => Some(LocalCliTool::Claude),
             Self::Codex => Some(LocalCliTool::Codex),
             Self::Antigravity => Some(LocalCliTool::Antigravity),
+            Self::Dsh => Some(LocalCliTool::Dsh),
             Self::Cursor
             | Self::Omp
             | Self::Opencode
             | Self::Windsurf
             | Self::Cline
             | Self::Workbuddy
-            | Self::Codebuddy
-            | Self::Dsh => None,
+            | Self::Codebuddy => None,
         }
     }
 
@@ -304,6 +309,7 @@ impl LocalCliTool {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
+            Self::Dsh => "dsh",
         }
     }
 
@@ -500,6 +506,11 @@ fn managed_invocation(
     effort: Option<&str>,
 ) -> CliInvocation {
     let mut args = cli_adapters::build_tool_args(tool, mode, timeout);
+    if tool == LocalCliTool::Dsh
+        && let Some(bin) = super::dsh_bridge::dsh_desktop_bin_js(executable)
+    {
+        args.insert(0, bin.to_string_lossy().into_owned());
+    }
     if tool == LocalCliTool::Claude {
         args.extend(["--output-format".into(), "json".into()]);
     }
@@ -510,12 +521,16 @@ fn managed_invocation(
             args.len()
         }
     };
-    if let Some(name) = model {
+    if let Some(name) = model
+        && tool != LocalCliTool::Dsh
+    {
         // Keep the Codex stdin sentinel last, before any Windows batch quoting.
         let pos = insert_pos(&args);
         args.splice(pos..pos, ["--model".into(), name.into()]);
     }
-    if let Some(level) = effort {
+    if let Some(level) = effort
+        && tool != LocalCliTool::Dsh
+    {
         let pos = insert_pos(&args);
         match tool {
             LocalCliTool::Codex => {
@@ -527,13 +542,81 @@ fn managed_invocation(
             LocalCliTool::Claude | LocalCliTool::Antigravity => {
                 args.splice(pos..pos, ["--effort".into(), level.into()]);
             }
+            LocalCliTool::Dsh => {}
         }
     }
     wrap_invocation(executable, args)
 }
 
 fn build_probe_invocation(tool: LocalCliTool, executable: &Path) -> CliInvocation {
+    if tool == LocalCliTool::Dsh
+        && let Some(bin) = super::dsh_bridge::dsh_desktop_bin_js(executable)
+    {
+        return wrap_invocation(
+            executable,
+            vec![bin.to_string_lossy().into_owned(), "--version".into()],
+        );
+    }
     let args = cli_adapters::build_probe_args(tool);
+    wrap_invocation(executable, args)
+}
+
+/// Directories a DSH headless run needs in its writable roots besides the task
+/// workspace: git metadata lives outside the working tree for linked worktrees.
+fn dsh_git_common_dirs(cwd: &Path) -> Vec<PathBuf> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C")
+        .arg(cwd)
+        .args(["rev-parse", "--git-common-dir"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let path = PathBuf::from(raw);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    vec![path]
+}
+
+fn apply_dsh_launch_options(
+    invocation: CliInvocation,
+    executable: &Path,
+    patch: &Path,
+    add_dirs: &[PathBuf],
+) -> CliInvocation {
+    let mut args = invocation.args;
+    let patch_str = patch.to_string_lossy().into_owned();
+    if let Some(pos) = args
+        .windows(2)
+        .position(|pair| pair[0] == "--profile" && pair[1] == "headless")
+    {
+        args.splice(pos + 2..pos + 2, ["--patch".into(), patch_str]);
+    } else {
+        args.push("--patch".into());
+        args.push(patch_str);
+    }
+    for dir in add_dirs {
+        args.push("--add-dir".into());
+        args.push(dir.to_string_lossy().into_owned());
+    }
     wrap_invocation(executable, args)
 }
 
@@ -813,6 +896,9 @@ async fn run_probe_inner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if tool == LocalCliTool::Dsh {
+        cmd.env("ELECTRON_RUN_AS_NODE", "1");
+    }
 
     #[cfg(windows)]
     {
@@ -984,16 +1070,20 @@ struct DesktopFingerprint {
     modified: std::time::SystemTime,
 }
 
-fn desktop_fingerprint(path: &Path) -> Option<DesktopFingerprint> {
+fn desktop_fingerprint_for(tool: LocalCliTool, path: &Path) -> Option<DesktopFingerprint> {
     let expected = if cfg!(windows) { "codex.exe" } else { "codex" };
-    let is_resource = |p: &Path| {
-        p.file_name().and_then(|s| s.to_str()) == Some(expected)
-            && matches!(
-                p.parent()
-                    .and_then(Path::file_name)
-                    .and_then(|s| s.to_str()),
-                Some("resources" | "Resources")
-            )
+    let is_resource = |p: &Path| match tool {
+        LocalCliTool::Codex => {
+            p.file_name().and_then(|s| s.to_str()) == Some(expected)
+                && matches!(
+                    p.parent()
+                        .and_then(Path::file_name)
+                        .and_then(|s| s.to_str()),
+                    Some("resources" | "Resources")
+                )
+        }
+        LocalCliTool::Dsh => super::dsh_bridge::dsh_desktop_bin_js(p).is_some(),
+        _ => false,
     };
     if !path.is_absolute() || is_network_path(path) || !is_resource(path) || path.to_str().is_none()
     {
@@ -1044,6 +1134,41 @@ fn desktop_probe(path: &Path) -> bool {
                 };
                 status.success()
                     && cli_adapters::probe_output_looks_valid(tool, &format!("{out}\n{err}"))
+            })
+        })
+        .is_ok_and(|t| t.join().unwrap_or(false))
+}
+
+fn dsh_desktop_probe(path: &Path) -> bool {
+    let Some(bin) = super::dsh_bridge::dsh_desktop_bin_js(path) else {
+        return false;
+    };
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return false;
+            };
+            runtime.block_on(async move {
+                let mut cmd = tokio::process::Command::new(&path);
+                cmd.arg(&bin).arg("--version");
+                cmd.env("ELECTRON_RUN_AS_NODE", "1");
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                #[cfg(windows)]
+                {
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                let Ok(Ok(out)) = tokio::time::timeout(DSH_DESKTOP_PROBE_TIMEOUT, cmd.output()).await else {
+                    return false;
+                };
+                out.status.success()
+                    && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
             })
         })
         .is_ok_and(|t| t.join().unwrap_or(false))
@@ -1121,12 +1246,34 @@ fn desktop_verify_failed_msg() -> String {
     )
 }
 
+fn desktop_verify_failed_msg_for(tool: LocalCliTool) -> String {
+    if tool == LocalCliTool::Dsh {
+        msg(
+            "DeepSeek Harness 内置 CLI 校验失败，请刷新检测或检查安装完整性",
+            "DeepSeek Harness CLI verification failed",
+            "DeepSeek Harness 内蔵 CLI の検証に失敗しました。再検出するかインストール状態を確認してください",
+            "DeepSeek Harness 내장 CLI 검증에 실패했습니다. 다시 감지하거나 설치 상태를 확인하세요",
+        )
+    } else {
+        desktop_verify_failed_msg()
+    }
+}
+
 fn verified_desktop_cli_in(
     cache: &Mutex<DesktopProbeCache>,
     path: &Path,
     probe: &impl Fn(&Path) -> bool,
 ) -> Option<DesktopFingerprint> {
-    let key = desktop_fingerprint(path)?;
+    verified_desktop_cli_in_for(cache, LocalCliTool::Codex, path, probe)
+}
+
+fn verified_desktop_cli_in_for(
+    cache: &Mutex<DesktopProbeCache>,
+    tool: LocalCliTool,
+    path: &Path,
+    probe: &impl Fn(&Path) -> bool,
+) -> Option<DesktopFingerprint> {
+    let key = desktop_fingerprint_for(tool, path)?;
     // Concurrent refreshes share one probe, while failed probes expire after a short TTL
     // and can be cleared immediately by explicit refreshes.
     let slot = {
@@ -1164,7 +1311,7 @@ fn verified_desktop_cli_in(
             }
         }
     };
-    (ok && desktop_fingerprint(path).as_ref() == Some(&key)).then_some(key)
+    (ok && desktop_fingerprint_for(tool, path).as_ref() == Some(&key)).then_some(key)
 }
 
 fn verified_desktop_cli(path: &Path, probe: &impl Fn(&Path) -> bool) -> Option<DesktopFingerprint> {
@@ -1177,6 +1324,7 @@ fn probe_all_tools(custom_paths: &BTreeMap<LocalCliTool, String>) -> Vec<Detecte
         find_executable,
         cli_adapters::codex_desktop_candidates,
         desktop_probe,
+        dsh_desktop_probe,
         desktop_probe_cache(),
     )
 }
@@ -1193,6 +1341,7 @@ fn probe_tools_with(
         find_auto,
         candidates,
         probe,
+        |_| false,
         desktop_probe_cache(),
     )
 }
@@ -1202,6 +1351,7 @@ fn probe_tools_with_cache(
     find_auto: impl Fn(LocalCliTool) -> Option<PathBuf>,
     candidates: impl Fn() -> Vec<PathBuf>,
     probe: impl Fn(&Path) -> bool,
+    dsh_probe: impl Fn(&Path) -> bool,
     desktop_cache: &Mutex<DesktopProbeCache>,
 ) -> Vec<DetectedCliTool> {
     cli_adapters::ALL_CLI_TOOLS
@@ -1277,6 +1427,31 @@ fn probe_tools_with_cache(
                     available: true,
                     source: DetectedCliSource::DesktopApp,
                     source_detail: Some("Codex Desktop".into()),
+                    executable: Some(path.to_string_lossy().into_owned()),
+                    custom_path: None,
+                    custom_path_error: None,
+                    editor_settings_path: None,
+                };
+            }
+            if tool == LocalCliTool::Dsh
+                && let Some(path) = cli_adapters::dsh_desktop_candidates()
+                    .into_iter()
+                    .find(|path| {
+                        verified_desktop_cli_in_for(
+                            desktop_cache,
+                            LocalCliTool::Dsh,
+                            path,
+                            &dsh_probe,
+                        )
+                        .is_some()
+                    })
+            {
+                return DetectedCliTool {
+                    tool,
+                    label: tool.label(),
+                    available: true,
+                    source: DetectedCliSource::DesktopApp,
+                    source_detail: Some("DeepSeek Harness".into()),
                     executable: Some(path.to_string_lossy().into_owned()),
                     custom_path: None,
                     custom_path_error: None,
@@ -1480,7 +1655,10 @@ pub(crate) struct CliRunner {
     auth_cooldown_until: Arc<Mutex<HashMap<LocalCliTool, Instant>>>,
     agy_models_cache: Arc<Mutex<Option<CachedAgyModels>>>,
     agy_models_gen: Arc<AtomicU64>,
+    dsh_mcp_provider: Arc<Mutex<Option<DshMcpProvider>>>,
 }
+
+type DshMcpProvider = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
 
 impl CliRunner {
     pub(crate) fn new(
@@ -1517,6 +1695,7 @@ impl CliRunner {
             auth_cooldown_until: Arc::new(Mutex::new(HashMap::new())),
             agy_models_cache: Arc::new(Mutex::new(None)),
             agy_models_gen: Arc::new(AtomicU64::new(0)),
+            dsh_mcp_provider: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1542,6 +1721,10 @@ impl CliRunner {
 
     pub(crate) fn set_secret_protector(&self, cb: SecretProtectFn) {
         *self.protect_secret.lock().unwrap() = Some(cb);
+    }
+
+    pub(crate) fn set_dsh_mcp_provider(&self, cb: DshMcpProvider) {
+        *self.dsh_mcp_provider.lock().unwrap() = Some(cb);
     }
 
     #[cfg(test)]
@@ -2015,9 +2198,18 @@ impl CliRunner {
                 let executable = item
                     .executable
                     .map(PathBuf::from)
-                    .ok_or_else(desktop_verify_failed_msg)?;
-                let fp = verified_desktop_cli(&executable, &desktop_probe)
-                    .ok_or_else(desktop_verify_failed_msg)?;
+                    .ok_or_else(|| desktop_verify_failed_msg_for(tool))?;
+                let fp = if tool == LocalCliTool::Dsh {
+                    verified_desktop_cli_in_for(
+                        desktop_probe_cache(),
+                        LocalCliTool::Dsh,
+                        &executable,
+                        &dsh_desktop_probe,
+                    )
+                } else {
+                    verified_desktop_cli(&executable, &desktop_probe)
+                }
+                .ok_or_else(|| desktop_verify_failed_msg_for(tool))?;
                 Ok(ResolvedCliTarget {
                     executable,
                     editor_settings_path: None,
@@ -2140,6 +2332,28 @@ impl CliRunner {
             error: None,
         };
 
+        // Build the per-run DSH overlay before taking the route guard: the MCP
+        // provider reads an agent-tasks snapshot, and the guard holds the task
+        // state lock for its whole lifetime.
+        let dsh_launch = if tool == LocalCliTool::Dsh {
+            let dsh_mcp = self
+                .dsh_mcp_provider
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|provider| provider());
+            let patch = super::dsh_bridge::build_patch(&super::dsh_bridge::DshPatchOptions {
+                mcp_endpoint: dsh_mcp.as_ref().map(|(endpoint, _)| endpoint.as_str()),
+                model: selection.model.as_deref(),
+                effort: selection.effort.as_deref(),
+            });
+            let patch_path = super::dsh_bridge::write_patch_file(&task_id, &patch)
+                .map_err(AutoStartError::Failed)?;
+            let add_dirs = dsh_git_common_dirs(&cwd);
+            Some((patch_path, add_dirs, dsh_mcp.map(|(_, token)| token)))
+        } else {
+            None
+        };
         let route = route_guard()?;
         if auto_dispatch.is_some() {
             if let Some(until) = self.cooldown_until(tool) {
@@ -2218,6 +2432,11 @@ impl CliRunner {
             selection.model.as_deref(),
             selection.effort.as_deref(),
         );
+        let invocation = if let Some((patch_path, add_dirs, _)) = dsh_launch.as_ref() {
+            apply_dsh_launch_options(invocation, &target.executable, patch_path, add_dirs)
+        } else {
+            invocation
+        };
 
         let mut extra_env: Vec<(String, String)> = Vec::new();
         let mut sensitive_values: Vec<String> = Vec::new();
@@ -2241,6 +2460,19 @@ impl CliRunner {
                     sensitive_values.push(var.value.clone());
                 }
                 extra_env.push((var.name, var.value));
+            }
+        }
+        if tool == LocalCliTool::Dsh {
+            if super::dsh_bridge::dsh_desktop_bin_js(&target.executable).is_some() {
+                extra_env.push(("ELECTRON_RUN_AS_NODE".into(), "1".into()));
+            }
+            if let Some((_, _, Some(token))) = dsh_launch.as_ref() {
+                let protector = self.protect_secret.lock().unwrap().clone();
+                if let Some(ref protect) = protector {
+                    protect(token);
+                }
+                sensitive_values.push(token.clone());
+                extra_env.push((super::dsh_bridge::DSH_MCP_TOKEN_ENV.into(), token.clone()));
             }
         }
 
@@ -2844,7 +3076,7 @@ async fn run_managed_cli(
         return;
     }
     if let Some((expected_path, expected_fp)) = expected_desktop_target
-        && desktop_fingerprint(&expected_path).as_ref() != Some(&expected_fp)
+        && desktop_fingerprint_for(tool, &expected_path).as_ref() != Some(&expected_fp)
     {
         finish_run(
             &ledger,
@@ -2856,7 +3088,7 @@ async fn run_managed_cli(
             "failed",
             None,
             None,
-            Some(desktop_verify_failed_msg()),
+            Some(desktop_verify_failed_msg_for(tool)),
         );
         slot_guard.armed = false;
         return;
@@ -3352,6 +3584,7 @@ mod tests {
                         },
                     )
                 },
+                |_| false,
                 &isolated_cache,
             )
             .into_iter()
@@ -5162,14 +5395,15 @@ mod tests {
             ("WorkBuddy Desktop", TargetWorker::Workbuddy),
             ("codebuddy", TargetWorker::Codebuddy),
             ("codebuddy-ide", TargetWorker::Codebuddy),
-            ("dsh", TargetWorker::Dsh),
-            ("deepseek-harness", TargetWorker::Dsh),
-            ("deepseek_harness", TargetWorker::Dsh),
-            ("DeepSeek Harness", TargetWorker::Dsh),
         ] {
             let parsed = parse_target_worker(raw).unwrap();
             assert_eq!(parsed, expected, "parse_target_worker({raw})");
             assert_eq!(parsed.as_managed_cli(), None);
+        }
+        for raw in ["dsh", "deepseek-harness", "deepseek_harness", "DeepSeek Harness"] {
+            let parsed = parse_target_worker(raw).unwrap();
+            assert_eq!(parsed, TargetWorker::Dsh, "parse_target_worker({raw})");
+            assert_eq!(parsed.as_managed_cli(), Some(LocalCliTool::Dsh));
         }
         for (client, expected) in [
             ("WorkBuddy", TargetWorker::Workbuddy),

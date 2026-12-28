@@ -315,6 +315,7 @@ pub(crate) fn validate_effort_for_launch(
             }
             Some(level)
         }
+        Tool::Dsh => Some(level),
     }
 }
 
@@ -625,6 +626,8 @@ pub(crate) fn configured_with_args(
         }
         Tool::Codex => codex_with_args(&codex_home_dir(&home), cwd, args),
         Tool::Antigravity => agy_config(&home),
+        Tool::Dsh => super::dsh_bridge::desktop_default_model()
+            .and_then(|(_, model, effort)| config(&model, "user", effort)),
     }
 }
 
@@ -917,6 +920,27 @@ pub(crate) fn preview(
                         ],
                     )]),
                 );
+            }
+            Tool::Dsh => {
+                let ids = super::dsh_bridge::desktop_model_ids();
+                if !ids.is_empty() {
+                    available_map.insert(Tool::Dsh, ids);
+                }
+                let efforts = super::dsh_bridge::desktop_effort_options();
+                if !efforts.is_empty() {
+                    effort_map.insert(Tool::Dsh, efforts);
+                } else {
+                    effort_map.insert(
+                        Tool::Dsh,
+                        BTreeMap::from([(
+                            EFFORT_DEFAULT_KEY.to_owned(),
+                            vec!["low", "medium", "high", "xhigh", "max"]
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect(),
+                        )]),
+                    );
+                }
             }
         }
     }

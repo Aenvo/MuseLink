@@ -33,6 +33,7 @@ const FALLBACK_EFFORTS: Record<LocalCliTool, string[]> = {
   codex: ["low", "medium", "high", "xhigh", "max"],
   claude: ["low", "medium", "high", "xhigh", "max"],
   antigravity: ["none", "low", "medium", "high", "xhigh", "max"],
+  dsh: ["low", "medium", "high", "xhigh", "max"],
 };
 
 const AGY_BUILTIN_TIER_RE = /-(none|low|medium|high|xhigh|max)$/i;

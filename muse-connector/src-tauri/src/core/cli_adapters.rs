@@ -21,6 +21,7 @@ pub(crate) const ALL_CLI_TOOLS: &[LocalCliTool] = &[
     LocalCliTool::Claude,
     LocalCliTool::Codex,
     LocalCliTool::Antigravity,
+    LocalCliTool::Dsh,
 ];
 
 const QUICK_FLAG_FAILURE_WINDOW: Duration = Duration::from_secs(10);
@@ -44,6 +45,7 @@ pub(crate) fn tool_label(tool: LocalCliTool) -> &'static str {
         LocalCliTool::Claude => "Claude Code",
         LocalCliTool::Codex => "Codex",
         LocalCliTool::Antigravity => "Antigravity",
+        LocalCliTool::Dsh => "DeepSeek Harness",
     }
 }
 
@@ -54,6 +56,7 @@ pub(crate) fn candidate_names(tool: LocalCliTool) -> &'static [&'static str] {
             LocalCliTool::Claude => &["claude.exe", "claude.cmd", "claude.bat"],
             LocalCliTool::Codex => &["codex.exe", "codex.cmd", "codex.bat"],
             LocalCliTool::Antigravity => &["agy.exe", "agy.cmd", "agy.bat"],
+            LocalCliTool::Dsh => &["dsh.exe", "dsh.cmd", "dsh.bat"],
         }
     }
     #[cfg(not(windows))]
@@ -62,6 +65,7 @@ pub(crate) fn candidate_names(tool: LocalCliTool) -> &'static [&'static str] {
             LocalCliTool::Claude => &["claude"],
             LocalCliTool::Codex => &["codex"],
             LocalCliTool::Antigravity => &["agy"],
+            LocalCliTool::Dsh => &["dsh"],
         }
     }
 }
@@ -82,7 +86,7 @@ pub(crate) fn extra_search_dirs(tool: LocalCliTool) -> Vec<PathBuf> {
                 LocalCliTool::Antigravity => {
                     dirs.push(local_dir.join("agy").join("bin"));
                 }
-                LocalCliTool::Codex => {}
+                LocalCliTool::Codex | LocalCliTool::Dsh => {}
             }
         }
         if let Some(profile) = std::env::var_os("USERPROFILE") {
@@ -195,6 +199,17 @@ pub(crate) fn build_tool_args_with_agy_settings(
         (LocalCliTool::Antigravity, CliPermissionMode::ToolDefault) => {
             vec!["--print-timeout".into(), format!("{timeout_secs}s")]
         }
+        (LocalCliTool::Dsh, CliPermissionMode::WorkspaceAuto) => vec![
+            "--profile".into(),
+            "headless".into(),
+            "--permission-mode".into(),
+            "workspace-write".into(),
+            "--approval-policy".into(),
+            "never".into(),
+        ],
+        (LocalCliTool::Dsh, CliPermissionMode::ToolDefault) => {
+            vec!["--profile".into(), "headless".into()]
+        }
     }
 }
 
@@ -242,12 +257,48 @@ pub(crate) fn codex_desktop_candidates() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// DeepSeek Harness desktop install locations. Its Electron host executable
+/// doubles as the `dsh` CLI when launched with `ELECTRON_RUN_AS_NODE=1` and
+/// the bundled `lib/bin.js` argument.
+pub(crate) fn dsh_desktop_candidates() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut out = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            out.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("DeepSeek Harness")
+                    .join("DeepSeek Harness.exe"),
+            );
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            out.push(
+                PathBuf::from(pf)
+                    .join("DeepSeek Harness")
+                    .join("DeepSeek Harness.exe"),
+            );
+        }
+        out
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::iter::once(PathBuf::from("/Applications"))
+            .chain(user_home_dir().map(|home| home.join("Applications")))
+            .map(|dir| dir.join("DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness"))
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Vec::new()
+}
+
 pub(crate) fn build_probe_args(tool: LocalCliTool) -> Vec<String> {
     match tool {
         LocalCliTool::Claude => vec!["--version".into()],
         LocalCliTool::Codex => vec!["exec".into(), "--help".into()],
         // Offline version check only — never invokes OAuth browser login prompts.
         LocalCliTool::Antigravity => vec!["--version".into()],
+        LocalCliTool::Dsh => vec!["--version".into()],
     }
 }
 
@@ -258,7 +309,7 @@ pub(crate) fn probe_output_looks_valid(tool: LocalCliTool, combined_output: &str
             !lower.is_empty()
                 && (lower.contains("exec") || lower.contains("usage") || lower.contains("sandbox"))
         }
-        LocalCliTool::Claude | LocalCliTool::Antigravity => !lower.is_empty(),
+        LocalCliTool::Claude | LocalCliTool::Antigravity | LocalCliTool::Dsh => !lower.is_empty(),
     }
 }
 
@@ -281,6 +332,12 @@ pub(crate) fn probe_timeout_error(tool: LocalCliTool) -> String {
             "The program did not respond as a CLI within the time limit (it may be the Antigravity desktop app rather than the underlying agy CLI).",
             "指定したプログラムは制限時間内に CLI として応答しませんでした（agy CLI ではなく Antigravity デスクトップアプリを指している可能性があります）。",
             "지정한 프로그램이 제한 시간 내에 CLI로 응답하지 않았습니다(agy CLI가 아니라 Antigravity 데스크톱 앱을 가리키고 있을 수 있습니다).",
+        ),
+        LocalCliTool::Dsh => msg(
+            "该程序未在限定时间内按命令行方式响应（请确认指向 DeepSeek Harness 安装目录下的 DeepSeek Harness.exe）。",
+            "The program did not respond as a CLI within the time limit (point it at DeepSeek Harness.exe in the DeepSeek Harness install folder).",
+            "指定したプログラムは制限時間内に CLI として応答しませんでした（DeepSeek Harness のインストール先にある DeepSeek Harness.exe を指定してください）。",
+            "지정한 프로그램이 제한 시간 내에 CLI로 응답하지 않았습니다(DeepSeek Harness 설치 폴더의 DeepSeek Harness.exe를 가리키세요).",
         ),
     }
 }
@@ -308,6 +365,13 @@ pub(crate) fn probe_failed_status_error(tool: LocalCliTool, code: &str, snippet:
             "검증 실패: 이 실행 파일은 `agy --version`을 지원하지 않습니다(종료 코드 {}){}",
             &[&code, &snippet],
         ),
+        LocalCliTool::Dsh => msgf(
+            "验证失败：该程序不支持 `dsh --version`（退出码 {}）{}",
+            "Verification failed: this executable does not support `dsh --version` (exit code {}){}",
+            "検証に失敗しました：この実行ファイルは `dsh --version` に対応していません（終了コード {}）{}",
+            "검증 실패: 이 실행 파일은 `dsh --version`을 지원하지 않습니다(종료 코드 {}){}",
+            &[&code, &snippet],
+        ),
     }
 }
 
@@ -330,6 +394,12 @@ pub(crate) fn probe_invalid_output_error(tool: LocalCliTool) -> String {
             "Verification failed: no Antigravity CLI (agy) version output was returned; confirm the path points to the underlying agy executable.",
             "検証に失敗しました：Antigravity CLI（agy）のバージョン出力が得られませんでした。agy 実行ファイルを指しているか確認してください。",
             "검증 실패: Antigravity CLI(agy) 버전 출력이 반환되지 않았습니다. agy 실행 파일을 가리키는지 확인하세요.",
+        ),
+        LocalCliTool::Dsh => msg(
+            "验证失败：未返回 DeepSeek Harness CLI 版本输出，请确认指向的是安装目录下的 DeepSeek Harness.exe。",
+            "Verification failed: no DeepSeek Harness CLI version output was returned; confirm the path points to DeepSeek Harness.exe in its install folder.",
+            "検証に失敗しました：DeepSeek Harness CLI のバージョン出力が得られませんでした。インストール先の DeepSeek Harness.exe を指定してください。",
+            "검증 실패: DeepSeek Harness CLI 버전 출력이 반환되지 않았습니다. 설치 폴더의 DeepSeek Harness.exe를 가리키세요.",
         ),
     }
 }

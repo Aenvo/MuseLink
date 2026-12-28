@@ -300,13 +300,12 @@ export interface ConnectedMcpClient {
   last_seen_at: string;
   request_count: number;
 }
-export type LocalCliTool = "claude" | "codex" | "antigravity";
+export type LocalCliTool = "claude" | "codex" | "antigravity" | "dsh";
 export type TargetWorker =
   | LocalCliTool
   | "cursor"
   | "workbuddy"
   | "codebuddy"
-  | "dsh"
   | "omp"
   | "opencode"
   | "windsurf"

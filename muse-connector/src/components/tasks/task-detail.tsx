@@ -422,7 +422,7 @@ export function TaskDetail({
   const overrideOptions: Array<{ tool: LocalCliTool; label: string; available: boolean }> =
     (detectedCliTools.length > 0
       ? detectedCliTools
-      : (["claude", "codex", "antigravity"] as LocalCliTool[]).map((tool) => ({
+      : (["claude", "codex", "antigravity", "dsh"] as LocalCliTool[]).map((tool) => ({
           tool,
           label: cliToolMeta(tool).label,
           available: availableCliTools.some((a) => a.tool === tool),

@@ -624,6 +624,14 @@ impl ServiceController {
                     }
                 }));
         }
+        {
+            let weak_dsh = Arc::downgrade(&controller);
+            controller.cli_runner.set_dsh_mcp_provider(Arc::new(move || {
+                let ctrl = weak_dsh.upgrade()?;
+                let endpoint = ctrl.agent_tasks.snapshot().mcp_endpoint?;
+                Some((endpoint, ctrl.local_mcp.token_secret()))
+            }));
+        }
         // Pre-warm local CLI detection off the startup critical path and fold any detected
         // editor plugin and desktop binaries into AccessRuntime write protection once ready.
         {
@@ -3615,10 +3623,10 @@ impl ServiceController {
                 .or_else(|| detected.iter().find(|t| t.available).map(|t| t.tool))
                 .ok_or_else(|| {
                     msg(
-                        "未检测到已安装的 Claude Code、Codex 或 Antigravity 命令行工具",
-                        "No supported local CLI tool (Claude Code, Codex, or Antigravity) was detected on this computer",
-                        "Claude Code・Codex・Antigravity のいずれの CLI も見つかりませんでした",
-                        "이 컴퓨터에서 Claude Code, Codex 또는 Antigravity CLI를 찾지 못했습니다",
+                        "未检测到已安装的 Claude Code、Codex、Antigravity 或 DeepSeek Harness 命令行工具",
+                        "No supported local CLI tool (Claude Code, Codex, Antigravity, or DeepSeek Harness) was detected on this computer",
+                        "Claude Code・Codex・Antigravity・DeepSeek Harness のいずれの CLI も見つかりませんでした",
+                        "이 컴퓨터에서 Claude Code, Codex, Antigravity 또는 DeepSeek Harness CLI를 찾지 못했습니다",
                     )
                 })?
         };
