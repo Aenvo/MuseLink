@@ -954,7 +954,7 @@ export function LocalMcpPage({
 
                 <Separator />
 
-                {/* 任务确认后自动开始执行（Claude Code / Codex 命令行工具） */}
+                {/* 任务确认后自动开始执行（Claude Code / Codex / Antigravity / DeepSeek Harness 命令行工具） */}
                 <div className="flex flex-col gap-3">
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -1048,7 +1048,7 @@ export function LocalMcpPage({
                           })
                         ) : (
                           <span className="text-muted-foreground">
-                            {t("需先在本机安装 Claude Code、Codex 或 Antigravity（agy）命令行工具，才支持自动拉起执行。")}
+                            {t("需先在本机安装 Claude Code、Codex、Antigravity（agy）或 DeepSeek Harness 命令行工具，才支持自动拉起执行。")}
                           </span>
                         )}
                       </div>
@@ -1113,9 +1113,11 @@ export function LocalMcpPage({
                                 ? t("安装独立 Claude Code CLI 后会自动优先使用；如需跳过 VS Code / Cursor 插件，可直接在此指定独立 claude.exe / claude.cmd（指定后不再读取编辑器插件设置）。")
                                 : item.tool === "codex"
                                   ? t("自动检测优先使用独立 CLI，也会识别标准安装位置的 Codex Desktop 内置程序；便携包或自定义位置可指向 resources\\codex.exe。")
-                                  : t(
-                                      "请指向底层 agy 命令行程序而非 Antigravity 桌面端（Windows 默认通常位于 %LOCALAPPDATA%\\agy\\bin\\agy.exe，macOS/Linux 通常位于 ~/.local/bin/agy）。",
-                                    );
+                                  : item.tool === "dsh"
+                                    ? t("请指向 DeepSeek Harness 安装目录下的 DeepSeek Harness.exe（其内置 CLI 由 Electron 宿主加载 lib\\bin.js 运行）。")
+                                    : t(
+                                        "请指向底层 agy 命令行程序而非 Antigravity 桌面端（Windows 默认通常位于 %LOCALAPPDATA%\\agy\\bin\\agy.exe，macOS/Linux 通常位于 ~/.local/bin/agy）。",
+                                      );
                             return (
                               <div
                                 key={item.tool}

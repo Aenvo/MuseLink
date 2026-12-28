@@ -1163,6 +1163,12 @@ async fn pick_executable(
                 "Antigravity（agy）CLI 実行ファイルを選択",
                 "Antigravity(agy) CLI 실행 파일 선택",
             ),
+            Some("cli_dsh") => language.text(
+                "选择 DeepSeek Harness 命令行可执行文件",
+                "Choose DeepSeek Harness CLI executable",
+                "DeepSeek Harness CLI 実行ファイルを選択",
+                "DeepSeek Harness CLI 실행 파일 선택",
+            ),
             _ => language.text(
                 "选择外部搜索可执行文件",
                 "Choose external search executable",
