@@ -6,6 +6,10 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Fixed
+- **Return sanitized field-level 400 errors for agent-task create/reply and document minimal reply JSON examples** ([#80](https://github.com/Aenvo/MuseLink/issues/80)): Previously, `POST /agent/v1/agent-tasks` and `POST /agent/v1/agent-tasks/{task_id}/reply` returned only a generic 400 error when required fields were missing, mistyped, or unknown (such as sending `body` instead of `message`); they now keep the existing `error` message and add a sanitized `field_errors` array, and all four locales of the Muse setup instructions now include minimal JSON examples for every reply action.
+  - Updated `agent_task_submit` and `agent_task_reply` in `core/api.rs` to verify token and `agent_tasks` scope before deserializing and to attach bounded (max 16) sanitized `field_errors` (`missing_field`, `invalid_type`, `invalid_value`, `duplicate_field`, `unknown_field`) without echoing raw field values and redacting non-identifier/long unknown keys as `<redacted>`, along with HTTP regression tests and a compile-time schema sync guard; updated all four locales of `src/lib/agent-setup.ts` with minimal JSON examples for all seven `/reply` actions.
+
 ## [v0.7.5] - 2026-12-27
 
 ### Added

@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修复
+- **为协作任务建单与回复 400 错误补充脱敏字段级明细，并在四语接入说明补齐最小 JSON 示例**（[#80](https://github.com/Aenvo/MuseLink/issues/80)）：此前 `POST /agent/v1/agent-tasks` 与 `POST /agent/v1/agent-tasks/{task_id}/reply` 在请求体缺少必填字段、类型不符或包含未定义字段（如误传 `body`）时只返回泛化错误，调用方难以定位原因；现会在保留原有 `error` 字段的前提下返回脱敏的 `field_errors` 列表，并在四语 Muse 接入说明中补齐各回复动作的最小 JSON 示例。
+  - 在 `core/api.rs` 中先校验令牌与协作任务权限再反序列化请求体，失败时经 `diagnose_agent_task_submit_error` / `diagnose_agent_task_reply_error` 返回有界（上限 16 条）、不回显原始字段值且对含路径/特殊字符/超长的未知键名统一脱敏为 `<redacted>` 的 `field_errors`（覆盖 `missing_field` / `invalid_type` / `invalid_value` / `duplicate_field` / `unknown_field`），并补充 HTTP 回归测试与编译期结构体字段同步守卫；同步更新 `src/lib/agent-setup.ts` 四语接入指引，补充 `/reply` 全部 7 种动作的最小 JSON 示例。
+
 ## [v0.7.5] - 2026-12-27
 
 ### 新增功能

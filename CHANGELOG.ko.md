@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 수정
+- **협업 작업 생성·응답 400 오류에 마스킹된 필드별 상세 안내 추가 및 4개 언어 연결 안내에 최소 JSON 예시 보강** ([#80](https://github.com/Aenvo/MuseLink/issues/80)): 기존에는 `POST /agent/v1/agent-tasks`와 `POST /agent/v1/agent-tasks/{task_id}/reply`에서 필수 필드 누락·타입 불일치·미정의 필드(`body` 오기입 등)가 있어도 일반 오류만 반환했습니다. 이제 기존 `error` 필드를 유지하면서 마스킹된 `field_errors` 배열을 함께 반환하며, 4개 언어 Muse 연결 안내에도 모든 응답 액션의 최소 JSON 예시를 추가했습니다.
+  - `core/api.rs`의 `agent_task_submit` / `agent_task_reply`에서 토큰 및 `agent_tasks` 권한을 먼저 검증한 뒤 역직렬화하도록 정리하고, 실패 시 원본 값을 에코하지 않으며 경로·특수문자 포함 또는 긴 미정의 키를 `<redacted>`로 마스킹한 유계(최대 16건) `field_errors`(`missing_field`, `invalid_type`, `invalid_value`, `duplicate_field`, `unknown_field`)를 반환하도록 구현해 HTTP 회귀 테스트와 컴파일 타임 스키마 동기화 가드를 추가했으며, `src/lib/agent-setup.ts` 4개 언어 안내에 `/reply` 7종 액션의 최소 JSON 예시를 보강했습니다.
+
 ## [v0.7.5] - 2026-12-27
 
 ### 추가됨

@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+- **連携タスク作成・返信の 400 エラーにマスク済みのフィールド単位ヒントを追加し、4 言語の接続案内に最小 JSON 例を補完**（[#80](https://github.com/Aenvo/MuseLink/issues/80)）：従来、`POST /agent/v1/agent-tasks` や `POST /agent/v1/agent-tasks/{task_id}/reply` で必須項目欠落・型不一致・未定義フィールド（`body` の誤送信など）があると汎用エラーのみ返していました。既存の `error` フィールドを維持したままマスク済みの `field_errors` を返すようにし、4 言語の Muse 接続案内にも全返信アクションの最小 JSON 例を追加しました。
+  - `core/api.rs` の `agent_task_submit` / `agent_task_reply` でトークンおよび `agent_tasks` 権限を先に確認してからデシリアライズし、失敗時に元の値を一切エコーせず、パスや特殊文字を含む／長すぎる未知キー名を `<redacted>` にマスクした有界（最大 16 件）の `field_errors`（`missing_field` / `invalid_type` / `invalid_value` / `duplicate_field` / `unknown_field`）を返すよう実装して HTTP 回帰テストとコンパイル時スキーマ同期ガードを追加。あわせて `src/lib/agent-setup.ts` の 4 言語案内へ `/reply` 全 7 アクションの最小 JSON 例を追記しました。
+
 ## [v0.7.5] - 2026-12-27
 
 ### 新機能
