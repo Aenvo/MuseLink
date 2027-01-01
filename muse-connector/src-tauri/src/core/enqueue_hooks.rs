@@ -398,7 +398,10 @@ pub(crate) fn referenced_paths(program: &str, args: &[String]) -> Vec<PathBuf> {
             }
             return;
         }
-        if trimmed.contains('/') || trimmed.contains('\\') {
+        let is_url = trimmed.contains("://");
+        if !is_url
+            && (trimmed.contains('/') || trimmed.contains('\\') || !trimmed.starts_with('-'))
+        {
             if let Some(parent) = Path::new(program.trim()).parent() {
                 let joined = parent.join(trimmed);
                 if seen.insert(joined.clone()) {
@@ -1551,5 +1554,37 @@ mod phase4b_deadlines {
         .await;
         assert_eq!(status2, "failed");
         assert!(detail2.is_some());
+    }
+}
+
+#[cfg(test)]
+mod referenced_path_tests {
+    use super::*;
+
+    #[test]
+    fn includes_bare_relative_file_arguments_and_ignores_flags_and_urls() {
+        let program = if cfg!(windows) {
+            r"C:\hooks\bridge.exe"
+        } else {
+            "/opt/hooks/bridge.exe"
+        };
+        let args = vec![
+            "config.json".to_owned(),
+            "--flag=secret.ps1".to_owned(),
+            "--verbose".to_owned(),
+            "https://example.com/a".to_owned(),
+        ];
+        let paths = referenced_paths(program, &args);
+        let parent = Path::new(program).parent().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        assert!(paths.contains(&parent.join("config.json")));
+        assert!(paths.contains(&cwd.join("config.json")));
+        assert!(paths.contains(&parent.join("secret.ps1")));
+        assert!(paths.contains(&cwd.join("secret.ps1")));
+        assert!(!paths.iter().any(|p| p.ends_with("--verbose")));
+        assert!(!paths.iter().any(|p| p.ends_with("--flag")));
+        assert!(!paths
+            .iter()
+            .any(|p| p.to_string_lossy().contains("example.com")));
     }
 }
